@@ -4,6 +4,8 @@ import { create } from "zustand";
 import type { StaffRole } from "@/lib/data/staff";
 import { apiRequest } from "@/lib/client/api/request";
 import { useAdminStore } from "@/lib/client/stores/admin-store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 export interface ClientUser {
   id: string;
@@ -30,6 +32,12 @@ type AuthStore = {
 let restoreSessionPromise: Promise<void> | null = null;
 let authGeneration = 0;
 
+function clearUserScopedCaches() {
+  useAdminStore.getState().clearAdminCache();
+  usePatientStore.getState().clearCache();
+  useAppointmentStore.getState().clearCache();
+}
+
 export const useAuthStore = create<AuthStore>((set, get) => ({
   user: null,
   isLoading: true,
@@ -44,9 +52,15 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     const request = (async () => {
       try {
         const result = await apiRequest<{ user: ClientUser | null }>("/api/auth/me");
-        if (generation === authGeneration) set({ user: result.user, hasRestoredSession: true });
+        if (generation === authGeneration) {
+          if (get().user?.id !== result.user?.id) clearUserScopedCaches();
+          set({ user: result.user, hasRestoredSession: true });
+        }
       } catch {
-        if (generation === authGeneration) set({ user: null, hasRestoredSession: true });
+        if (generation === authGeneration) {
+          if (get().user) clearUserScopedCaches();
+          set({ user: null, hasRestoredSession: true });
+        }
       } finally {
         if (generation === authGeneration) set({ isLoading: false });
       }
@@ -67,7 +81,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         body: JSON.stringify({ username, password }),
       });
       authGeneration += 1;
-      useAdminStore.getState().clearAdminCache();
+      clearUserScopedCaches();
       set({ user: result.user, hasRestoredSession: true });
     } finally {
       set({ isLoading: false });
@@ -95,7 +109,7 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     } finally {
       authGeneration += 1;
       restoreSessionPromise = null;
-      useAdminStore.getState().clearAdminCache();
+      clearUserScopedCaches();
       set({ user: null, hasRestoredSession: true });
     }
   },

@@ -1,9 +1,10 @@
 "use client";
 
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
   CardContent,
@@ -30,28 +31,27 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import { useAppStore } from "@/lib/data/store";
+import type { Patient } from "@/lib/data/store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { Toaster } from "@/components/ui/toaster";
 
 export default function PatientSearchPage() {
   const router = useRouter();
   const [searchTerm, setSearchTerm] = useState("");
   const [searchBy, setSearchBy] = useState("name");
-  const [searchResults, setSearchResults] = useState<
-    ReturnType<typeof useAppStore.getState>["patients"]
-  >([]);
+  const [searchResults, setSearchResults] = useState<Patient[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
 
   // Add state for search suggestions and pagination
-  const [searchSuggestions, setSearchSuggestions] = useState<
-    ReturnType<typeof useAppStore.getState>["patients"]
-  >([]);
+  const [searchSuggestions, setSearchSuggestions] = useState<Patient[]>([]);
+  const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(5);
 
   // Get patients from the store
-  const { patients, searchPatients } = useAppStore();
+  const searchPatients = usePatientStore((state) => state.searchPatients);
+  const patientError = usePatientStore((state) => state.error);
 
   // Calculate pagination indexes
   const indexOfLastItem = currentPage * itemsPerPage;
@@ -64,18 +64,28 @@ export default function PatientSearchPage() {
     const term = e.target.value;
     setSearchTerm(term);
 
-    if (term.length >= 2) {
-      // Filter suggestions based on current search type
-      const results = searchPatients(term, searchBy).slice(0, 5); // Limit to 5 suggestions
-      setSearchSuggestions(results);
-    } else {
-      setSearchSuggestions([]);
-    }
   };
+
+  useEffect(() => {
+    let active = true;
+    if (searchTerm.trim().length < 2) {
+      setSearchSuggestions([]);
+      setIsLoadingSuggestions(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsLoadingSuggestions(true);
+      void searchPatients(searchTerm, searchBy)
+        .then((results) => { if (active) setSearchSuggestions(results.slice(0, 5)); })
+        .catch(() => { if (active) setSearchSuggestions([]); })
+        .finally(() => { if (active) setIsLoadingSuggestions(false); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [searchTerm, searchBy, searchPatients]);
 
   // Function to select a patient from suggestions
   const handleSuggestionSelect = (
-    patient: ReturnType<typeof useAppStore.getState>["patients"][0]
+    patient: Patient
   ) => {
     setSearchSuggestions([]);
     setSearchTerm(
@@ -94,18 +104,20 @@ export default function PatientSearchPage() {
     setCurrentPage(page);
   };
 
-  const handleSearch = () => {
+  const handleSearch = async () => {
     if (!searchTerm.trim()) return;
 
     setIsSearching(true);
     setHasSearched(true);
-
-    // Simulate API call
-    setTimeout(() => {
-      const results = searchPatients(searchTerm, searchBy);
+    try {
+      const results = await searchPatients(searchTerm, searchBy);
       setSearchResults(results);
+      setCurrentPage(1);
+    } catch {
+      setSearchResults([]);
+    } finally {
       setIsSearching(false);
-    }, 500);
+    }
   };
 
   const handleViewPatient = (patientId: string) => {
@@ -174,7 +186,12 @@ export default function PatientSearchPage() {
                   />
 
                   {/* Search suggestions dropdown */}
-                  {searchSuggestions.length > 0 && (
+                  {isLoadingSuggestions && (
+                    <div className="absolute z-10 mt-1 w-full rounded-md border bg-background px-4 py-3 text-sm text-muted-foreground" role="status">
+                      Searching patients...
+                    </div>
+                  )}
+                  {!isLoadingSuggestions && searchSuggestions.length > 0 && (
                     <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                       {searchSuggestions.map((patient) => (
                         <div
@@ -205,13 +222,17 @@ export default function PatientSearchPage() {
             <CardHeader>
               <CardTitle>Search Results</CardTitle>
               <CardDescription>
-                {searchResults.length === 0
+                {isSearching
+                  ? "Searching patients..."
+                  : searchResults.length === 0
                   ? "No patients found matching your search criteria."
                   : `Found ${searchResults.length} patient(s) matching your search.`}
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {searchResults.length > 0 ? (
+              {isSearching ? (
+                <PageLoading label="Searching patients..." />
+              ) : searchResults.length > 0 ? (
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -287,6 +308,9 @@ export default function PatientSearchPage() {
               )}
             </CardContent>
           </Card>
+        )}
+        {patientError && hasSearched && searchResults.length === 0 && (
+          <p className="text-sm text-destructive" role="alert">{patientError}</p>
         )}
         {searchResults.length > itemsPerPage && (
           <div className="flex justify-center mt-6">

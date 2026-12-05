@@ -68,12 +68,26 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
     set({ isLoading: true, error: null });
     const request = (async () => {
       try {
-        const [staffResult, departmentResult, hmoResult, settingsResult] = await Promise.all([
+        const results = await Promise.allSettled([
           apiRequest<{ staff: ManagedStaff[] }>("/api/admin/staff"),
           apiRequest<{ departments: ManagedDepartment[] }>("/api/admin/departments"),
           apiRequest<{ hmoProviders: HMOProvider[] }>("/api/admin/hmo-providers"),
           apiRequest<{ hospitalSettings: HospitalSettings }>("/api/admin/settings"),
         ]);
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") throw failed.reason;
+        const [staffResult, departmentResult, hmoResult, settingsResult] = results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as [
+          { staff: ManagedStaff[] },
+          { departments: ManagedDepartment[] },
+          { hmoProviders: HMOProvider[] },
+          { hospitalSettings: HospitalSettings },
+        ];
+        // Cache invalidation can happen while these requests are in flight (for
+        // example, during session restoration). Do not resolve successfully
+        // without publishing data; join a fresh request for the current user.
+        if (generation !== adminCacheGeneration) {
+          return get().isLoaded ? undefined : get().loadAdminData();
+        }
         if (generation === adminCacheGeneration) {
           set({
             staff: staffResult.staff,
@@ -84,6 +98,9 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
           });
         }
       } catch (error) {
+        if (generation !== adminCacheGeneration) {
+          return get().isLoaded ? undefined : get().loadAdminData();
+        }
         const message = error instanceof Error ? error.message : "Unable to load administration data.";
         if (generation === adminCacheGeneration) set({ error: message });
         throw error;

@@ -18,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/lib/data/store";
+import type { Patient, Appointment } from "@/lib/data/store";
 import { useRouter } from "next/navigation";
 
 interface PatientHistoryModalProps {
@@ -25,12 +26,16 @@ interface PatientHistoryModalProps {
   open: boolean;
   onClose: () => void;
   visitId: string; // Added visitId property
+  patient?: Patient;
+  appointments?: Appointment[];
 }
 
 export function PatientHistoryModal({
   patientId,
   open,
   onClose,
+  patient: patientRecord,
+  appointments: appointmentRecords,
 }: PatientHistoryModalProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<string>("overview");
@@ -45,9 +50,9 @@ export function PatientHistoryModal({
     hmoClaims,
   } = useAppStore();
 
-  const patient = patientId ? getPatientById(patientId) : null;
+  const patient = patientRecord ?? (patientId ? getPatientById(patientId) : null);
   const bills = patientId ? getPatientBills(patientId) : [];
-  const appointments = patientId ? getPatientAppointments(patientId) : [];
+  const appointments = appointmentRecords ?? (patientId ? getPatientAppointments(patientId) : []);
 
   // Get HMO claims for this patient
   const patientHmoClaims = patientId
@@ -76,7 +81,18 @@ export function PatientHistoryModal({
   });
 
   // Helper function to determine patient status from diagnosis
-  const getPatientStatus = (diagnosis: string) => {
+  const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
+    if (visit.workflowStatus) {
+      return {
+        awaiting_payment: { label: "With Cash Point", className: "bg-yellow-50 text-yellow-800" },
+        awaiting_hmo_authorization: { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" },
+        awaiting_vitals: { label: "With Vitals", className: "bg-teal-50 text-teal-800" },
+        in_progress: { label: "With Doctor", className: "bg-blue-50 text-blue-800" },
+        completed: { label: "Completed", className: "bg-green-50 text-green-800" },
+        cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
+      }[visit.workflowStatus];
+    }
+    const diagnosis = visit.diagnosis;
     if (diagnosis === "Pending") {
       return { label: "With Doctor", className: "bg-blue-50 text-blue-800" };
     } else if (diagnosis.startsWith("With Pharmacy:")) {
@@ -264,7 +280,7 @@ export function PatientHistoryModal({
                                   </p>
                                 </div>
                                 <Badge variant="outline">
-                                  {getPatientStatus(visit.diagnosis).label}
+                                  {getPatientStatus(visit).label}
                                 </Badge>
                               </div>
                               {visit.diagnosis && (
@@ -384,10 +400,10 @@ export function PatientHistoryModal({
                             <Badge
                               variant="outline"
                               className={
-                                getPatientStatus(visit.diagnosis).className
+                                getPatientStatus(visit).className
                               }
                             >
-                              {getPatientStatus(visit.diagnosis).label}
+                              {getPatientStatus(visit).label}
                             </Badge>
                           </div>
 

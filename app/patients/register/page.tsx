@@ -26,21 +26,22 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ArrowLeft, Save } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
-import { useAppStore } from "@/lib/data/store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { format } from "date-fns";
 import { Checkbox } from "@/components/ui/checkbox";
+import { PageLoading } from "@/components/ui/page-loading";
 
 export default function PatientRegisterPage() {
   const router = useRouter();
   const { toast } = useToast();
   const {
-    generatePatientId,
-    addPatient,
-    staff,
-    hospitalSettings,
-    searchPatients,
-  } = useAppStore();
+    registrationOptions,
+    loadRegistrationOptions,
+    createPatient,
+  } = usePatientStore();
+  const staff = registrationOptions?.staff ?? [];
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [optionsLoadError, setOptionsLoadError] = useState<string | null>(null);
 
   // Form state
   const [formData, setFormData] = useState({
@@ -180,80 +181,24 @@ export default function PatientRegisterPage() {
         return;
       }
 
-      // Check for duplicate patients with the same phone number
-      const existingPatients = searchPatients(formData.phone, "phone");
-
-      if (existingPatients.length > 0) {
-        // Check if any existing patient has the same patient type
-        const sameTypePatient = existingPatients.find(
-          (p) => p.patientType === formData.patientType
-        );
-
-        if (sameTypePatient) {
-          toast({
-            title: "Patient already exists",
-            description: `A ${formData.patientType} patient with this phone number already exists (ID: ${sameTypePatient.id}).`,
-            variant: "destructive",
-          });
-          setIsSubmitting(false);
-          return;
-        }
-
-        // If patient exists but with different type, show a warning but allow registration
-        toast({
-          title: "Note: Patient exists with different type",
-          description: `This patient already exists as a ${existingPatients[0].patientType} patient (ID: ${existingPatients[0].id}).`,
-          variant: "destructive",
-        });
-      }
-
-      // Calculate age from DOB
-      const today = new Date();
-      const birthDate = new Date(formData.dob);
-      let age = today.getFullYear() - birthDate.getFullYear();
-      const monthDiff = today.getMonth() - birthDate.getMonth();
-      if (
-        monthDiff < 0 ||
-        (monthDiff === 0 && today.getDate() < birthDate.getDate())
-      ) {
-        age--;
-      }
-
-      // Generate patient ID
-      const patientId = generatePatientId();
-
-      // Combine first and last name for the name field
-      const fullName = `${formData.firstName} ${formData.lastName}`;
-
-      // Create patient object
-      const newPatient = {
-        id: patientId,
-        name: fullName,
+      const result = await createPatient({
         firstName: formData.firstName,
         lastName: formData.lastName,
         dob: format(formData.dob!, "yyyy-MM-dd"),
-        age: age,
-        gender: formData.gender as "Male" | "Female" | "Other",
+        gender: formData.gender,
         phone: formData.phone,
         email: formData.email,
         address: formData.address,
-        lastVisit: new Date().toISOString().split("T")[0],
-        patientType: formData.patientType as "cash" | "hmo",
-        ...(formData.patientType === "hmo" && {
-          hmoProvider: formData.hmoProvider,
-        }),
+        patientType: formData.patientType,
+        hmoProvider: formData.patientType === "hmo" ? formData.hmoProvider : undefined,
         medicalHistory: formData.medicalHistory
           ? formData.medicalHistory.split("\n")
           : [],
         allergies: formData.allergies ? formData.allergies.split("\n") : [],
-        visits: [],
-        bills: [],
         isStaff: formData.isStaff || false,
-        staffId: formData.isStaff ? formData.staffId : undefined,
         isMinor: patientIsMinor,
+        staffId: formData.isStaff ? formData.staffId : undefined,
         ...(patientIsMinor && { guardian: formData.guardian }),
-        balance: 0, // Add default balance
-        // New fields
         salutation: formData.salutation,
         maritalStatus: formData.maritalStatus,
         religion: formData.religion,
@@ -262,31 +207,46 @@ export default function PatientRegisterPage() {
         occupation: formData.occupation,
         bloodGroup: formData.bloodGroup,
         nextOfKin: formData.nextOfKin,
-      };
-
-      // Add patient to store
-      addPatient(newPatient);
+      });
+      const patient = result.patient;
 
       // Show success message
       toast({
         title: "Patient registered successfully",
-        description: `Patient ID: ${patientId}`,
+        description: `Patient ID: ${patient.id}`,
       });
+      if (result.duplicateWarning) {
+        toast({
+          title: "Note: Patient exists with different type",
+          description: `This patient already exists as a ${result.duplicateWarning.patientType} patient (ID: ${result.duplicateWarning.patientId}).`,
+          variant: "destructive",
+        });
+      }
 
       // Redirect to patient detail page
-      router.push(`/patients/${patientId}`);
+      router.push(`/patients/${patient.id}`);
     } catch (error) {
       console.error("Error registering patient:", error);
       toast({
-        title: "Registration failed",
-        description:
-          "There was an error registering the patient. Please try again.",
+        title: error instanceof Error && /already exists/i.test(error.message) ? "Patient already exists" : "Registration failed",
+        description: error instanceof Error ? error.message : "There was an error registering the patient. Please try again.",
         variant: "destructive",
       });
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  useEffect(() => {
+    void loadRegistrationOptions()
+      .then(() => {
+        if (!usePatientStore.getState().registrationOptions) {
+          throw new Error("Registration options did not finish loading. Please retry.");
+        }
+        setOptionsLoadError(null);
+      })
+      .catch((error) => setOptionsLoadError(error instanceof Error ? error.message : "Unable to load registration options."));
+  }, [loadRegistrationOptions]);
 
   useEffect(() => {
     if (formData.dob) {
@@ -297,6 +257,26 @@ export default function PatientRegisterPage() {
       }));
     }
   }, [formData.dob]);
+
+  if (!registrationOptions) {
+    return (
+      <MainLayout>
+        {optionsLoadError ? (
+          <div className="space-y-4">
+            <p role="alert" className="text-sm text-destructive">{optionsLoadError}</p>
+            <Button onClick={() => {
+              setOptionsLoadError(null);
+              void loadRegistrationOptions(true)
+                .then(() => {
+                  if (!usePatientStore.getState().registrationOptions) throw new Error("Registration options did not finish loading. Please retry.");
+                })
+                .catch((error) => setOptionsLoadError(error instanceof Error ? error.message : "Unable to load registration options."));
+            }}>Retry</Button>
+          </div>
+        ) : <PageLoading label="Loading registration options..." />}
+      </MainLayout>
+    );
+  }
 
   return (
     <MainLayout>
@@ -683,7 +663,7 @@ export default function PatientRegisterPage() {
                         </SelectContent>
                       </Select>
                       <p className="text-sm text-muted-foreground">
-                        Staff members receive a {hospitalSettings.staffDiscount}
+                        Staff members receive a {registrationOptions?.staffDiscount ?? 0}
                         % discount on services
                       </p>
                     </div>

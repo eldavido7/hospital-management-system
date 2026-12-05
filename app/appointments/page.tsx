@@ -2,8 +2,9 @@
 
 import type React from "react";
 
-import { useState, useCallback, memo } from "react";
+import { useState, useCallback, useEffect, memo } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
   CardContent,
@@ -44,7 +45,10 @@ import {
   Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { type Patient, useAppStore } from "@/lib/data/store";
+import type { Appointment, Patient } from "@/lib/data/store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { defaultHospitalSettings } from "@/lib/data/staff";
 import { useAuth } from "@/context/auth-context";
 import { useRouter } from "next/navigation";
 // Add this import for the dialog components
@@ -57,8 +61,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Toaster } from "@/components/ui/toaster";
-import { useVaccineStore } from "@/lib/data/vaccines";
-import { useStoreExtension } from "@/lib/data/storeext";
 
 // Patient selection component - extracted and memoized to prevent unnecessary re-renders
 interface PatientSelectionCardProps {
@@ -68,6 +70,7 @@ interface PatientSelectionCardProps {
   handleSearchInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   handleSearch: () => void;
   searchSuggestions: Array<Patient>;
+  isLoadingPatientSuggestions: boolean;
   handleSuggestionSelect: (patient: Patient) => void;
   selectedPatient: string | null;
   getPatientById: (id: string) =>
@@ -95,6 +98,7 @@ const PatientSelectionCard = memo(
     handleSearchInputChange,
     handleSearch,
     searchSuggestions,
+    isLoadingPatientSuggestions,
     handleSuggestionSelect,
     selectedPatient,
     getPatientById,
@@ -139,7 +143,12 @@ const PatientSelectionCard = memo(
             </Button>
 
             {/* Search suggestions dropdown */}
-            {searchSuggestions.length > 0 && (
+            {isLoadingPatientSuggestions && (
+              <div className="absolute z-10 mt-1 w-full rounded-md border bg-background px-4 py-3 text-sm text-muted-foreground" role="status">
+                Searching patients...
+              </div>
+            )}
+            {!isLoadingPatientSuggestions && searchSuggestions.length > 0 && (
               <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                 {searchSuggestions.map((patient) => (
                   <div
@@ -227,8 +236,9 @@ export default function AppointmentsPage() {
   );
   // Add state for search suggestions after the other state declarations
   const [searchSuggestions, setSearchSuggestions] = useState<
-    ReturnType<typeof useAppStore.getState>["patients"]
+    Patient[]
   >([]);
+  const [isLoadingPatientSuggestions, setIsLoadingPatientSuggestions] = useState(false);
   // const [searchInputValue, setSearchInputValue] = useState<string>("");
   // Add these state variables after the other state declarations (around line 40)
   const [showCancelDialog, setShowCancelDialog] = useState<boolean>(false);
@@ -240,37 +250,46 @@ export default function AppointmentsPage() {
     isPaid: boolean;
     patientType: string;
   } | null>(null);
-  const [selectedVaccine, setSelectedVaccine] = useState<string>("");
-  const [vaccineDoseType, setVaccineDoseType] = useState<string>("initial");
 
-  // Use the centralized store
-  const {
-    patients,
-    appointments,
-    searchPatients,
-    getPatientById,
-    addAppointment,
-    updateAppointment,
-    getAppointmentById,
-    generateAppointmentId,
-    addBill,
-    generateBillId,
-    getActiveStaffByRole,
-    getStaffByRole,
-    getStaffById,
-    bills,
-    getBillById,
-    updateBill,
-    hospitalSettings,
-    canChangeDoctor,
-    cancelConsultation,
-  } = useAppStore();
+  const patientRecords = usePatientStore((state) => state.patients);
+  const searchPatients = usePatientStore((state) => state.searchPatients);
+  const loadPatient = usePatientStore((state) => state.loadPatient);
+  const appointmentOptions = useAppointmentStore((state) => state.options);
+  const loadAppointmentOptions = useAppointmentStore((state) => state.loadOptions);
+  const loadAppointments = useAppointmentStore((state) => state.loadAppointments);
+  const appointments = useAppointmentStore((state) => state.appointments);
+  const appointmentsLoaded = useAppointmentStore((state) => state.isLoaded);
+  const appointmentLoadError = useAppointmentStore((state) => state.error);
+  const createAppointment = useAppointmentStore((state) => state.createAppointment);
+  const saveAppointment = useAppointmentStore((state) => state.updateAppointment);
+  const checkInAppointment = useAppointmentStore((state) => state.checkInAppointment);
+  const cancelAppointment = useAppointmentStore((state) => state.cancelAppointment);
+  const [initialLoadFinished, setInitialLoadFinished] = useState(
+    () => appointmentsLoaded && !!appointmentOptions
+  );
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
 
-  // Get active doctors for immediate consultations
-  const activeDoctors = getActiveStaffByRole("doctor");
+  const hospitalSettings = appointmentOptions?.settings ?? defaultHospitalSettings;
+  const allDoctors = appointmentOptions?.doctors ?? [];
+  const activeDoctors = allDoctors.filter((doctor) => doctor.status === "active");
+  const getPatientById = (id: string) => patientRecords.find((patient) => patient.id === id);
+  const getAppointmentById = (id: string) => appointments.find((appointment) => appointment.id === id);
+  const getStaffById = (id: string) => allDoctors.find((doctor) => doctor.id === id);
 
-  // Get all doctors for scheduled appointments
-  const allDoctors = getStaffByRole("doctor");
+  useEffect(() => {
+    let active = true;
+    void Promise.allSettled([loadAppointments(), loadAppointmentOptions()])
+      .then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
+        const current = useAppointmentStore.getState();
+        const missingData = !current.isLoaded || !current.options;
+        if (active) setInitialLoadError(failed?.status === "rejected"
+          ? (failed.reason instanceof Error ? failed.reason.message : "Unable to load appointments.")
+          : missingData ? "Appointment data did not finish loading. Please retry." : null);
+      })
+      .finally(() => { if (active) setInitialLoadFinished(true); });
+    return () => { active = false; };
+  }, [loadAppointments, loadAppointmentOptions]);
 
   // Get time slots from hospital settings or use defaults
   const timeSlots = hospitalSettings.appointmentTimeSlots || [
@@ -302,20 +321,15 @@ export default function AppointmentsPage() {
     { value: "pediatrician", label: "Pediatrician" },
   ];
 
-  const appointmentTypes = hospitalSettings.appointmentTypes || [
+  const configuredAppointmentTypes = hospitalSettings.appointmentTypes || [
     { value: "initial", label: "Initial Consultation" },
     { value: "follow-up", label: "Follow-up" },
     { value: "lab-test", label: "Laboratory Test" },
     { value: "procedure", label: "Procedure" },
     { value: "pediatrician", label: "Pediatrician" },
   ];
-
-  // Get available vaccines
-  const { getAllVaccines } = useVaccineStore();
-  const { scheduleVaccinationAppointment } = useStoreExtension();
-  const availableVaccines = getAllVaccines().filter(
-    (vaccine) => vaccine.stock > 0
-  );
+  const appointmentTypes = configuredAppointmentTypes.filter((type) => type.value !== "vaccination");
+  const vaccinationBookingDeferred = configuredAppointmentTypes.some((type) => type.value === "vaccination");
 
   // Filter appointments for today
   const todaysAppointments = appointments.filter(
@@ -329,33 +343,27 @@ export default function AppointmentsPage() {
       )
     : [];
 
-  // Check if an appointment's bill is still pending
-  const isAppointmentBillPending = (appointmentId: string) => {
-    const appointment = getAppointmentById(appointmentId);
-    if (!appointment || !appointment.billId) return false;
+  useEffect(() => {
+    let active = true;
+    if (searchTerm.trim().length < 2) {
+      setSearchSuggestions([]);
+      setIsLoadingPatientSuggestions(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsLoadingPatientSuggestions(true);
+      void searchPatients(searchTerm, searchBy)
+        .then((results) => { if (active) setSearchSuggestions(results.slice(0, 5)); })
+        .catch(() => { if (active) setSearchSuggestions([]); })
+        .finally(() => { if (active) setIsLoadingPatientSuggestions(false); });
+    }, 250);
+    return () => { active = false; clearTimeout(timer); };
+  }, [searchTerm, searchBy, searchPatients]);
 
-    // Find the bill for this appointment
-    const bill = getBillById(appointment.billId);
-    return bill?.status === "pending";
-  };
-
-  // Check if an appointment's bill is paid
-  const isAppointmentBillPaid = (appointmentId: string) => {
-    const appointment = getAppointmentById(appointmentId);
-    if (!appointment || !appointment.billId) return false;
-
-    // Find the bill for this appointment
-    const bill = getBillById(appointment.billId);
-    return bill?.status === "paid";
-  };
-
-  // Check if doctor can be changed for this appointment
-  const canChangeDoctorForAppointment = (appointmentId: string) => {
-    const appointment = getAppointmentById(appointmentId);
-    if (!appointment || !appointment.billId) return false;
-
-    return canChangeDoctor(appointment.billId);
-  };
+  // Billing and doctor-change rules are managed by the Phase 3 billing backend.
+  const isAppointmentBillPending = (_appointmentId: string) => false;
+  const isAppointmentBillPaid = (_appointmentId: string) => false;
+  const canChangeDoctorForAppointment = (_appointmentId: string) => false;
 
   // Fix for search input - update both the input value and search term
   const handleSearchInputChange = useCallback(
@@ -363,20 +371,13 @@ export default function AppointmentsPage() {
       const term = e.target.value;
       setSearchTerm(term);
 
-      if (term.length >= 2) {
-        // Filter suggestions based on current search type
-        const results = searchPatients(term, searchBy).slice(0, 5); // Limit to 5 suggestions
-        setSearchSuggestions(results);
-      } else {
-        setSearchSuggestions([]);
-      }
     },
     [searchBy, searchPatients]
   );
 
   // Function to select a patient from suggestions
   const handleSuggestionSelect = useCallback(
-    (patient: ReturnType<typeof useAppStore.getState>["patients"][0]) => {
+    (patient: Patient) => {
       setSearchSuggestions([]);
       setSearchTerm(
         searchBy === "name"
@@ -391,7 +392,7 @@ export default function AppointmentsPage() {
   );
 
   // Handle search button click
-  const handleSearch = useCallback(() => {
+  const handleSearch = useCallback(async () => {
     if (!searchTerm.trim()) {
       toast({
         title: "Search term required",
@@ -401,50 +402,21 @@ export default function AppointmentsPage() {
       return;
     }
 
-    const results = searchPatients(searchTerm, searchBy);
-
-    if (results.length === 0) {
-      toast({
-        title: "No patients found",
-        description: "No patients match your search criteria.",
-        variant: "destructive",
-      });
-    } else if (results.length === 1) {
-      // Auto-select if only one result
-      setSelectedPatient(results[0].id);
-      setSearchTerm(
-        searchBy === "name"
-          ? results[0].name
-          : searchBy === "id"
-          ? results[0].id
-          : results[0].phone
-      );
-      setSearchSuggestions([]);
-    } else {
-      // Show all results as suggestions
-      setSearchSuggestions(results);
+    try {
+      const results = await searchPatients(searchTerm, searchBy);
+      if (results.length === 0) {
+        toast({ title: "No patients found", description: "No patients match your search criteria.", variant: "destructive" });
+      } else if (results.length === 1) {
+        setSelectedPatient(results[0].id);
+        setSearchTerm(searchBy === "name" ? results[0].name : searchBy === "id" ? results[0].id : results[0].phone);
+        setSearchSuggestions([]);
+      } else {
+        setSearchSuggestions(results);
+      }
+    } catch (error) {
+      toast({ title: "Search failed", description: error instanceof Error ? error.message : "Unable to search patients.", variant: "destructive" });
     }
   }, [searchTerm, searchBy, searchPatients, toast]);
-
-  // Add this function before the handleCreateConsultation function
-  const getConsultationFeeByDoctorId = (doctorId: string) => {
-    const doctor = getStaffById(doctorId);
-    if (!doctor) return hospitalSettings.generalMedicineFee; // Default to general medicine fee
-
-    switch (doctor.department?.toLowerCase()) {
-      case "pediatrics":
-        return hospitalSettings.pediatricsFee;
-      case "general medicine":
-        return hospitalSettings.generalMedicineFee;
-      case "cardiology":
-      case "orthopedics":
-      case "obstetrics & gynecology":
-      case "ophthalmology":
-        return hospitalSettings.specialistFee;
-      default:
-        return hospitalSettings.generalMedicineFee;
-    }
-  };
 
   // Handle immediate consultation creation
   const handleCreateConsultation = async () => {
@@ -487,118 +459,27 @@ export default function AppointmentsPage() {
     setIsSubmitting(true);
 
     try {
-      // Get patient details
       const patient = getPatientById(selectedPatient);
-      if (!patient) throw new Error("Patient not found");
-
-      // Get doctor details
       const doctor = getStaffById(selectedDoctor);
+      if (!patient) throw new Error("Patient not found");
       if (!doctor) throw new Error("Doctor not found");
-
-      // Calculate the total using the consultation fee from hospital settings
-      const consultationPrice = getConsultationFeeByDoctorId(selectedDoctor);
-
-      // IMPORTANT FIX: Always generate a new bill ID for each consultation
-      const billId = generateBillId();
-
-      // Create consultation bill
-      const consultationBill = {
-        id: billId,
+      const consultationLabel = consultationTypes.find((ct) => ct.value === consultationType)?.label || "Consultation";
+      const appointment = await createAppointment({
         patientId: patient.id,
-        patientName: patient.name,
-        date: format(new Date(), "yyyy-MM-dd"),
-        status:
-          patient.patientType === "hmo"
-            ? "paid"
-            : ("pending" as
-                | "pending"
-                | "paid"
-                | "cancelled"
-                | "hmo_pending"
-                | "billed"
-                | "dispensed"),
-        type: "consultation" as const,
-        items: [
-          {
-            id: `ITEM-${Date.now().toString().slice(-6)}`,
-            description: `${
-              consultationTypes.find((ct) => ct.value === consultationType)
-                ?.label || "Consultation"
-            } Fee`,
-            quantity: 1,
-            unitPrice: consultationPrice,
-          },
-        ],
-        total: consultationPrice,
-        // For HMO patients, add payment details automatically
-        ...(patient.patientType === "hmo" && {
-          paymentMethod: "hmo" as const,
-          paymentReference: `HMO-AUTO-${Date.now().toString().slice(-6)}`,
-          paymentDate: format(new Date(), "yyyy-MM-dd"),
-          processedBy: "HMO Auto-Process",
-        }),
-      };
-
-      // Add bill to store
-      addBill(consultationBill);
-
-      // IMPORTANT FIX: Always generate a new appointment ID
-      const appointmentId = generateAppointmentId();
-
-      // Create appointment record for today
-      const newAppointment = {
-        id: appointmentId,
-        patientId: patient.id,
-        patientName: patient.name,
         date: format(new Date(), "yyyy-MM-dd"),
         time: format(new Date(), "hh:mm a"),
         type: "consultation",
-        status: "In Progress" as any,
-        doctor: doctor.name,
+        consultationType: consultationType as NonNullable<Appointment["consultationType"]>,
         doctorId: doctor.id,
-        consultationType: consultationType as
-          | "vaccination"
-          | "initial"
-          | "follow_up"
-          | "specialist"
-          | "general"
-          | "pediatrician",
-        notes:
-          notes ||
-          `Walk-in ${
-            consultationTypes.find((ct) => ct.value === consultationType)
-              ?.label || "consultation"
-          }`,
-        billId: billId,
-        presentingComplaints: presentingComplaints,
+        notes: notes || `Walk-in ${consultationLabel}`,
+        presentingComplaints,
         historyOfComplaints: historyOfComplaints || "",
-      };
-
-      // Add appointment to store
-      addAppointment(newAppointment);
-
-      // Show different toast messages based on patient type
-      if (patient.patientType === "hmo") {
-        toast({
-          title: "Consultation created successfully",
-          description: `${
-            consultationTypes.find((ct) => ct.value === consultationType)
-              ?.label || "Consultation"
-          } for ${patient.name} with ${
-            doctor.name
-          } has been created. Patient sent directly to Vitals.`,
-        });
-      } else {
-        toast({
-          title: "Consultation created successfully",
-          description: `${
-            consultationTypes.find((ct) => ct.value === consultationType)
-              ?.label || "Consultation"
-          } for ${patient.name} with ${
-            doctor.name
-          } has been created and sent to the cash point.`,
-        });
-      }
+        walkIn: true,
+      });
+      toast({
+        title: "Consultation created successfully",
+        description: `${consultationLabel} for ${patient.name} with ${doctor.name} has been entered. Visit status: ${appointment.visitStatus?.replaceAll("_", " ") || "awaiting payment authorization"}.`,
+      });
 
       // Reset form
       setSelectedPatient(null);
@@ -609,13 +490,10 @@ export default function AppointmentsPage() {
       setSearchSuggestions([]);
       setPresentingComplaints("");
       setHistoryOfComplaints("");
-      setSelectedVaccine("");
-      setVaccineDoseType("initial");
     } catch (error) {
       toast({
         title: "Failed to create consultation",
-        description:
-          "There was an error creating the consultation. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error creating the consultation. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -689,96 +567,27 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (appointmentType === "vaccination" && !selectedVaccine) {
-      toast({
-        title: "Vaccine required",
-        description:
-          "Please select a vaccine for this vaccination appointment.",
-        variant: "destructive",
-      });
-      return;
-    }
-
     setIsSubmitting(true);
 
     try {
-      // Get patient details
       const patient = getPatientById(selectedPatient);
       if (!patient) throw new Error("Patient not found");
-
-      // Get doctor details if selected
       const doctor = selectedDoctor ? getStaffById(selectedDoctor) : null;
-
-      // For vaccination appointments, use the vaccination flow
-      if (appointmentType === "vaccination") {
-        const result = scheduleVaccinationAppointment(
-          patient.id,
-          selectedVaccine,
-          vaccineDoseType as any,
-          false // Don't override eligibility
-        );
-
-        if (!result.success) {
-          toast({
-            title: "Vaccination scheduling failed",
-            description: result.message,
-            variant: "destructive",
-          });
-          return;
-        }
-
-        toast({
-          title: "Vaccination appointment scheduled successfully",
-          description: `Vaccination appointment for ${
-            patient.name
-          } has been scheduled for ${format(date, "PPP")} at ${selectedTime}.`,
-        });
-      } else {
-        // Create new appointment (existing code for non-vaccination appointments)
-        const newAppointment = {
-          id: generateAppointmentId(),
-          patientId: patient.id,
-          patientName: patient.name,
-          date: format(date, "yyyy-MM-dd"),
-          time: selectedTime,
-          type: appointmentType,
-          status: "scheduled" as const,
-          doctor: doctor ? doctor.name : undefined,
-          doctorId: doctor ? doctor.id : undefined,
-          consultationType:
-            appointmentType === "consultation"
-              ? (consultationType as
-                  | "vaccination"
-                  | "initial"
-                  | "follow_up"
-                  | "specialist"
-                  | "general"
-                  | "pediatrician")
-              : undefined,
-          notes: notes || undefined,
-          presentingComplaints:
-            appointmentType === "consultation"
-              ? presentingComplaints
-              : undefined,
-          historyOfComplaints:
-            appointmentType === "consultation"
-              ? historyOfComplaints || ""
-              : undefined,
-        };
-
-        // Add to store
-        addAppointment(newAppointment);
-
-        toast({
-          title: "Appointment scheduled successfully",
-          description: `${
-            appointmentType.charAt(0).toUpperCase() + appointmentType.slice(1)
-          } for ${patient.name} has been scheduled for ${format(
-            date,
-            "PPP"
-          )} at ${selectedTime}${doctor ? ` with ${doctor.name}` : ""}.`,
-        });
-      }
+      const appointment = await createAppointment({
+        patientId: patient.id,
+        date: format(date, "yyyy-MM-dd"),
+        time: selectedTime,
+        type: appointmentType,
+        doctorId: doctor?.id,
+        consultationType: appointmentType === "consultation" ? consultationType as NonNullable<Appointment["consultationType"]> : undefined,
+        notes: notes || undefined,
+        presentingComplaints: appointmentType === "consultation" ? presentingComplaints : undefined,
+        historyOfComplaints: appointmentType === "consultation" ? historyOfComplaints || "" : undefined,
+      });
+      toast({
+        title: "Appointment scheduled successfully",
+        description: `${appointmentType.charAt(0).toUpperCase() + appointmentType.slice(1)} for ${patient.name} has been scheduled for ${format(date, "PPP")} at ${selectedTime}${doctor ? ` with ${doctor.name}` : ""}.`,
+      });
 
       // Reset form
       setSelectedPatient(null);
@@ -792,13 +601,10 @@ export default function AppointmentsPage() {
       setSearchSuggestions([]);
       setPresentingComplaints("");
       setHistoryOfComplaints("");
-      setSelectedVaccine("");
-      setVaccineDoseType("initial");
     } catch (error) {
       toast({
         title: "Failed to schedule appointment",
-        description:
-          "There was an error scheduling the appointment. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error scheduling the appointment. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -807,54 +613,34 @@ export default function AppointmentsPage() {
   };
 
   // Add this function to handle opening the cancel dialog (after the other handler functions)
-  const handleOpenCancelDialog = (appointmentId: string) => {
+  const handleOpenCancelDialog = async (appointmentId: string) => {
     const appointment = getAppointmentById(appointmentId);
     if (!appointment) return;
 
-    const patient = getPatientById(appointment.patientId);
-    if (!patient) return;
-
-    const bill = appointment.billId ? getBillById(appointment.billId) : null;
-    const isPaid = bill?.status === "paid";
+    let patient = getPatientById(appointment.patientId);
+    if (!patient) {
+      try { patient = await loadPatient(appointment.patientId); }
+      catch { return; }
+    }
 
     setCancellingAppointmentId(appointmentId);
     setCancellingAppointmentInfo({
       patientName: appointment.patientName,
-      isPaid,
+      isPaid: false,
       patientType: patient.patientType,
     });
     setShowCancelDialog(true);
   };
 
   // Add this function to handle the actual cancellation (after the other handler functions)
-  const handleConfirmCancelConsultation = () => {
+  const handleConfirmCancelConsultation = async () => {
     if (!cancellingAppointmentId) return;
 
     try {
-      const result = cancelConsultation(
-        cancellingAppointmentId,
-        user?.name || "Reception"
-      );
-
-      if (result.success) {
-        toast({
-          title: "Consultation cancelled",
-          description: result.message,
-        });
-      } else {
-        toast({
-          title: "Failed to cancel consultation",
-          description: result.message,
-          variant: "destructive",
-        });
-      }
+      const appointment = await cancelAppointment(cancellingAppointmentId, `Cancelled by ${user?.name || "Reception"}`);
+      toast({ title: "Consultation cancelled", description: `${appointment.patientName}'s visit has been cancelled.` });
     } catch (error) {
-      toast({
-        title: "Error",
-        description:
-          "An unexpected error occurred while cancelling the consultation.",
-        variant: "destructive",
-      });
+      toast({ title: "Failed to cancel consultation", description: error instanceof Error ? error.message : "An unexpected error occurred while cancelling the consultation.", variant: "destructive" });
     } finally {
       setShowCancelDialog(false);
       setCancellingAppointmentId(null);
@@ -868,23 +654,7 @@ export default function AppointmentsPage() {
       const appointment = getAppointmentById(appointmentId);
       if (!appointment) return;
 
-      const updatedAppointment = {
-        ...appointment,
-        status: "cancelled" as const,
-      };
-
-      updateAppointment(updatedAppointment);
-
-      // If there's an associated bill, cancel it too
-      if (appointment.billId) {
-        const bill = getBillById(appointment.billId);
-        if (bill && bill.status === "pending") {
-          updateBill({
-            ...bill,
-            status: "cancelled" as const,
-          });
-        }
-      }
+      await cancelAppointment(appointmentId);
 
       toast({
         title: "Appointment cancelled",
@@ -893,8 +663,7 @@ export default function AppointmentsPage() {
     } catch (error) {
       toast({
         title: "Failed to cancel appointment",
-        description:
-          "There was an error cancelling the appointment. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error cancelling the appointment. Please try again.",
         variant: "destructive",
       });
     }
@@ -906,91 +675,13 @@ export default function AppointmentsPage() {
       const appointment = getAppointmentById(appointmentId);
       if (!appointment) return;
 
-      // Get patient details to check if they're HMO
-      const patient = getPatientById(appointment.patientId);
-      if (!patient) return;
-
-      // Get doctor details if selected
-      const doctor = appointment.doctorId
-        ? getStaffById(appointment.doctorId)
-        : null;
-
-      // Calculate the total using the consultation fee from hospital settings
-      const consultationPrice = doctor
-        ? getConsultationFeeByDoctorId(doctor.id)
-        : hospitalSettings.generalMedicineFee;
-
-      // Create a bill for this appointment
-      const billId = generateBillId();
-      const consultationBill = {
-        id: billId,
-        patientId: appointment.patientId,
-        patientName: appointment.patientName,
-        date: format(new Date(), "yyyy-MM-dd"),
-        status:
-          patient.patientType === "hmo"
-            ? "paid"
-            : ("pending" as
-                | "pending"
-                | "paid"
-                | "cancelled"
-                | "hmo_pending"
-                | "billed"
-                | "dispensed"),
-        type: "consultation" as const,
-        items: [
-          {
-            id: `ITEM-${Date.now().toString().slice(-6)}`,
-            description: `${
-              appointment.consultationType
-                ? consultationTypes.find(
-                    (ct) => ct.value === appointment.consultationType
-                  )?.label
-                : "Consultation"
-            } Fee`,
-            quantity: 1,
-            unitPrice: consultationPrice,
-          },
-        ],
-        total: consultationPrice,
-        // For HMO patients, add payment details automatically
-        ...(patient.patientType === "hmo" && {
-          paymentMethod: "hmo" as const,
-          paymentReference: `HMO-AUTO-${Date.now().toString().slice(-6)}`,
-          paymentDate: format(new Date(), "yyyy-MM-dd"),
-          processedBy: "HMO Auto-Process",
-        }),
-      };
-
-      // Add bill to store
-      addBill(consultationBill);
-
-      // Update appointment status
-      const updatedAppointment = {
-        ...appointment,
-        status: "In Progress" as any,
-        billId: billId,
-      };
-
-      updateAppointment(updatedAppointment);
-
-      // Show different toast messages based on patient type
-      if (patient.patientType === "hmo") {
-        toast({
-          title: "Patient checked in",
-          description: `${appointment.patientName} has been checked in and sent directly to Vitals.`,
-        });
-      } else {
-        toast({
-          title: "Patient checked in",
-          description: `${appointment.patientName} has been checked in and sent to the cash point.`,
-        });
-      }
+      const checkedIn = await checkInAppointment(appointmentId);
+      const destination = checkedIn.visitStatus === "awaiting_hmo_authorization" ? "HMO Desk" : "Cash Point";
+      toast({ title: "Patient checked in", description: `${appointment.patientName} has been checked in and is awaiting ${destination} authorization/payment.` });
     } catch (error) {
       toast({
         title: "Failed to check in patient",
-        description:
-          "There was an error checking in the patient. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error checking in the patient. Please try again.",
         variant: "destructive",
       });
     }
@@ -1045,7 +736,6 @@ export default function AppointmentsPage() {
         doctor: doctor.name,
         doctorId: doctor.id,
         consultationType: consultationType as
-          | "vaccination"
           | "initial"
           | "follow_up"
           | "specialist"
@@ -1066,26 +756,7 @@ export default function AppointmentsPage() {
       }
 
       // Update appointment in store
-      updateAppointment(updatedAppointment);
-
-      // If there's an associated bill, update it too
-      if (appointment.billId) {
-        const bill = getBillById(appointment.billId);
-        if (bill && bill.status === "pending") {
-          // Update the bill description to match the new consultation type
-          const updatedBill = {
-            ...bill,
-            items: bill.items.map((item) => ({
-              ...item,
-              description: `${
-                consultationTypes.find((ct) => ct.value === consultationType)
-                  ?.label || "Consultation"
-              } Fee`,
-            })),
-          };
-          updateBill(updatedBill);
-        }
-      }
+      await saveAppointment(updatedAppointment);
 
       toast({
         title: "Appointment updated",
@@ -1138,65 +809,14 @@ export default function AppointmentsPage() {
   // Add this function to check if an appointment is completed (after the other utility functions)
   const isAppointmentCompleted = (appointmentId: string) => {
     const appointment = getAppointmentById(appointmentId);
-    if (!appointment || !appointment.billId) return false;
-
-    // Get the patient
-    const patient = getPatientById(appointment.patientId);
-    if (!patient || !patient.visits || patient.visits.length === 0)
-      return false;
-
-    // For HMO patients, check if all services are completed
-    if (patient.patientType === "hmo") {
-      const latestVisit = patient.visits[patient.visits.length - 1];
-
-      // Check if diagnosis is not in a "with" state (not waiting for any department)
-      const isCompletedDiagnosis =
-        latestVisit.diagnosis !== "Pending" &&
-        !latestVisit.diagnosis.startsWith("With ") &&
-        latestVisit.diagnosis !== "Cancelled";
-
-      // For pharmacy prescriptions, check if medications were dispensed
-      const bill = getBillById(appointment.billId);
-      const allItemsDispensed = bill?.allItemsDispensed === true;
-
-      return (
-        isCompletedDiagnosis &&
-        (!bill || bill.type !== "pharmacy" || allItemsDispensed)
-      );
-    }
-
-    return false;
+    return appointment?.status === "completed" || appointment?.visitStatus === "completed";
   };
 
   // Add this function after the other utility functions (around line 400)
   const canCancelConsultation = (appointmentId: string) => {
     const appointment = getAppointmentById(appointmentId);
-    if (!appointment || !appointment.billId) return false;
-
-    // Get the bill and patient
-    const bill = getBillById(appointment.billId);
-    const patient = getPatientById(appointment.patientId);
-
-    if (!bill || !patient) return false;
-
-    // If bill is pending, consultation can be cancelled
-    if (bill.status === "pending") return true;
-
-    // If bill is paid, check patient's position in the workflow
-    if (bill.status === "paid" && patient.visits && patient.visits.length > 0) {
-      const latestVisit = patient.visits[patient.visits.length - 1];
-      const diagnosis = latestVisit.diagnosis || "";
-
-      // Can cancel if patient is at vitals or in doctor's queue
-      return (
-        diagnosis === "Pending" ||
-        diagnosis.startsWith("With Vitals:") ||
-        diagnosis.startsWith("With Cash Point:") ||
-        diagnosis === ""
-      );
-    }
-
-    return false;
+    if (!appointment) return false;
+    return appointment.status === "In Progress" && (appointment.visitStatus === "awaiting_payment" || appointment.visitStatus === "awaiting_hmo_authorization");
   };
 
   // Update the getStatusDisplay function to handle completed appointments better
@@ -1241,6 +861,33 @@ export default function AppointmentsPage() {
     }
   };
 
+  if (!initialLoadFinished) {
+    return <MainLayout><PageLoading label="Loading appointments..." /></MainLayout>;
+  }
+
+  if (initialLoadError) {
+    return (
+      <MainLayout>
+        <div className="space-y-4">
+          <h1 className="text-3xl font-bold tracking-tight">Appointments</h1>
+          <p role="alert" className="text-sm text-destructive">{initialLoadError || appointmentLoadError}</p>
+          <Button onClick={() => {
+            setInitialLoadFinished(false);
+            setInitialLoadError(null);
+            void Promise.allSettled([loadAppointments(true), loadAppointmentOptions(true)])
+              .then((results) => {
+                const failed = results.find((result) => result.status === "rejected");
+                const current = useAppointmentStore.getState();
+                if (failed?.status === "rejected") setInitialLoadError(failed.reason instanceof Error ? failed.reason.message : "Unable to load appointments.");
+                else if (!current.isLoaded || !current.options) setInitialLoadError("Appointment data did not finish loading. Please retry.");
+              })
+              .finally(() => setInitialLoadFinished(true));
+          }}>Retry</Button>
+        </div>
+      </MainLayout>
+    );
+  }
+
   return (
     <MainLayout>
       <div className="space-y-6">
@@ -1273,6 +920,7 @@ export default function AppointmentsPage() {
                 handleSearchInputChange={handleSearchInputChange}
                 handleSearch={handleSearch}
                 searchSuggestions={searchSuggestions}
+                isLoadingPatientSuggestions={isLoadingPatientSuggestions}
                 handleSuggestionSelect={handleSuggestionSelect}
                 selectedPatient={selectedPatient}
                 getPatientById={getPatientById}
@@ -1459,6 +1107,7 @@ export default function AppointmentsPage() {
                 handleSearchInputChange={handleSearchInputChange}
                 handleSearch={handleSearch}
                 searchSuggestions={searchSuggestions}
+                isLoadingPatientSuggestions={isLoadingPatientSuggestions}
                 handleSuggestionSelect={handleSuggestionSelect}
                 selectedPatient={selectedPatient}
                 getPatientById={getPatientById}
@@ -1501,8 +1150,7 @@ export default function AppointmentsPage() {
                           mode="single"
                           selected={date}
                           className="bg-gray-800 text-gray-100"
-                          onSelect={setDate}
-                          initialFocus
+                          onSelect={(selected) => setDate(selected instanceof Date ? selected : undefined)}
                           disabled={(date: Date) =>
                             date < new Date(new Date().setHours(0, 0, 0, 0))
                           }
@@ -1615,59 +1263,11 @@ export default function AppointmentsPage() {
                     </>
                   )}
 
-                  {appointmentType === "vaccination" && (
-                    <>
-                      <div className="space-y-2">
-                        <Label htmlFor="vaccine">Vaccine</Label>
-                        <Select
-                          value={selectedVaccine}
-                          onValueChange={setSelectedVaccine}
-                        >
-                          <SelectTrigger id="vaccine">
-                            <SelectValue placeholder="Select vaccine" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {availableVaccines.length > 0 ? (
-                              availableVaccines.map((vaccine) => (
-                                <SelectItem key={vaccine.id} value={vaccine.id}>
-                                  {vaccine.name} ({vaccine.stock} in stock)
-                                </SelectItem>
-                              ))
-                            ) : (
-                              <SelectItem value="none" disabled>
-                                No vaccines available
-                              </SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="doseType">Dose Type</Label>
-                        <Select
-                          value={vaccineDoseType}
-                          onValueChange={setVaccineDoseType}
-                        >
-                          <SelectTrigger id="doseType">
-                            <SelectValue placeholder="Select dose type" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="initial">
-                              Initial Dose
-                            </SelectItem>
-                            <SelectItem value="review">Review Dose</SelectItem>
-                            <SelectItem value="subsequent">
-                              Subsequent Dose
-                            </SelectItem>
-                            <SelectItem value="one_off">
-                              One-off Dose
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    </>
+                  {vaccinationBookingDeferred && (
+                    <p className="text-sm text-muted-foreground">
+                      Vaccination appointments will be available after vaccine catalog and dose history are connected to the backend.
+                    </p>
                   )}
-
                   <div className="space-y-2">
                     <Label htmlFor="notes">Notes</Label>
                     <Textarea
@@ -1759,8 +1359,7 @@ export default function AppointmentsPage() {
                         !selectedTime ||
                         !appointmentType ||
                         (appointmentType === "consultation" &&
-                          (!consultationType || !selectedDoctor)) ||
-                        (appointmentType === "vaccination" && !selectedVaccine)
+                          (!consultationType || !selectedDoctor))
                       }
                     >
                       <CalendarIcon className="mr-2 h-4 w-4" />
@@ -1957,8 +1556,7 @@ export default function AppointmentsPage() {
                     <Calendar
                       mode="single"
                       selected={date}
-                      onSelect={setDate}
-                      initialFocus
+                      onSelect={(selected) => setDate(selected instanceof Date ? selected : undefined)}
                     />
                   </PopoverContent>
                 </Popover>

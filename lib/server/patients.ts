@@ -1,0 +1,91 @@
+import "server-only";
+import type { Prisma } from "@/lib/generated/prisma/client";
+
+export function normalizePhone(value: string) {
+  return value.replace(/\D/g, "") || value.trim().toLowerCase();
+}
+
+export async function lockPatientIdentity(writer: Prisma.TransactionClient, normalizedPhone: string, patientType: "cash" | "hmo") {
+  await writer.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${normalizedPhone}:${patientType}`}, 0))`;
+}
+
+function stringArray(value: Prisma.JsonValue): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function calculateAge(dateOfBirth: Date) {
+  const today = new Date();
+  let age = today.getFullYear() - dateOfBirth.getUTCFullYear();
+  const monthDiff = today.getMonth() - dateOfBirth.getUTCMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dateOfBirth.getUTCDate())) age -= 1;
+  return age;
+}
+
+export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof patientInclude }>) {
+  const name = `${patient.firstName} ${patient.lastName}`.trim();
+  return {
+    id: patient.patientNumber,
+    name,
+    firstName: patient.firstName,
+    lastName: patient.lastName,
+    dob: patient.dateOfBirth.toISOString().slice(0, 10),
+    age: calculateAge(patient.dateOfBirth),
+    gender: patient.gender,
+    phone: patient.phone,
+    email: patient.email,
+    address: patient.address,
+    lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
+    patientType: patient.patientType,
+    hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
+    hmoPolicyNumber: patient.hmoPolicyNumber ?? undefined,
+    medicalHistory: stringArray(patient.medicalHistory),
+    allergies: stringArray(patient.allergies),
+    visits: patient.visits.map((visit) => ({
+      id: visit.visitNumber,
+      date: visit.checkedInAt.toISOString().slice(0, 10),
+      type: visit.type,
+      doctor: visit.doctor?.name ?? "Unassigned",
+      diagnosis: "",
+      vitals: { bloodPressure: "", temperature: "", heartRate: "", respiratoryRate: "", oxygenSaturation: "", weight: "", height: "" },
+      presentingComplaints: visit.presentingComplaints ?? undefined,
+      historyOfComplaints: visit.historyOfComplaints ?? undefined,
+      notes: visit.notes ?? undefined,
+      workflowStatus: visit.status,
+    })),
+    bills: [],
+    balance: 0,
+    isStaff: patient.isStaff,
+    staffId: patient.staffUser?.staffCode,
+    isMinor: patient.isMinor,
+    guardian: patient.guardianName ? {
+      name: patient.guardianName,
+      relationship: patient.guardianRelationship ?? "",
+      phone: patient.guardianPhone ?? "",
+      email: patient.guardianEmail ?? undefined,
+      address: patient.guardianAddress ?? undefined,
+    } : undefined,
+    salutation: patient.salutation,
+    maritalStatus: patient.maritalStatus,
+    religion: patient.religion,
+    nationality: patient.nationality,
+    stateOfOrigin: patient.stateOfOrigin,
+    occupation: patient.occupation,
+    bloodGroup: patient.bloodGroup,
+    nextOfKin: {
+      fullName: patient.nextOfKinName,
+      phone: patient.nextOfKinPhone,
+      address: patient.nextOfKinAddress,
+      relationship: patient.nextOfKinRelationship,
+    },
+  };
+}
+
+export const patientInclude = {
+  hmoProvider: true,
+  staffUser: { select: { staffCode: true } },
+  visits: {
+    orderBy: { checkedInAt: "desc" as const },
+    take: 50,
+    include: { doctor: { select: { name: true } } },
+  },
+} satisfies Prisma.PatientInclude;

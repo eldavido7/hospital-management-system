@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
   CardContent,
@@ -22,15 +23,14 @@ import {
   Edit,
   Trash2,
 } from "lucide-react";
-import { useAppStore } from "@/lib/data/store";
-import { ReceiptModal } from "@/components/receipt-modal";
-import { PatientHistoryModal } from "@/components/patient-history-modal";
 import { PatientEditModal } from "@/components/patient-edit-modal";
 import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 import { useAuth } from "@/context/auth-context";
-import { useStoreExtension, type ExtendedPatient } from "@/lib/data/storeext";
+import type { ExtendedPatient } from "@/lib/data/storeext";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 export default function PatientDetailsPage() {
   const router = useRouter();
@@ -38,68 +38,100 @@ export default function PatientDetailsPage() {
   const patientId = params.id as string;
   const { toast } = useToast();
 
-  // Get patient data from the centralized store
-  const {
-    getPatientById,
-    getPatientBills,
-    getPatientAppointments,
-    formatCurrency,
-    calculateTotal,
-    hmoClaims,
-  } = useAppStore();
-
-  const patient = getPatientById(patientId);
-  const bills = getPatientBills(patientId);
-  const appointments = getPatientAppointments(patientId);
-
-  // Get HMO claims for this patient
-  const patientHmoClaims = hmoClaims.filter(
-    (claim) => claim.patientId === patientId
-  );
+  const patient = usePatientStore((state) => state.patients.find((item) => item.id === patientId));
+  const loadPatient = usePatientStore((state) => state.loadPatient);
+  const cachedPatientAppointments = useAppointmentStore((state) => state.patientAppointments[patientId]);
+  const formatCurrency = (amount: number) => `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
+  const allAppointments = useAppointmentStore((state) => state.appointments);
+  const appointments = cachedPatientAppointments ?? allAppointments.filter((item) => item.patientId === patientId);
+  const loadAppointments = useAppointmentStore((state) => state.loadPatientAppointments);
 
   const [activeTab, setActiveTab] = useState("overview");
-  const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
-  const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  const [showArchiveDialog, setShowArchiveDialog] = useState(false);
+  const [loadedPatientId, setLoadedPatientId] = useState<string | null>(() =>
+    patient && cachedPatientAppointments !== undefined ? patientId : null
+  );
+  const initialLoadFinished = loadedPatientId === patientId;
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
   const { user } = useAuth();
 
-  const { updatePatientInfo, deletePatient } = useStoreExtension();
+  const updatePatient = usePatientStore((state) => state.updatePatient);
+  const archivePatient = usePatientStore((state) => state.archivePatient);
+
+  useEffect(() => {
+    let active = true;
+    setLoadedPatientId(null);
+    void Promise.allSettled([loadPatient(patientId), loadAppointments(patientId)])
+      .then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
+        const currentPatient = usePatientStore.getState().patients.some((item) => item.id === patientId);
+        const currentAppointments = Object.prototype.hasOwnProperty.call(useAppointmentStore.getState().patientAppointments, patientId);
+        if (active) {
+          setInitialLoadError(failed?.status === "rejected"
+            ? (failed.reason instanceof Error ? failed.reason.message : "Unable to load patient records.")
+            : !currentPatient || !currentAppointments ? "Patient records did not finish loading. Please retry." : null);
+          setLoadedPatientId(patientId);
+        }
+      });
+    return () => { active = false; };
+  }, [patientId, loadPatient, loadAppointments]);
 
   const handleUpdatePatient = (updatedPatient: ExtendedPatient) => {
-    const success = updatePatientInfo(updatedPatient);
-    if (success !== undefined) {
+    void updatePatient(updatedPatient).then(() => {
       toast({
         title: "Patient updated",
         description: "Patient information has been successfully updated.",
       });
       setShowEditModal(false);
-    } else {
+    }).catch((error) => {
       toast({
         title: "Update failed",
-        description: "There was an error updating the patient information.",
+        description: error instanceof Error ? error.message : "There was an error updating the patient information.",
         variant: "destructive",
       });
-    }
+    });
   };
 
-  const handleDeletePatient = () => {
-    const success = deletePatient(patientId);
-    if (success) {
-      toast({
-        title: "Patient deleted",
-        description: "Patient has been successfully deleted.",
-      });
+  const handleArchivePatient = async () => {
+    try {
+      await archivePatient(patientId);
+      toast({ title: "Patient archived", description: "Patient was removed from active records. Its history has been retained." });
       router.push("/patients/search");
-    } else {
+    } catch (error) {
       toast({
-        title: "Delete failed",
-        description: "There was an error deleting the patient.",
+        title: "Archive failed",
+        description: error instanceof Error ? error.message : "There was an error deleting the patient.",
         variant: "destructive",
       });
     }
-    setShowDeleteDialog(false);
+    setShowArchiveDialog(false);
   };
+
+  if (!initialLoadFinished) {
+    return <MainLayout><PageLoading label="Loading patient record..." /></MainLayout>;
+  }
+
+  if (initialLoadError) {
+    return (
+      <MainLayout>
+        <div className="space-y-4">
+          <p role="alert" className="text-sm text-destructive">{initialLoadError}</p>
+          <Button onClick={() => {
+            setLoadedPatientId(null);
+            setInitialLoadError(null);
+            void Promise.allSettled([loadPatient(patientId, true), loadAppointments(patientId, true)])
+              .then((results) => {
+                const failed = results.find((result) => result.status === "rejected");
+                if (failed?.status === "rejected") setInitialLoadError(failed.reason instanceof Error ? failed.reason.message : "Unable to load patient records.");
+                else if (!usePatientStore.getState().patients.some((item) => item.id === patientId) || !Object.prototype.hasOwnProperty.call(useAppointmentStore.getState().patientAppointments, patientId)) setInitialLoadError("Patient records did not finish loading. Please retry.");
+              })
+              .finally(() => setLoadedPatientId(patientId));
+          }}>Retry</Button>
+        </div>
+      </MainLayout>
+    );
+  }
 
   if (!patient) {
     return (
@@ -120,7 +152,7 @@ export default function PatientDetailsPage() {
           <Card>
             <CardContent className="pt-6 text-center">
               <p className="text-muted-foreground">
-                The patient with ID {patientId} could not be found.
+                {`The patient with ID ${patientId} could not be found.`}
               </p>
               <Button
                 className="mt-4"
@@ -140,87 +172,23 @@ export default function PatientDetailsPage() {
     return new Date(b.date).getTime() - new Date(a.date).getTime();
   });
 
-  // Sort bills by date (newest first)
-  const sortedBills = [...bills].sort((a, b) => {
-    const dateA = a.paymentDate || a.date;
-    const dateB = b.paymentDate || b.date;
-    return new Date(dateB).getTime() - new Date(dateA).getTime();
-  });
-
   // Sort appointments by date (newest first)
   const sortedAppointments = [...appointments].sort((a, b) => {
     return new Date(b.date).getTime() - new Date(a.date).getTime();
   });
 
   // Helper function to determine patient status from diagnosis
-  const getPatientStatus = (diagnosis: string) => {
-    if (diagnosis === "Pending") {
-      return { label: "With Doctor", className: "bg-blue-50 text-blue-800" };
-    } else if (diagnosis.startsWith("With Pharmacy:")) {
-      return {
-        label: "With Pharmacy",
-        className: "bg-green-50 text-green-800",
+  const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
+    const statuses = {
+        awaiting_payment: { label: "With Cash Point", className: "bg-yellow-50 text-yellow-800" },
+        awaiting_hmo_authorization: { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" },
+        awaiting_vitals: { label: "With Vitals", className: "bg-teal-50 text-teal-800" },
+        in_progress: { label: "With Doctor", className: "bg-blue-50 text-blue-800" },
+        completed: { label: "Completed", className: "bg-green-50 text-green-800" },
+        cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
       };
-    } else if (diagnosis.startsWith("With Laboratory:")) {
-      return {
-        label: "With Laboratory",
-        className: "bg-purple-50 text-purple-800",
-      };
-    } else if (diagnosis.startsWith("With Injection Room:")) {
-      return {
-        label: "With Injection Room",
-        className: "bg-orange-50 text-orange-800",
-      };
-    } else if (diagnosis.startsWith("With Cash Point:")) {
-      return {
-        label: "With Cash Point",
-        className: "bg-yellow-50 text-yellow-800",
-      };
-    } else if (diagnosis.startsWith("With HMO:")) {
-      return { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" };
-    } else if (diagnosis.startsWith("With Vitals:")) {
-      return { label: "With Vitals", className: "bg-teal-50 text-teal-800" };
-    } else {
-      return { label: "Completed", className: "bg-green-50 text-green-800" };
-    }
+    return visit.workflowStatus ? statuses[visit.workflowStatus] : { label: "Status unavailable", className: "bg-gray-50 text-gray-700" };
   };
-
-  // Helper function to check if a bill has a rejected HMO claim
-  const hasRejectedHMOClaim = (billId: string) => {
-    return patientHmoClaims.some(
-      (claim) => claim.sourceId === billId && claim.status === "rejected"
-    );
-  };
-
-  // Helper function to get claim status badge
-  const getClaimStatusBadge = (billId: string) => {
-    const claim = patientHmoClaims.find((claim) => claim.sourceId === billId);
-
-    if (!claim) return null;
-
-    if (claim.status === "rejected") {
-      return (
-        <Badge variant="outline" className="bg-red-50 text-red-800">
-          Rejected
-        </Badge>
-      );
-    } else if (claim.status === "approved" || claim.status === "completed") {
-      return (
-        <Badge variant="outline" className="bg-green-50 text-green-800">
-          Approved
-        </Badge>
-      );
-    } else {
-      return (
-        <Badge variant="outline" className="bg-blue-50 text-blue-800">
-          Pending
-        </Badge>
-      );
-    }
-  };
-
-  const paidBills = bills.filter((bill) => bill.status === "paid");
-  const cancelledBills = bills.filter((bill) => bill.status === "cancelled");
 
   // Format name with salutation if available
   const formattedName = patient.salutation
@@ -287,11 +255,11 @@ export default function PatientDetailsPage() {
                   <Button
                     variant="destructive"
                     size="sm"
-                    onClick={() => setShowDeleteDialog(true)}
+                    onClick={() => setShowArchiveDialog(true)}
                     className="flex items-center"
                   >
                     <Trash2 className="h-4 w-4 mr-1" />
-                    Delete
+                    Archive
                   </Button>
                 </div>
               )}
@@ -449,14 +417,8 @@ export default function PatientDetailsPage() {
                     </h3>
                     <p className="text-sm mb-1">
                       <span className="font-medium">Balance:</span>{" "}
-                      <span
-                        className={
-                          patient.balance > 0
-                            ? "text-green-600 font-semibold"
-                            : "text-gray-600"
-                        }
-                      >
-                        {formatCurrency(patient.balance)}
+                      <span className="text-muted-foreground">
+                        Billing balance will be available after Phase 3.
                       </span>
                     </p>
                   </div>
@@ -543,15 +505,13 @@ export default function PatientDetailsPage() {
                                 </p>
                               </div>
                               <Badge variant="outline">
-                                {getPatientStatus(visit.diagnosis).label}
+                                {getPatientStatus(visit).label}
                               </Badge>
                             </div>
                             {visit.diagnosis && (
                               <p className="text-sm mt-2">
                                 <span className="font-medium">Diagnosis:</span>{" "}
-                                {visit.diagnosis.startsWith("With ")
-                                  ? visit.diagnosis.split(": ")[1]
-                                  : visit.diagnosis}
+                                {visit.diagnosis}
                               </p>
                             )}
                           </div>
@@ -630,59 +590,10 @@ export default function PatientDetailsPage() {
                     )}
                   </div>
 
-                  {/* Recent Payments */}
+                  {/* Payment history is owned by Phase 3 and is not sourced from demo state. */}
                   <div>
-                    <h3 className="text-lg font-medium mb-2">
-                      Recent Payments
-                    </h3>
-                    {paidBills.length > 0 ? (
-                      <div className="space-y-3">
-                        {paidBills.slice(0, 3).map((bill) => (
-                          <div key={bill.id} className="border rounded-lg p-3">
-                            <div className="flex justify-between items-start">
-                              <div>
-                                <p className="font-medium capitalize">
-                                  {bill.type}
-                                </p>
-                                <p className="text-sm text-muted-foreground">
-                                  {bill.paymentDate} • Receipt: {bill.id}
-                                </p>
-                              </div>
-                              <p className="font-medium">
-                                {bill.total
-                                  ? formatCurrency(bill.total)
-                                  : formatCurrency(calculateTotal(bill.items))}
-                              </p>
-                            </div>
-                            <div className="flex justify-between mt-2">
-                              <p className="text-sm">
-                                <span className="font-medium">Method:</span>{" "}
-                                <span className="capitalize">
-                                  {bill.paymentMethod}
-                                </span>
-                              </p>
-                              <Badge
-                                variant="outline"
-                                className="bg-green-50 text-green-800"
-                              >
-                                Paid
-                              </Badge>
-                            </div>
-                          </div>
-                        ))}
-                        <Button
-                          variant="link"
-                          className="px-0"
-                          onClick={() => setActiveTab("payments")}
-                        >
-                          View all payments
-                        </Button>
-                      </div>
-                    ) : (
-                      <p className="text-muted-foreground">
-                        No payment records
-                      </p>
-                    )}
+                    <h3 className="text-lg font-medium mb-2">Recent Payments</h3>
+                    <p className="text-muted-foreground">Payment history will appear here after the billing backend is implemented.</p>
                   </div>
                 </div>
               </CardContent>
@@ -694,7 +605,7 @@ export default function PatientDetailsPage() {
               <CardHeader>
                 <CardTitle>Medical Records</CardTitle>
                 <CardDescription>
-                  Complete history of patient visits and consultations
+                  Persisted visit history. Diagnoses, vitals, and clinical results will appear as their workflows are migrated.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -715,10 +626,10 @@ export default function PatientDetailsPage() {
                           <Badge
                             variant="outline"
                             className={
-                              getPatientStatus(visit.diagnosis).className
+                              getPatientStatus(visit).className
                             }
                           >
-                            {getPatientStatus(visit.diagnosis).label}
+                            {getPatientStatus(visit).label}
                           </Badge>
                         </div>
 
@@ -750,14 +661,12 @@ export default function PatientDetailsPage() {
                               Diagnosis
                             </h4>
                             <p className="text-sm">
-                              {visit.diagnosis.startsWith("With ")
-                                ? visit.diagnosis.split(": ")[1]
-                                : visit.diagnosis}
+                              {visit.diagnosis}
                             </p>
                           </div>
                         )}
 
-                        <div className="mb-4">
+                        {Object.values(visit.vitals ?? {}).some((value) => value !== "" && value !== undefined && value !== null) && <div className="mb-4">
                           <h4 className="text-sm font-medium mb-1">
                             Vital Signs
                           </h4>
@@ -798,7 +707,7 @@ export default function PatientDetailsPage() {
                               </div>
                             )}
                           </div>
-                        </div>
+                        </div>}
 
                         {visit.physicalExamination && (
                           <div className="mb-4">
@@ -1106,338 +1015,15 @@ export default function PatientDetailsPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Payment History</CardTitle>
-                <CardDescription>
-                  All billing and payment records
-                </CardDescription>
+                <CardDescription>Billing data is handled in Phase 3.</CardDescription>
               </CardHeader>
-              <CardContent>
-                {sortedBills.length > 0 ? (
-                  <div className="space-y-6">
-                    {/* Pending Bills */}
-                    <div>
-                      <h3 className="text-lg font-medium mb-3">
-                        Pending Bills
-                      </h3>
-                      {sortedBills.filter((b) => b.status === "pending")
-                        .length > 0 ? (
-                        <div className="space-y-3">
-                          {sortedBills
-                            .filter((b) => b.status === "pending")
-                            .map((bill) => (
-                              <div
-                                key={bill.id}
-                                className="border rounded-lg p-3"
-                              >
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <p className="font-medium capitalize">
-                                      {bill.type}
-                                    </p>
-                                    <p className="text-sm text-muted-foreground">
-                                      {bill.date} • Bill: {bill.id}
-                                    </p>
-                                  </div>
-                                  <p className="font-medium">
-                                    {bill.total
-                                      ? formatCurrency(bill.total)
-                                      : formatCurrency(
-                                          calculateTotal(bill.items)
-                                        )}
-                                  </p>
-                                </div>
-                                <div className="flex justify-between mt-2">
-                                  <p className="text-sm">
-                                    {bill.items.length}{" "}
-                                    {bill.items.length === 1 ? "item" : "items"}
-                                  </p>
-                                  {hasRejectedHMOClaim(bill.id) ? (
-                                    <Badge
-                                      variant="outline"
-                                      className="bg-red-50 text-red-800"
-                                    >
-                                      Rejected
-                                    </Badge>
-                                  ) : (
-                                    <Badge
-                                      variant="outline"
-                                      className={
-                                        (bill.type === "consultation" &&
-                                          patient.patientType === "hmo") ||
-                                        (bill.type === "medication" &&
-                                          patient.patientType === "hmo")
-                                          ? "bg-green-50 text-green-800"
-                                          : "bg-yellow-50 text-yellow-800"
-                                      }
-                                    >
-                                      {bill.type === "consultation" &&
-                                      patient.patientType === "hmo"
-                                        ? "Paid"
-                                        : bill.type === "medication" &&
-                                          patient.patientType === "hmo"
-                                        ? "Dispensed"
-                                        : "Pending"}
-                                    </Badge>
-                                  )}
-                                </div>
-                                {/* Show HMO claim status if applicable */}
-                                {patient.patientType === "hmo" &&
-                                  getClaimStatusBadge(bill.id) && (
-                                    <div className="flex justify-end mt-1">
-                                      <p className="text-sm mr-2">HMO Claim:</p>
-                                      {getClaimStatusBadge(bill.id)}
-                                    </div>
-                                  )}
-                                {
-                                  !(
-                                    bill.type === "consultation" &&
-                                    patient.patientType === "hmo"
-                                  ) &&
-                                    !(
-                                      bill.type === "medication" &&
-                                      patient.patientType === "hmo"
-                                    )
-                                  // && (
-                                  //   <Button
-                                  //     size="sm"
-                                  //     className="mt-2"
-                                  //     onClick={() =>
-                                  //       router.push(
-                                  //         `/billing?billId=${bill.id}`
-                                  //       )
-                                  //     }
-                                  //   >
-                                  //     Process Payment
-                                  //   </Button>
-                                  // )
-                                }
-                              </div>
-                            ))}
-                        </div>
-                      ) : (
-                        <p className="text-muted-foreground">
-                          No pending bills
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Paid Bills */}
-                    {paidBills.length > 0 && (
-                      <div>
-                        <h3 className="text-lg font-medium mb-3">
-                          Payment Records
-                        </h3>
-                        <div className="space-y-3">
-                          {paidBills.map((bill) => (
-                            <div
-                              key={bill.id}
-                              className="border rounded-lg p-3"
-                            >
-                              <div className="flex justify-between items-start">
-                                <div>
-                                  <p className="font-medium capitalize">
-                                    {bill.type}
-                                  </p>
-                                  <p className="text-sm text-muted-foreground">
-                                    {bill.paymentDate} • Receipt: {bill.id}
-                                  </p>
-                                </div>
-                                <p className="font-medium">
-                                  {bill.total
-                                    ? formatCurrency(bill.total)
-                                    : formatCurrency(
-                                        calculateTotal(bill.items)
-                                      )}
-                                </p>
-                              </div>
-                              <div className="flex justify-between mt-2">
-                                <p className="text-sm">
-                                  <span className="font-medium">Method:</span>{" "}
-                                  <span className="capitalize">
-                                    {bill.paymentMethod}
-                                  </span>
-                                </p>
-                                <Badge
-                                  variant="outline"
-                                  className="bg-green-50 text-green-800"
-                                >
-                                  Paid
-                                </Badge>
-                              </div>
-                              {/* Only show View Receipt button for non-HMO payments */}
-                              {bill.paymentMethod !== "hmo" && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="mt-2"
-                                  onClick={() => setSelectedBillId(bill.id)}
-                                >
-                                  View Receipt
-                                </Button>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Deposit History */}
-                    {sortedBills.filter((b) => b.type === "deposit").length >
-                      0 && (
-                      <div>
-                        <h3 className="text-lg font-medium mb-3">
-                          Deposit History
-                        </h3>
-                        <div className="space-y-3">
-                          {sortedBills
-                            .filter((b) => b.type === "deposit")
-                            .map((bill) => (
-                              <div
-                                key={bill.id}
-                                className="border rounded-lg p-3"
-                              >
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <p className="font-medium">
-                                      Account Deposit
-                                    </p>
-                                    <p className="text-sm text-muted-foreground">
-                                      {bill.paymentDate} • Receipt: {bill.id}
-                                    </p>
-                                  </div>
-                                  <p className="font-medium text-green-600">
-                                    {bill.total
-                                      ? formatCurrency(bill.total)
-                                      : formatCurrency(
-                                          calculateTotal(bill.items)
-                                        )}
-                                  </p>
-                                </div>
-                                <div className="flex justify-between mt-2">
-                                  <p className="text-sm">
-                                    <span className="font-medium">Method:</span>{" "}
-                                    <span className="capitalize">
-                                      {bill.paymentMethod}
-                                    </span>
-                                  </p>
-                                  <Badge
-                                    variant="outline"
-                                    className="bg-green-50 text-green-800"
-                                  >
-                                    Deposit
-                                  </Badge>
-                                </div>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="mt-2"
-                                  onClick={() => setSelectedBillId(bill.id)}
-                                >
-                                  View Receipt
-                                </Button>
-                              </div>
-                            ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Cancelled Bills */}
-                    {cancelledBills.length > 0 && (
-                      <div>
-                        <h3 className="text-lg font-medium mb-3">
-                          Cancelled Bills
-                        </h3>
-                        <div className="space-y-3">
-                          {cancelledBills.map((bill) => (
-                            <div
-                              key={bill.id}
-                              className="border rounded-lg p-3"
-                            >
-                              <div className="flex justify-between items-start">
-                                <div>
-                                  <p className="font-medium capitalize">
-                                    {bill.type}
-                                  </p>
-                                  <p className="text-sm text-muted-foreground">
-                                    {bill.date} • Bill: {bill.id}
-                                  </p>
-                                </div>
-                                <p className="font-medium">
-                                  {bill.total
-                                    ? formatCurrency(bill.total)
-                                    : formatCurrency(
-                                        calculateTotal(bill.items)
-                                      )}
-                                </p>
-                              </div>
-                              <div className="flex justify-between mt-2">
-                                <p className="text-sm">
-                                  {bill.items.length}{" "}
-                                  {bill.items.length === 1 ? "item" : "items"}
-                                </p>
-                                <Badge
-                                  variant="outline"
-                                  className="bg-red-50 text-red-800"
-                                >
-                                  Cancelled
-                                </Badge>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {sortedBills.length === 0 && (
-                      <div className="text-center py-6">
-                        <p className="text-muted-foreground">
-                          No billing records found for this patient
-                        </p>
-                        <Button
-                          className="mt-4"
-                          onClick={() =>
-                            router.push(`/billing?patientId=${patient.id}`)
-                          }
-                        >
-                          <CreditCard className="mr-2 h-4 w-4" />
-                          Create New Invoice
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="text-center py-6">
-                    <p className="text-muted-foreground">
-                      No billing records found for this patient
-                    </p>
-                    <Button
-                      className="mt-4"
-                      onClick={() =>
-                        router.push(`/billing?patientId=${patient.id}`)
-                      }
-                    >
-                      <CreditCard className="mr-2 h-4 w-4" />
-                      Create New Invoice
-                    </Button>
-                  </div>
-                )}
+              <CardContent className="text-muted-foreground">
+                Payment history is not available until persisted billing records are implemented. No demo-store records are shown here.
               </CardContent>
             </Card>
           </TabsContent>
         </Tabs>
       </div>
-      {/* Receipt Modal */}
-      <ReceiptModal
-        billId={selectedBillId}
-        open={!!selectedBillId}
-        onClose={() => setSelectedBillId(null)}
-      />
-      {/* Patient History Modal */}
-      <PatientHistoryModal
-        patientId={patientId}
-        open={showHistoryModal}
-        onClose={() => setShowHistoryModal(false)}
-        visitId=""
-      />
       {/* Patient Edit Modal */}
       <PatientEditModal
         patient={patient}
@@ -1446,13 +1032,13 @@ export default function PatientDetailsPage() {
         onSave={handleUpdatePatient}
       />
 
-      {/* Delete Confirmation Dialog */}
+      {/* Archive Confirmation Dialog */}
       <DeleteConfirmationDialog
-        open={showDeleteDialog}
-        onClose={() => setShowDeleteDialog(false)}
-        onConfirm={handleDeletePatient}
-        title="Delete Patient Record"
-        description={`Are you sure you want to delete ${patient.name}'s record? This action cannot be undone and will remove all patient data including medical history, appointments, and billing records.`}
+        open={showArchiveDialog}
+        onClose={() => setShowArchiveDialog(false)}
+        onConfirm={handleArchivePatient}
+        title="Archive Patient Record"
+        description={`Archive ${patient.name}'s record from active patient searches? The patient's medical history and appointments will be retained.`}
       />
       <Toaster />
     </MainLayout>

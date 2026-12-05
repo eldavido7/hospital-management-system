@@ -1,15 +1,12 @@
 let userConfig = undefined
 try {
-  userConfig = await import('./user-next.config.mjs')
+  userConfig = (await import('./user-next.config.mjs')).default
 } catch (e) {
   // ignore error
 }
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   typescript: {
     ignoreBuildErrors: true,
   },

@@ -20,8 +20,8 @@ import { generateMockPatients } from "./patients"
 export interface Patient {
   id: string
   name: string
-  firstName: string
-  lastName: string
+  firstName?: string
+  lastName?: string
   dob?: string
   age: number
   gender: string
@@ -91,6 +91,7 @@ export interface Visit {
     date: string
   }[]
   notes?: string
+  workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "awaiting_vitals" | "in_progress" | "completed" | "cancelled"
   injectionData?: {
     id: string
     patientId: string
@@ -143,6 +144,8 @@ export interface Appointment {
   time: string
   type: string
   status: "scheduled" | "completed" | "cancelled" | "In Progress"
+  visitId?: string
+  visitStatus?: Visit["workflowStatus"]
   doctor?: string
   doctorId?: string
   consultationType?: "initial" | "follow_up" | "specialist" | "general" | "pediatrician" | "vaccination"
@@ -151,6 +154,13 @@ export interface Appointment {
   historyOfComplaints?: string
   billId?: string
   vaccinationSessionId?: string
+  vaccinationDetails?: {
+    vaccineId: string
+    vaccineName: string
+    doseType: "initial" | "review" | "subsequent" | "one_off"
+    price: number
+    isGovernmentProvided: boolean
+  }
 }
 
 // Define interfaces for HMO claims

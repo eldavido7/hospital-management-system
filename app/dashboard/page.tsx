@@ -1,4 +1,5 @@
 "use client";
+import { useEffect, useState } from "react";
 import {
   Card,
   CardContent,
@@ -25,8 +26,10 @@ import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import CashPointDashboard from "../billing/CashPointDashboard";
 import { Toaster } from "@/components/ui/toaster";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 // Simple Bar Chart Component
 const SimpleBarChart = ({
@@ -143,6 +146,23 @@ const SimpleLineChart = ({
 export default function DashboardPage() {
   const router = useRouter();
   const { user } = useAuth();
+  const appointments = useAppointmentStore((state) => state.dashboardQueue);
+  const loadAppointments = useAppointmentStore((state) => state.loadDashboardQueue);
+  const dashboardQueueLoaded = useAppointmentStore((state) => state.dashboardQueueLoaded);
+  const [queueLoadFinished, setQueueLoadFinished] = useState(() => dashboardQueueLoaded);
+  const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user?.role === "cash_point") return;
+    let active = true;
+    void loadAppointments()
+      .then(() => {
+        if (active) setQueueLoadError(useAppointmentStore.getState().dashboardQueueLoaded ? null : "Today's queue did not finish loading. Please retry.");
+      })
+      .catch((error) => { if (active) setQueueLoadError(error instanceof Error ? error.message : "Unable to load today's queue."); })
+      .finally(() => { if (active) setQueueLoadFinished(true); });
+    return () => { active = false; };
+  }, [loadAppointments, user?.role]);
 
   // Mock data for dashboard charts
   const revenueData = [
@@ -191,44 +211,22 @@ export default function DashboardPage() {
     },
   ];
 
-  // Recent patients data
-  const recentPatients = [
-    {
-      id: "PT-2023-001",
-      name: "Aisha Mohammed",
-      time: "10:30 AM",
-      status: "Waiting",
-      doctor: "Dr. Okonkwo",
-    },
-    {
-      id: "PT-2023-045",
-      name: "Emmanuel Okafor",
-      time: "11:15 AM",
-      status: "With Doctor",
-      doctor: "Dr. Adeyemi",
-    },
-    {
-      id: "PT-2023-062",
-      name: "Ngozi Eze",
-      time: "12:00 PM",
-      status: "Lab Tests",
-      doctor: "Dr. Nwachukwu",
-    },
-    {
-      id: "PT-2023-078",
-      name: "Oluwaseun Adeleke",
-      time: "01:30 PM",
-      status: "Completed",
-      doctor: "Dr. Okonkwo",
-    },
-    {
-      id: "PT-2023-083",
-      name: "Chinedu Okoro",
-      time: "02:15 PM",
-      status: "Waiting",
-      doctor: "Dr. Adeyemi",
-    },
-  ];
+  const recentPatients = appointments
+    .slice()
+    .sort((left, right) => `${left.date} ${left.time}`.localeCompare(`${right.date} ${right.time}`))
+    .slice(0, 5)
+    .map((appointment) => ({
+      id: appointment.patientId,
+      name: appointment.patientName,
+      time: appointment.time,
+      status:
+        appointment.visitStatus === "in_progress"
+          ? "With Doctor"
+          : appointment.visitStatus === "completed" || appointment.status === "completed"
+            ? "Completed"
+            : "Waiting",
+      doctor: appointment.doctor || "Unassigned",
+    }));
 
   // Quick actions based on user role
   const getQuickActions = () => {
@@ -472,7 +470,25 @@ export default function DashboardPage() {
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-2">
-                    {recentPatients.map((patient, i) => (
+                    {!queueLoadFinished ? (
+                      <PageLoading label="Loading today's queue..." />
+                    ) : queueLoadError ? (
+                      <div className="space-y-3 py-4">
+                        <p role="alert" className="text-sm text-destructive">{queueLoadError}</p>
+                        <Button size="sm" variant="outline" onClick={() => {
+                          setQueueLoadFinished(false);
+                          setQueueLoadError(null);
+                          void loadAppointments(true)
+                            .then(() => {
+                              if (!useAppointmentStore.getState().dashboardQueueLoaded) setQueueLoadError("Today's queue did not finish loading. Please retry.");
+                            })
+                            .catch((error) => setQueueLoadError(error instanceof Error ? error.message : "Unable to load today's queue."))
+                            .finally(() => setQueueLoadFinished(true));
+                        }}>Retry</Button>
+                      </div>
+                    ) : recentPatients.length === 0 ? (
+                      <p className="py-4 text-sm text-muted-foreground">No appointments scheduled for today.</p>
+                    ) : recentPatients.map((patient, i) => (
                       <div
                         key={i}
                         className="flex items-center justify-between border-b py-2"

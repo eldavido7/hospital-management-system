@@ -69,8 +69,7 @@ export function DatePicker({
           <Calendar
             mode="single"
             selected={date}
-            onSelect={handleSelect}
-            initialFocus
+            onSelect={(selected) => handleSelect(selected instanceof Date ? selected : undefined)}
             captionLayout="dropdown-buttons"
             fromYear={1900}
             toYear={new Date().getFullYear()}

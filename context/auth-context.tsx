@@ -2,8 +2,10 @@
 
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { useAuthStore, type ClientUser } from "@/lib/client/stores/auth-store";
+import type { StaffRole } from "@/lib/data/staff";
 
-export type { StaffRole } from "@/lib/data/staff";
+export type { StaffRole };
+export type UserRole = StaffRole;
 export type User = ClientUser;
 
 interface AuthContextType {

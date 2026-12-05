@@ -5,6 +5,7 @@ import { useConsumableStore, type Consumable } from "./consumables"
 import type { Patient, Visit, Appointment, HMOClaim, ClaimItem } from "./store"
 import { useVaccineStore, type VaccinationSession, type VaccineDoseType } from "./vaccines"
 import { getRecommendedDoseType, isVaccinationSeriesComplete, checkVaccinationEligibility } from "./vaccines"
+import { usePatientStore } from "@/lib/client/stores/patient-store"
 
 // Extended Patient interface with string fields for form handling
 export interface ExtendedPatient extends Patient {
@@ -234,8 +235,7 @@ export const useStoreExtension = create<StoreExtension>((set, get) => ({
 
   // Get patient vaccination history from visits
   getPatientVaccinationHistory: (patientId: string) => {
-    const { getPatientById } = useAppStore.getState()
-    const patient = getPatientById(patientId)
+    const patient = usePatientStore.getState().patients.find((item) => item.id === patientId)
 
     if (!patient || !patient.visits) return []
 
@@ -629,10 +629,9 @@ export const useStoreExtension = create<StoreExtension>((set, get) => ({
 
   // Check if a patient is eligible for a vaccine
   checkPatientVaccineEligibility: (patientId, vaccineId, doseType) => {
-    const { getPatientById } = useAppStore.getState()
     const { getPatientVaccinationHistory } = get()
 
-    const patient = getPatientById(patientId)
+    const patient = usePatientStore.getState().patients.find((item) => item.id === patientId)
     if (!patient) {
       return { eligible: false, reason: "Patient not found" }
     }

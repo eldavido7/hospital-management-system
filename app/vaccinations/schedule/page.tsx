@@ -651,8 +651,7 @@ export default function ScheduleVaccinationPage() {
                                 <Calendar
                                   mode="single"
                                   selected={date}
-                                  onSelect={setDate}
-                                  initialFocus
+                              onSelect={(selected) => setDate(selected instanceof Date ? selected : undefined)}
                                   disabled={(date: Date) =>
                                     date <
                                     new Date(new Date().setHours(0, 0, 0, 0))

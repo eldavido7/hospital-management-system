@@ -15,7 +15,7 @@ export default function RootLayout({
         <title>Hospital Management System</title>
         <meta name="description" content="Hospital Management System" />
       </head>
-      <body className="min-h-screen">
+      <body className="h-screen overflow-hidden">
         <ThemeProvider
           attribute="class"
           defaultTheme="light"

@@ -28,6 +28,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { useAppStore } from "@/lib/data/store";
+import type { Patient } from "@/lib/data/store";
 import { useVaccineStore } from "@/lib/data/vaccines";
 import { useStoreExtension } from "@/lib/data/storeext";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -273,7 +274,7 @@ export default function VitalsPage() {
   };
 
   // Handle vitals for consultation patients
-  const handleConsultationVitals = async (patient) => {
+  const handleConsultationVitals = async (patient: Patient) => {
     // Get the consultation bill
     const consultationBill = bills.find(
       (bill) =>
@@ -395,7 +396,7 @@ export default function VitalsPage() {
   };
 
   // Handle vitals for vaccination patients
-  const handleVaccinationVitals = async (patient) => {
+  const handleVaccinationVitals = async (patient: Patient) => {
     // Get vaccination details from the store
     const vaccinationPatient = getActiveVaccinationPatient();
     if (!vaccinationPatient || !vaccinationPatient.appointmentId) {

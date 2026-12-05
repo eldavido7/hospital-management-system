@@ -15,3 +15,15 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
 
 <!-- END:nextjs-agent-upgrade -->
+
+## Backend implementation behavior contract
+
+- Preserve the application's existing roles, permissions, workflow rules, and user-facing behavior when adding the backend.
+- Treat the legacy Zustand stores and current screens as the behavior reference. Correct implementation quirks and reliability problems without redesigning the product or silently changing business rules.
+- If a backend requirement appears to conflict with existing behavior, inspect the relevant store and screen, then document the discrepancy and resolve it in a way that preserves the established behavior.
+
+## Backend implementation behavior contract
+
+- Preserve the application's existing roles, permissions, workflow rules, and user-facing behavior when adding the backend.
+- Treat the legacy Zustand stores and current screens as the behavior reference. Correct implementation quirks and reliability problems without redesigning the product or silently changing business rules.
+- If a backend requirement appears to conflict with existing behavior, inspect the relevant store and screen, then document the discrepancy and resolve it in a way that preserves the established behavior.

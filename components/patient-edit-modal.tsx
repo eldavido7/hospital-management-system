@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
-import { useAppStore } from "@/lib/data/store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
 import type { ExtendedPatient } from "@/lib/data/storeext";
 import { useToast } from "./ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
@@ -40,7 +40,9 @@ export function PatientEditModal({
   onClose,
   onSave,
 }: PatientEditModalProps) {
-  const { hmoProviders } = useAppStore();
+  const registrationOptions = usePatientStore((state) => state.registrationOptions);
+  const loadRegistrationOptions = usePatientStore((state) => state.loadRegistrationOptions);
+  const hmoProviders = registrationOptions?.hmoProviders ?? [];
   const activeHMOProviders = hmoProviders.filter(
     (provider) => provider.isActive
   );
@@ -55,6 +57,7 @@ export function PatientEditModal({
   const { toast } = useToast();
 
   useEffect(() => {
+    if (open) void loadRegistrationOptions().catch(() => undefined);
     if (open) {
       setFormData({
         ...patient,
@@ -63,7 +66,7 @@ export function PatientEditModal({
       });
       setIsMinor(patient.isMinor || false);
     }
-  }, [open, patient]);
+  }, [open, patient, loadRegistrationOptions]);
 
   const handleChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>

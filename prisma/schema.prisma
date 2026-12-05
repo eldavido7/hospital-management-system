@@ -28,6 +28,33 @@ enum StaffStatus {
   on_leave
 }
 
+enum PatientType {
+  cash
+  hmo
+}
+
+enum PatientGender {
+  Male
+  Female
+  Other
+}
+
+enum AppointmentStatus {
+  scheduled
+  checked_in
+  cancelled
+  completed
+}
+
+enum VisitStatus {
+  awaiting_payment
+  awaiting_hmo_authorization
+  awaiting_vitals
+  in_progress
+  completed
+  cancelled
+}
+
 model StaffUser {
   id             String      @id @default(cuid())
   staffCode      String      @unique
@@ -45,6 +72,11 @@ model StaffUser {
   leadsDepartment Department[] @relation("DepartmentHead")
   sessions       AuthSession[]
   auditEvents    AuditEvent[]
+  registeredPatients Patient[] @relation("PatientRegisteredBy")
+  staffPatient   Patient[] @relation("PatientStaffMember")
+  createdAppointments Appointment[] @relation("AppointmentCreatedBy")
+  assignedAppointments Appointment[] @relation("AppointmentDoctor")
+  visits         Visit[] @relation("VisitDoctor")
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
 
@@ -88,8 +120,129 @@ model HmoProvider {
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+  patients      Patient[]
 
   @@map("hmo_providers")
+}
+
+model Patient {
+  id                 String       @id @default(cuid())
+  patientNumber      String       @unique
+  firstName          String
+  lastName           String
+  dateOfBirth        DateTime     @db.Date
+  gender             PatientGender
+  phone              String
+  normalizedPhone    String
+  email              String       @default("")
+  address            String       @default("")
+  patientType        PatientType  @default(cash)
+  hmoProviderId      String?
+  hmoProvider        HmoProvider? @relation(fields: [hmoProviderId], references: [id], onDelete: SetNull)
+  hmoProviderLabel   String?
+  hmoPolicyNumber    String?
+  medicalHistory     Json         @default("[]")
+  allergies          Json         @default("[]")
+  isStaff            Boolean      @default(false)
+  isMinor            Boolean      @default(false)
+  staffUserId        String?
+  staffUser          StaffUser?   @relation("PatientStaffMember", fields: [staffUserId], references: [id], onDelete: SetNull)
+  guardianName       String?
+  guardianRelationship String?
+  guardianPhone      String?
+  guardianEmail      String?
+  guardianAddress    String?
+  salutation         String       @default("")
+  maritalStatus      String       @default("")
+  religion           String       @default("")
+  nationality        String       @default("Nigerian")
+  stateOfOrigin      String       @default("")
+  occupation         String       @default("")
+  bloodGroup         String       @default("")
+  nextOfKinName      String
+  nextOfKinPhone     String
+  nextOfKinAddress   String       @default("")
+  nextOfKinRelationship String    @default("")
+  registeredById     String
+  registeredBy       StaffUser    @relation("PatientRegisteredBy", fields: [registeredById], references: [id], onDelete: Restrict)
+  archivedAt         DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  appointments       Appointment[]
+  visits             Visit[]
+
+  @@index([normalizedPhone])
+  @@index([archivedAt])
+  @@index([lastName, firstName])
+  @@index([patientType, hmoProviderId])
+  @@unique([staffUserId])
+  @@map("patients")
+}
+
+model PatientCounter {
+  id    String @id @default("patient")
+  value Int    @default(1000)
+
+  @@map("patient_counters")
+}
+
+model AppointmentCounter {
+  id    String @id @default("appointment")
+  value Int    @default(1000)
+
+  @@map("appointment_counters")
+}
+model Appointment {
+  id                   String            @id @default(cuid())
+  appointmentNumber    String            @unique
+  patientId            String
+  patient              Patient           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  scheduledAt          DateTime
+  type                 String
+  consultationType     String?
+  status               AppointmentStatus @default(scheduled)
+  doctorId             String?
+  doctor               StaffUser?        @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: SetNull)
+  notes                String?
+  presentingComplaints String?
+  historyOfComplaints  String?
+  createdById          String
+  createdBy            StaffUser         @relation("AppointmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  checkedInAt          DateTime?
+  cancelledAt          DateTime?
+  cancellationReason  String?
+  vaccinationDetails  Json?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+  visit                Visit?
+
+  @@index([scheduledAt, status])
+  @@index([patientId, scheduledAt])
+  @@index([doctorId, scheduledAt, status])
+  @@map("appointments")
+}
+
+model Visit {
+  id          String     @id @default(cuid())
+  visitNumber String     @unique
+  patientId   String
+  patient     Patient    @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointmentId String?  @unique
+  appointment Appointment? @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  status      VisitStatus
+  doctorId    String?
+  doctor      StaffUser? @relation("VisitDoctor", fields: [doctorId], references: [id], onDelete: SetNull)
+  type        String     @default("consultation")
+  presentingComplaints String?
+  historyOfComplaints  String?
+  notes       String?
+  checkedInAt DateTime   @default(now())
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([patientId, checkedInAt])
+  @@index([status, checkedInAt])
+  @@map("visits")
 }
 
 model HospitalSettings {

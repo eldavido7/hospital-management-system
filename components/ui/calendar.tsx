@@ -30,6 +30,7 @@ export type CalendarProps = {
   maxDate?: Date;
   className?: string;
   disabledDates?: Date[];
+  disabled?: (date: Date) => boolean;
   numberOfMonths?: number;
   showOutsideDays?: boolean;
   captionLayout?: "buttons" | "dropdown" | "dropdown-buttons";
@@ -46,6 +47,7 @@ export function Calendar({
   maxDate,
   className = "",
   disabledDates = [],
+  disabled,
   numberOfMonths = 1,
   showOutsideDays = true,
   captionLayout = "dropdown-buttons",
@@ -106,6 +108,7 @@ export function Calendar({
 
   // Helper to check if date is disabled
   const isDateDisabled = (date: Date): boolean => {
+    if (disabled?.(date)) return true;
     if (minDate && date < minDate) return true;
     if (maxDate && date > maxDate) return true;
 

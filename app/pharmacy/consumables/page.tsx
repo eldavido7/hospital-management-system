@@ -192,7 +192,7 @@ export default function ConsumablesPage() {
     setFormData({
       id: consumable.id,
       name: consumable.name,
-      description: consumable.description,
+      description: consumable.description ?? "",
       price: consumable.price,
       category: consumable.category,
       stock: consumable.stock,

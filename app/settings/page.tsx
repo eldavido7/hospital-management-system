@@ -5,6 +5,7 @@ import type React from "react";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
   CardContent,
@@ -81,6 +82,7 @@ export default function SettingsPage() {
     updateHospitalSettings,
     loadAdminData,
     isLoading: isAdminLoading,
+    isLoaded: isAdminLoaded,
     error: adminError,
   } = useAdminStore();
 
@@ -116,7 +118,9 @@ export default function SettingsPage() {
   useEffect(() => {
     loadAdminData()
       .then(() => {
-        const loadedSettings = useAdminStore.getState().hospitalSettings;
+        const current = useAdminStore.getState();
+        if (!current.isLoaded) throw new Error("Administration data did not finish loading. Please retry.");
+        const loadedSettings = current.hospitalSettings;
         if (loadedSettings) setEditedHospitalSettings(loadedSettings);
       })
       .catch((error) => {
@@ -457,6 +461,26 @@ export default function SettingsPage() {
       appointmentTypes: updatedTypes,
     });
   };
+
+  if (!isAdminLoaded) {
+    return (
+      <MainLayout>
+        {adminError ? (
+          <div className="space-y-4">
+            <p role="alert" className="text-sm text-destructive">{adminError}</p>
+            <Button onClick={() => { void loadAdminData().catch(() => undefined); }}>Retry</Button>
+          </div>
+        ) : isAdminLoading ? (
+          <PageLoading label="Loading administration data..." />
+        ) : (
+          <div className="space-y-4">
+            <p role="alert" className="text-sm text-destructive">Administration data did not finish loading.</p>
+            <Button onClick={() => { void loadAdminData().catch(() => undefined); }}>Retry</Button>
+          </div>
+        )}
+      </MainLayout>
+    );
+  }
 
   return (
     <MainLayout>
