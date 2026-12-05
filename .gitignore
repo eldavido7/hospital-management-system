@@ -2,7 +2,7 @@
 
 # dependencies
 /node_modules
-package-lock.json
+/lib/generated/prisma/
 
 # next.js
 /.next/
@@ -19,6 +19,7 @@ yarn-error.log*
 
 # env files
 .env*
+!.env.example
 
 # vercel
 .vercel
