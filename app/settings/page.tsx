@@ -34,8 +34,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { useAppStore } from "@/lib/data/store";
 import type { UserRole } from "@/context/auth-context";
+import { useAdminStore } from "@/lib/client/stores/admin-store";
+import { defaultHospitalSettings } from "@/lib/data/staff";
 import {
   Dialog,
   DialogContent,
@@ -65,23 +66,23 @@ export default function SettingsPage() {
   >([]);
   const [activeTab, setActiveTab] = useState("users");
 
-  // Use the central store
+  // Administration data is fetched from the authenticated backend.
   const {
     staff,
-    addStaff,
     updateStaff,
-    generateStaffId,
+    createStaff,
     hmoProviders,
     addHMOProvider,
     updateHMOProvider,
-    generateHMOProviderId,
     departments,
     addDepartment,
     updateDepartment,
-    generateDepartmentId,
     hospitalSettings,
     updateHospitalSettings,
-  } = useAppStore();
+    loadAdminData,
+    isLoading: isAdminLoading,
+    error: adminError,
+  } = useAdminStore();
 
   // Form states
   const [newUser, setNewUser] = useState({
@@ -108,9 +109,24 @@ export default function SettingsPage() {
     headId: "",
   });
 
-  const [editedHospitalSettings, setEditedHospitalSettings] = useState({
-    ...hospitalSettings,
-  });
+  const [editedHospitalSettings, setEditedHospitalSettings] = useState(() => ({
+    ...(hospitalSettings ?? defaultHospitalSettings),
+  }));
+
+  useEffect(() => {
+    loadAdminData()
+      .then(() => {
+        const loadedSettings = useAdminStore.getState().hospitalSettings;
+        if (loadedSettings) setEditedHospitalSettings(loadedSettings);
+      })
+      .catch((error) => {
+        toast({
+          title: "Could not load administration data",
+          description: error instanceof Error ? error.message : "Please try again.",
+          variant: "destructive",
+        });
+      });
+  }, [loadAdminData, toast]);
 
   // Effect for staff search
   useEffect(() => {
@@ -135,7 +151,7 @@ export default function SettingsPage() {
     setStaffSearchResults(results);
   }, [staffSearchQuery, staff]);
 
-  const handleToggleUserStatus = (userId: string) => {
+  const handleToggleUserStatus = async (userId: string) => {
     const staffMember = staff.find((s) => s.id === userId);
     if (!staffMember) return;
 
@@ -147,15 +163,15 @@ export default function SettingsPage() {
           : ("active" as "active" | "inactive" | "on_leave"),
     };
 
-    updateStaff(updatedStaff);
-
-    toast({
-      title: "User status updated",
-      description: "The user's status has been updated successfully.",
-    });
+    try {
+      await updateStaff(updatedStaff);
+      toast({ title: "User status updated", description: "The user's status has been updated successfully." });
+    } catch (error) {
+      toast({ title: "Could not update user", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    }
   };
 
-  const handleToggleHmoStatus = (hmoId: string) => {
+  const handleToggleHmoStatus = async (hmoId: string) => {
     const provider = hmoProviders.find((hmo) => hmo.id === hmoId);
     if (!provider) return;
 
@@ -164,15 +180,15 @@ export default function SettingsPage() {
       isActive: !provider.isActive,
     };
 
-    updateHMOProvider(updatedProvider);
-
-    toast({
-      title: "HMO provider status updated",
-      description: "The HMO provider's status has been updated successfully.",
-    });
+    try {
+      await updateHMOProvider(updatedProvider);
+      toast({ title: "HMO provider status updated", description: "The HMO provider's status has been updated successfully." });
+    } catch (error) {
+      toast({ title: "Could not update HMO provider", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    }
   };
 
-  const handleToggleDepartmentStatus = (departmentId: string) => {
+  const handleToggleDepartmentStatus = async (departmentId: string) => {
     const department = departments.find((dept) => dept.id === departmentId);
     if (!department) return;
 
@@ -181,15 +197,15 @@ export default function SettingsPage() {
       isActive: !department.isActive,
     };
 
-    updateDepartment(updatedDepartment);
-
-    toast({
-      title: "Department status updated",
-      description: "The department's status has been updated successfully.",
-    });
+    try {
+      await updateDepartment(updatedDepartment);
+      toast({ title: "Department status updated", description: "The department's status has been updated successfully." });
+    } catch (error) {
+      toast({ title: "Could not update department", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    }
   };
 
-  const handleAddUser = (e: React.FormEvent) => {
+  const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (newUser.password !== newUser.confirmPassword) {
@@ -204,21 +220,15 @@ export default function SettingsPage() {
     setIsSubmitting(true);
 
     try {
-      // Create a new staff member
-      const newStaffMember = {
-        id: generateStaffId(),
+      await createStaff({
         name: newUser.name,
         username: newUser.username,
-        role: newUser.role as any,
+        password: newUser.password,
+        role: newUser.role,
         email: newUser.email,
         phone: newUser.phone,
-        department: newUser.department,
-        status: "active" as "active" | "inactive" | "on_leave",
-        joinDate: new Date().toISOString().split("T")[0],
-      };
-
-      // Add to store
-      addStaff(newStaffMember);
+        departmentId: departments.find((item) => item.name === newUser.department)?.id,
+      });
 
       // Reset form
       setNewUser({
@@ -241,7 +251,7 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding user",
-        description: "There was an error adding the user. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error adding the user. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -249,23 +259,17 @@ export default function SettingsPage() {
     }
   };
 
-  const handleAddHmoProvider = (e: React.FormEvent) => {
+  const handleAddHmoProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
 
     try {
-      // Create a new HMO provider
-      const newProvider = {
-        id: generateHMOProviderId(),
+      await addHMOProvider({
         name: newHmoProvider.name,
         contactPerson: newHmoProvider.contactPerson,
         email: newHmoProvider.email,
         phone: newHmoProvider.phone,
-        isActive: true,
-      };
-
-      // Add to store
-      addHMOProvider(newProvider);
+      });
 
       // Reset form
       setNewHmoProvider({
@@ -282,8 +286,7 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding HMO provider",
-        description:
-          "There was an error adding the HMO provider. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error adding the HMO provider. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -291,21 +294,17 @@ export default function SettingsPage() {
     }
   };
 
-  const handleAddDepartment = (e: React.FormEvent) => {
+  const handleAddDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
 
     try {
-      // Create a new department
-      const newDept = {
-        id: generateDepartmentId(),
+      await addDepartment({
         name: newDepartment.name,
         head: newDepartment.head,
+        headStaffCode: newDepartment.headId,
         isActive: true,
-      };
-
-      // Add to store
-      addDepartment(newDept);
+      });
 
       // Reset form
       setNewDepartment({
@@ -321,8 +320,7 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding department",
-        description:
-          "There was an error adding the department. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error adding the department. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -330,13 +328,13 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSaveHospitalSettings = (e: React.FormEvent) => {
+  const handleSaveHospitalSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
 
     try {
       // Update hospital settings
-      updateHospitalSettings({
+      await updateHospitalSettings({
         ...editedHospitalSettings,
         consultationFee: Number(editedHospitalSettings.consultationFee),
       });
@@ -348,8 +346,7 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error saving settings",
-        description:
-          "There was an error saving the settings. Please try again.",
+        description: error instanceof Error ? error.message : "There was an error saving the settings. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -478,6 +475,9 @@ export default function SettingsPage() {
             Back to Dashboard
           </Button>
         </div>
+
+        {isAdminLoading && <p className="text-sm text-muted-foreground">Loading administration data…</p>}
+        {adminError && <p role="alert" className="text-sm text-destructive">{adminError}</p>}
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="grid w-full grid-cols-4">
@@ -680,11 +680,13 @@ export default function SettingsPage() {
                           id="password"
                           type="password"
                           value={newUser.password}
+                          minLength={12}
                           onChange={(e) =>
                             setNewUser({ ...newUser, password: e.target.value })
                           }
                           required
                         />
+                        <p className="text-xs text-muted-foreground">Use at least 12 characters.</p>
                       </div>
 
                       <div className="space-y-2">

@@ -4,20 +4,23 @@
 
 ## Project status and handoff
 
-- **Plan status:** Ready; implementation has not started.
-- **Current phase:** Phase 0 — Workflow contract and baseline (not started).
-- **Completed phases:** None.
+- **Plan status:** Implementation in progress.
+- **Current phase:** Phase 2 — Patient identity and outpatient visit entry (not started).
+- **Completed phases:** Phase 0 — Workflow contract and baseline; Phase 1 — Foundation and server trust boundary (completed 2026-12-05).
 - **Last reviewed:** 2026-12-05.
-- **Product:** Existing Next.js 15 / React 18 / TypeScript hospital management app using Zustand and mock data.
+- **Product:** Existing Next.js 16 / React 19 / TypeScript hospital management app using Zustand and mock data.
 - **Goal:** Make the existing department workflows persistent and reliable with Neon PostgreSQL + Prisma, preserve the existing role set and user-facing intent, and finish gaps such as inpatient care and injection handling.
 - **Out of scope unless separately agreed:** Multiple hospitals inside one deployment, payment gateway integration, wholesale product redesign, replacing the frontend framework, or adding unrelated hospital modules.
-- **Implementation progress rule:** At the start of implementation, change the current phase to `in progress`; mark individual phase items as they are finished; mark a phase `complete` only after its acceptance checks and dependent UI wiring are done. Record notable files/migrations, decisions, verification performed, and remaining blockers in a short progress log below. Keep unfinished phases and open decisions visible for a new chat.
-- **Progress log:** No implementation work recorded yet.
+- **Implementation progress rule:** At the start of implementation, change the current phase to `in progress`; mark individual phase items as they are finished; mark a phase `complete` only after its acceptance checks and dependent UI wiring are done. Record notable files/schema changes, decisions, verification performed, and remaining blockers in a short progress log below. Keep unfinished phases and open decisions visible for a new chat.
+- **Progress log:** 2026-12-05 â€” Completed Phase 0 by inspecting sidebar role visibility, app route/store consumers, README patient flow, and current state/status types. No application/backend code changed. Contract and policy gates are documented in Phase 0 below.
+- **Progress log:** 2026-12-05 — Started Phase 1. The user provided the single Neon pooled `DATABASE_URL`; a random `SESSION_SECRET` was generated in the ignored `.env`. Seed credentials are defined in `prisma/seed.ts`. The user ran `npm install` and `npm run db:setup`; Prisma Client generation and `db push` completed. The first seed attempt failed with `P2028`; after replacing the long interactive transaction with idempotent writes, the user confirmed the seed succeeded. The local URL SSL mode now uses explicit `verify-full`. The user removed `.env.example` and chose to keep only `.env`.
+- **Progress log:** 2026-12-05 — Applied the cache-first Zustand rule to completed auth/admin/profile/settings work: auth session restoration and admin data loads are deduplicated and cached in memory; admin cache is cleared on login/logout; admin mutations update cache only after API success; profile password changes now go through the auth store. Added the required fetch-once, mutation, and cache invalidation contract below for all upcoming department migrations. No build/tests/server/database commands run for this follow-up.
 
 ## Decisions and scope
 
 - One hospital per deployment. Each hospital gets its own Neon PostgreSQL database/configuration; no hospital or tenant discriminator is needed in the application schema.
 - Use Prisma with Neon PostgreSQL. Seed demo patients, staff, catalog items, HMO providers, settings, and sample operational records because this installation is still pre-production.
+- **Schema workflow (user requirement):** use `prisma generate` and `prisma db push`; never use Prisma Migrate or create migration files. With Prisma 7, keep CLI config in `prisma.config.ts`; the app uses the pooled Neon URL at runtime and derives the direct hostname from that same `DATABASE_URL` for `db push`. No `DIRECT_URL` variable is used.
 - Payments are recorded by staff after an external physical POS/cash transaction. The app stores payment method, amount, reference, cashier, and timestamps; it does not charge cards or integrate a payment gateway.
 - Preserve the current staff roles and intended department boundaries. Enforce those permissions on the server for every read and mutation, not only by hiding navigation.
 - Keep Zustand as the client state/cache layer. It becomes a view of server-owned data and never the authority for clinical, financial, inventory, identity, or workflow decisions.
@@ -40,7 +43,7 @@ The central [store.ts](lib/data/store.ts) owns patient, visit, appointment, bill
 
 - Every store initializes from local mock generators or fixtures. Reloading resets operational edits, and separate stores can disagree about related records.
 - `store.ts` mixes many domains and performs multi-record operations in client callbacks. Some related work is deferred with `setTimeout`; there is no database transaction, concurrency protection, or durable audit trail.
-- Workflow state is sometimes encoded in free-form `Visit.diagnosis` prefixes (for example, “With Cash Point” / “With Laboratory”), with inconsistent string status values and `as any` casts elsewhere. Model explicit statuses and transitions.
+- Workflow state is sometimes encoded in free-form `Visit.diagnosis` prefixes (for example, Ã¢â‚¬Å“With Cash PointÃ¢â‚¬Â / Ã¢â‚¬Å“With LaboratoryÃ¢â‚¬Â), with inconsistent string status values and `as any` casts elsewhere. Model explicit statuses and transitions.
 - Patient records embed visits and multiple operational details, while bills, claims, prescriptions, lab requests, and appointments reference the same concepts separately. The backend needs normalized relations and clear ownership of each record.
 - Bills permit arbitrary fields; billing, refund, deposit, balance, discount, HMO authorization, and inventory actions lack robust server-side invariants. A deposit is immediately paid and adjusts patient balance via separate client operations; cancellation/refund also directly changes balance.
 - Pharmacy/injection workflows create bills and injection records on the client. Payment, dispensing, administration, and inventory deductions can be repeated or partially applied. Injection status/item statuses and vaccine sessions also overlap.
@@ -53,12 +56,12 @@ The central [store.ts](lib/data/store.ts) owns patient, visit, appointment, bill
 
 ## Target architecture
 
-1. **Database:** Neon PostgreSQL with Prisma schema/migrations. Use UUIDs (or cuid2) as internal primary keys; keep current human-readable IDs as unique display/reference codes generated safely on the server. Use `Decimal` for money, UTC timestamps for events, explicit enums for controlled states, foreign keys, unique constraints, and indexes for common queues/searches.
+1. **Database:** Neon PostgreSQL with a Prisma schema synchronized using `prisma db push` (no migrations). Use UUIDs (or cuid2) as internal primary keys; keep current human-readable IDs as unique display/reference codes generated safely on the server. Use `Decimal` for money, UTC timestamps for events, explicit enums for controlled states, foreign keys, unique constraints, and indexes for common queues/searches.
 2. **Server boundary:** Next.js Route Handlers (or server actions where a form-only action is appropriate) call domain service functions. Validate request payloads with Zod. Route handlers authenticate the session, authorize role/resource, call a service, and return DTOs. Never expose Prisma from client components.
 3. **Domain services:** Keep rules in focused services (`patients`, `appointments`, `billing`, `clinical`, `laboratory`, `pharmacy`, `injections`, `vaccinations`, `hmo`, `inpatient`, `reporting`, `admin`). Use Prisma interactive transactions for cross-record workflows, server-generated IDs/times, and unique/idempotency tokens for retryable commands.
 4. **Client:** Replace synchronous store mutation assumptions with async API actions. Zustand holds fetched/cacheable data, loading/error states, and invalidation/refresh logic; it is not the source of truth. Do not persist protected clinical state to localStorage. Use server pagination/search rather than loading the entire hospital into one store.
 5. **Authentication:** Replace demo login/localStorage trust with server-managed secure session cookies and password hashing (Argon2id or bcrypt), login/logout/session validation, inactive-user rejection, password reset/change, and role checks in every handler/service boundary. Seed demo accounts with documented temporary credentials and require password changes before real deployment.
-6. **Audit/operations:** Record actor, action, entity, timestamp, and relevant before/after values for authentication/admin changes and sensitive clinical, financial, inventory, claim, admission, and discharge actions. Avoid copying unnecessary patient data into logs. Configure Neon pooled connection URL for runtime and direct URL for Prisma migrations as appropriate; keep secrets in environment configuration.
+6. **Audit/operations:** Record actor, action, entity, timestamp, and relevant before/after values for authentication/admin changes and sensitive clinical, financial, inventory, claim, admission, and discharge actions. Avoid copying unnecessary patient data into logs. Use the Neon pooled `DATABASE_URL` at runtime and derive its direct host in Prisma CLI config for `db push`; keep credentials and `SESSION_SECRET` in environment configuration.
 
 ## Initial Prisma domain model
 
@@ -78,41 +81,105 @@ Important constraints: unique username, patient display ID, bill/reference ID, a
 
 ## Implementation sequence
 
-### Phase 0 — Workflow contract and baseline
+### Phase 0 â€” Workflow contract and baseline â€” **COMPLETE (2026-12-05)**
 
-- Convert current role navigation/access into a route/action permission matrix; verify intended read/write access for each role, especially manager, super admin, HMO admin, records officer, and cross-department patient lookup.
-- Write explicit transition tables for appointment/visit, bill/payment/refund, lab order/result, prescription/dispense, injection, vaccine, HMO claim, admission/transfer/discharge. Resolve contradictions between README, UI, and stores before these rules are encoded.
-- Inventory each screen's data needs, mutation entry point, and derived reports. Define date/time and currency conventions (the UI indicates ₦; use a consistent hospital-local timezone for business dates while storing instants in UTC).
-- Define demo seed strategy: stable IDs, dependency order, fake credentials, reset/reseed approach, and a clear prohibition on using the included seed data in a real patient environment.
+- [x] Record current sidebar role visibility as the intended access baseline, explicitly distinguished from server authorization.
+- [x] Document workflow lifecycle starting points and unresolved business-rule gates.
+- [x] Inventory route families, store ownership, cross-domain workflows, and reporting surfaces.
+- [x] Record deployment, seed, payment, currency, and time assumptions from user decisions and repository context.
+- [x] Confirm no app/backend implementation was required in Phase 0; proceed to Phase 1.
 
-### Phase 1 — Foundation and server trust boundary
+**Completion evidence:** Inspected `components/layout/sidebar.tsx`, `context/auth-context.tsx`, `components/layout/main-layout.tsx`, app routes/store consumers, domain types, and README workflows. The sidebar filters links by role, but there is no server authorization or complete route/action policy. Policy questions remain assigned to later phases below.
 
-- Add Prisma, Neon environment variables, schema, migration workflow, singleton Prisma client, seed runner, and deployment notes.
-- Add shared request/response validation, domain error handling, auth session, role authorization helpers, and audit-event infrastructure.
-- Implement staff/admin configuration endpoints and authentication first; replace localStorage auth before exposing protected patient APIs.
-- Add database constraints, indexes, server pagination conventions, and a development-only demo seed command.
+#### Existing navigation baseline (visibility only; not security)
 
-### Phase 2 — Patient identity and outpatient visit entry
+| Screen | Roles currently shown the link |
+|---|---|
+| Dashboard | All current roles |
+| Patients list/search | All current roles |
+| Patient registration | super_admin, manager, registration, hmo_desk |
+| Appointments | super_admin, manager, registration, doctor, hmo_desk |
+| Billing | super_admin, manager, cash_point |
+| Vitals | super_admin, manager, vitals |
+| Doctor queue | super_admin, manager, doctor, vitals |
+| Injection room | super_admin, manager, injection_room |
+| Laboratory | super_admin, manager, lab |
+| Pharmacy | super_admin, manager, pharmacist |
+| HMO desk | super_admin, manager, hmo_desk |
+| Reports | super_admin, manager, records_officer, hmo_admin |
+| Settings | super_admin, manager |
+| Vaccinations | super_admin, manager, registration |
+| Inpatient | super_admin, manager, injection_room, doctor |
+
+Current role enum: `super_admin`, `manager`, `registration`, `cash_point`, `vitals`, `doctor`, `injection_room`, `lab`, `pharmacist`, `hmo_desk`, `hmo_admin`, `records_officer`. Individual pages add or hide some controls, but there is no comprehensive action matrix. Phase 1 must implement server-side checks. Sidebar visibility does not define access to clinical/financial fields or patient detail. Settings appears to manage staff, providers/departments, and hospital settings, so each action requires its own permission decision.
+
+#### Workflow contract baseline
+
+These are inferred backend lifecycle starting points, not approved clinical/financial policy. Persist explicit statuses and validate transitions on the server. Resolve listed policy gates before implementing the affected transition.
+
+| Domain | Proposed lifecycle / handoff | Gap or policy gate |
+|---|---|---|
+| Appointment and visit | Appointment `scheduled -> checked_in/in_progress -> completed`, or `cancelled`. Check-in creates/links a visit. Visit advances through authorization/payment, vitals, doctor queue, orders/follow-up, completion/cancellation. | Current status casing is inconsistent; visit location is often encoded in diagnosis text. Confirm walk-in creation and cancellation/refund permissions. |
+| Cash consultation billing | `pending -> paid` when staff records an external payment; cancel before payment or perform an audited reversal after payment. Record method, reference, cashier, time. | No gateway. Partial payment and refund/credit rules are Phase 3 gates. Current balance adjustment is separate from bill status. |
+| Deposit/balance | Deposit creates account credit; using credit creates debit; refund/correction creates ledger entries rather than overwriting balance. | Current deposit marks a bill paid and separately increments a number. Confirm partial/full balance usage and refund/adjustment authority in Phase 3. |
+| HMO | One claim per source order/bill, item decisions `pending -> approved/rejected`, claim history, and explicit source workflow release/return. | Code/docs mix pre-service authorization and post-service claim. Resolve per-service meaning, rejection consequences, and receivable/revenue versus actual settlement in Phase 6. |
+| Laboratory | Request `ordered -> awaiting_payment_or_HMO -> authorized -> in_progress -> completed`, or `cancelled`; results attributed per test/parameter; completion returns encounter to doctor. | Existing statuses are `pending/billed/in_progress/completed`; payment and transitions spread across UI/store. Confirm HMO gate and whether completed results may be amended in Phase 4. |
+| Pharmacy | Prescription `ordered -> awaiting_payment_or_HMO -> authorized -> dispensing -> completed`, or `cancelled`; each item has dispense quantity/status and inventory movement. | Bill/prescription states overlap; oral and injection paths differ. Resolve reservation/decrement, partial dispense/backorder, return/expiry in Phase 5. |
+| Injection administration | Authorized items queue, then `queued -> in_progress -> administered`, or `cancelled/not_administered`; capture actor, time, dose, route/site, notes. Prevent duplicate administration. | `Visit.injectionData`, bill destination, prescription and vaccine session overlap; fields are inconsistent. Decide required fields and stock decrement point in Phase 5. |
+| Vaccination | Appointment/order and dose eligibility -> nurse review/override -> payment or HMO authorization -> administration event -> dose history/next due date. Appointment/order and administration are distinct records. | Eligibility is client-side; override policy, dose interval/age calculation, government supply, and stock handling are Phase 5 gates. |
+| Inpatient | Admission request -> bed assigned/admitted -> active stay with observations/orders/administrations/transfers -> discharge pending/approved -> discharged and bed released. Assignment intervals cannot overlap. | Runtime pages use fixtures. Resolve ward/bed model, billing cadence, admission/discharge authority and outpatient link in Phase 6. |
+| Inventory | Receipt/adjustment/dispense/administer/return/wastage recorded as movements; quantity updated transactionally and nonnegative by default. | Current catalogs store aggregate stock only. Batch/expiry and adjustment/return/wastage permissions are Phase 5 gates. |
+| Reports | Server-derived using explicit hospital-local date ranges; distinguish receipts, deposits, refunds, HMO approvals and actual settlements. | Current reports derive from client state. Definitions depend on Phase 3 and 6 decisions; implementation is Phase 7. |
+
+#### Phase 0 conventions and inventory
+
+- One hospital per deployment/database; deployments do not share patient data.
+- Seed deterministic, obviously fictional demo records for development. Production seed must be deliberate and must never accidentally load demo patients into a real installation.
+- Staff records external physical POS/cash/transfer payments. Do not integrate a payment gateway or imply the app itself processed a POS transaction.
+- UI currency is Nigerian naira (`NGN`, â‚¦). Use exact decimal/minor-unit money representation, not floating point. Store event instants in UTC and use a configured hospital-local timezone for business dates. Africa/Lagos is the current workspace context, not yet a persisted hospital setting.
+- Routes cover patient register/search/detail; appointments and consultation edits/upgrades; billing/cash point/payment history/deposit/receipts; vitals/doctor queue; laboratory/catalog; pharmacy/medicine/consumables; injection room; vaccinations; HMO desk/reports; inpatient dashboard/patients/rooms; dashboard/settings/profile.
+- State ownership today: `store.ts` has patients/visits/appointments/bills/lab/HMO/staff/config; `storeext.ts` layers vaccination/consumable workflows; medicine, consumable and vaccine stores are separate; inpatient pages use static fixtures. Target is backend authority plus focused department Zustand stores.
+- High-risk multi-record transactions: check-in with visit/bill creation; payment with workflow release; deposit/refund with account ledger; lab completion with encounter update; prescription billing/dispensing with stock; injection/vaccine administration with stock/history; HMO decision with source order transition; admission/transfer/discharge with bed occupancy/charges.
+### Phase 1 — Foundation and server trust boundary — **COMPLETE (2026-12-05)**
+
+- [x] Add Prisma 7 schema/configuration and `db push`/`generate` scripts; Prisma Migrate is excluded by user requirement.
+- [x] Configure one Neon `DATABASE_URL`, pooled for runtime; derive the direct hostname from its pooled hostname for Prisma CLI schema push. A separate `DIRECT_URL` is not used.
+- [x] Add a Prisma Client singleton using the Prisma 7 PostgreSQL driver adapter.
+- [x] Add bcrypt password hashing, signed opaque database-backed sessions, secure HTTP-only cookie options, login/session/logout endpoints, inactive-user rejection, and server role checks.
+- [x] Replace localStorage-based login/session trust with the auth API and dedicated auth Zustand store.
+- [x] Add password/profile update endpoints and wire the profile screen to them; password changes revoke sessions.
+- [x] Add Zod request validation, shared API errors, Prisma unique-conflict mapping, permission baseline, and audit-event model/writer.
+- [x] Add staff, department, HMO-provider and hospital-settings admin endpoints, admin Zustand store, and wire settings screen to the backend.
+- [x] Add repeatable, production-guarded demo seed for staff accounts, departments, HMO providers and hospital settings. Demo login is `admin` / `Demo123!`; seeded staff usernames share that demo-only password.
+- [x] Use the local ignored `.env` for the user-provided DB URL, generated session secret and hospital timezone. The user chose not to keep an `.env.example`; credentials are not copied into documentation.
+- [x] Add matching Prisma 7 driver-adapter/pg dependencies to the lockfile; the user ran `npm install`.
+- [x] Run `prisma generate` and `prisma db push` against the configured Neon database; the user reported `db:setup` reached the seed command, which establishes these steps succeeded.
+- [x] Run the demo seed successfully against the configured Neon database after removing the long interactive transaction.
+- [x] Establish auth/admin Zustand stores and document per-department ownership/naming; add each remaining department store alongside its API and screen migration in Phases 2–7.
+
+**Completion evidence:** `npx prisma validate` passed; the user reports `npm install`, Prisma Client generation, `prisma db push`, and the corrected demo seed succeeded. The first seed attempt failed with Prisma `P2028`; removing the long interactive transaction resolved it. The SSL alias warning was addressed by using `sslmode=verify-full`. Build/typecheck and server startup were not run.
+
+### Phase 2 Ã¢â‚¬â€ Patient identity and outpatient visit entry
 
 - Implement patient create/update/search/detail, robust duplicate checks, patient number allocation, staff-patient relationship, HMO details, and history views.
 - Implement appointment scheduling/check-in/cancellation and explicit visit creation/queue placement. Avoid using patient `lastVisit` or a diagnosis prefix as workflow state; derive last visit from actual visits.
 - Wire registration, search, patient profile/history, appointments, and dashboard to APIs. Keep user-facing UI semantics and layout unless workflow gaps require a change.
 
-### Phase 3 — Financial ledger and cashier workflow
+### Phase 3 Ã¢â‚¬â€ Financial ledger and cashier workflow
 
 - Implement bill creation from consultation/orders, server totals, immutable item pricing snapshots, discounts, deposit accounts, manual payment recording, receipt references, cancellation and auditable refunds/credits.
 - Make payment + bill status + patient account ledger + subsequent workflow handoff one transaction. Enforce idempotency and prevent duplicate cash collection when users retry.
 - Preserve physical POS operations: cashier records method/reference after external payment; app does not claim the POS transaction itself succeeded.
 - Wire cash point, payment history, deposit, receipts, billing dashboard, revenue reporting. Decide whether partial payments are needed; current UI appears to mark bills complete as a whole.
 
-### Phase 4 — Clinical outpatient and laboratory
+### Phase 4 Ã¢â‚¬â€ Clinical outpatient and laboratory
 
 - Implement vitals recording, doctor queue, consultation notes/diagnoses, prescription creation, lab orders, doctor assignment changes, and encounter completion.
 - Implement lab catalog CRUD, order billing/authorization, start/complete workflow, structured results and abnormal flags, result attribution, and return-to-doctor handoff.
 - Define HMO versus cash authorization gates and who can release a service at each state. Persist each handoff as a state transition rather than a string prefix.
 - Wire vitals, doctor queue, laboratory, test catalog, patient history. Keep access checks at record level and log amendments to results/diagnoses.
 
-### Phase 5 — Pharmacy, consumables, injection room, vaccination
+### Phase 5 Ã¢â‚¬â€ Pharmacy, consumables, injection room, vaccination
 
 - Normalize prescriptions and bill/order line items so oral dispense and injection administration share a single source order without manufacturing unrelated duplicate bills.
 - Implement inventory ledger and transaction-safe reservation/decrement at the explicitly chosen point in the flow; record who dispensed/administered and when. Add adjustment/return/wastage flows with permissions.
@@ -120,23 +187,25 @@ Important constraints: unique username, patient display ID, bill/reference ID, a
 - Implement vaccination eligibility/dose sequencing on the server, stock check/reservation, nurse approval or override with reason, payment/HMO authorization, administration, history, due dates, and stock movement. Distinguish a scheduled appointment from an actual administration.
 - Wire pharmacy, medicine/consumable/vaccine management, injection room, vaccination schedule/manage/history. Make the backend authoritative against simultaneous users dispensing the last available stock.
 
-### Phase 6 — HMO and inpatient completion
+### Phase 6 Ã¢â‚¬â€ HMO and inpatient completion
 
 - HMO: implement claim creation once per source order, item-level review, approval codes/rejection reasons, processed-by/time, status history, service release/return behavior, and provider reports. Clarify whether claims are pre-service authorization, post-service claims, or both per service type; current code/docs mix these meanings.
 - Inpatient: implement wards/rooms/beds, admission linked to an outpatient visit/referral, bed assignment and transfers, observations, treatment orders/administrations, inpatient billing cadence, discharge summary and bed release. All bed changes and charges must be transactional. Use existing dummy fixtures only as seed examples, not runtime source.
 - Integrate inpatient pharmacy/lab/billing and reports. Replace `admit-patient-dialog` room fixture lookups with persisted availability and safe assignment.
 - Wire HMO desk/report pages and inpatient dashboards/patient/room pages to the services.
 
-### Phase 7 — Reports, cutover, and hardening
+### Phase 7 Ã¢â‚¬â€ Reports, cutover, and hardening
 
 - Rebuild dashboard/reports from server queries with documented definitions, filters, pagination/export limits, and consistent treatment of refunds, deposits, HMO approvals, and cancelled bills.
 - Remove mock generators from runtime initialization and all simulated delays/direct Zustand mutations. Keep only explicit seed fixtures.
 - Exercise workflows across roles and concurrent requests; validate transaction rollback, duplicate retries, stock/bed contention, authorization failures, date boundaries, and audit completeness. Add integration tests as part of implementation sign-off.
-- Prepare production configuration, migration/backup/restore instructions, seed disabled by default in production, error monitoring, and a deployment checklist. Deploy each hospital as a separately configured instance/database.
+- Prepare production configuration, schema-sync (`db push`)/backup/restore instructions, seed disabled by default in production, error monitoring, and a deployment checklist. Deploy each hospital as a separately configured instance/database.
 
 ## Client migration pattern
 
 For each screen: identify the query and command; add a typed API client; load server data with loading/empty/error states; submit validated commands; update or invalidate cached queries only after server success; show server validation/conflict errors; and remove direct store mutation. Preserve local UI state in Zustand, but keep clinical/billing data server-backed. For reports and queues, request filtered/paginated results instead of hydrating all records.
+
+**Fetch-once/cache-first rule (required for every migrated page):** A page asks its domain Zustand store to load data, but that action must make no network request when the requested data is already loaded. Deduplicate concurrent first loads, track loading/error/loaded state (and support retry after failure), and expose an explicit refresh/invalidation path when freshness is needed. Remounting or revisiting a page must reuse the cached result rather than refetching unconditionally. Route components must read and render the store data, not issue their own API calls. All create/edit/delete/status/other commands must go through the domain store action: send the command to the backend, then update the corresponding cached state from the server response only after success; on failure preserve the prior cache and surface the error. When a mutation affects data shown by another domain store, invalidate or refresh that store through a defined mechanism. Clear user-scoped caches when the authenticated identity changes or the session ends. Keep this cache in memory only; do not persist protected records to localStorage.
 
 ### Zustand store organization (required)
 
@@ -183,18 +252,18 @@ Avoid copying all API data into every store. Stores should keep only data needed
 
 ## Phase tracker and acceptance gates
 
-All phases begin **not started**. Update status here and in the relevant phase heading as work proceeds.
+Phases 0–1 are complete; Phases 2–7 remain **not started**. Update status here and in the relevant phase heading as work proceeds.
 
 | Phase | Status | Completion gate |
 |---|---|---|
-| 0 — Workflow contract and baseline | Not started | Role/action matrix and workflow transition tables are documented; unresolved policies are listed and assigned to the relevant phase; seed/time/currency conventions are recorded. |
-| 1 — Foundation and server trust boundary | Not started | Prisma/Neon migrations and seed path work; session auth and role checks are enforced server-side; audit/error/validation foundation exists; per-domain Zustand organization is established. |
-| 2 — Patient identity and outpatient visit entry | Not started | Patient/appointment APIs persist and authorize correctly; registration, search, profile/history and appointment screens use server data; explicit queue/visit states replace diagnosis-prefix routing. |
-| 3 — Financial ledger and cashier workflow | Not started | Bills, payments, deposits, refunds/credits and handoffs are transactional/audited; cash-point/history/deposit/receipt/report screens use server state; duplicate submissions are safe. |
-| 4 — Clinical outpatient and laboratory | Not started | Vitals, encounters, doctor queue and lab request/result lifecycle persist with attribution and permissions; relevant screens use APIs and explicit statuses. |
-| 5 — Pharmacy, consumables, injection room, vaccination | Not started | Inventory movements and all dispense/admin/vaccine workflows are transactional, idempotent and attributed; queues and catalog screens use APIs. |
-| 6 — HMO and inpatient completion | Not started | Claim lifecycle is explicit and audited; admission/bed/transfer/observation/treatment/discharge works from persisted data and integrates with billing/orders. |
-| 7 — Reports, cutover, and hardening | Not started | Reports use server queries; runtime mock initialization/simulated mutations are removed; operational/deployment docs and agreed verification are complete. |
+| 0 â€” Workflow contract and baseline | **Complete (2026-12-05)** | Role/navigation baseline and workflow transition starting points are documented; unresolved policies are assigned to relevant phases; seed/time/currency conventions and app inventory are recorded. |
+| 1 — Foundation and server trust boundary | **Complete (2026-12-05)** | Prisma 7 schema sync via `db push`, driver adapter and demo seed succeeded; session/profile auth and admin endpoints are wired; role checks and audit/error/validation foundation exist; auth/admin Zustand stores establish the pattern. |
+| 2 Ã¢â‚¬â€ Patient identity and outpatient visit entry | Not started | Patient/appointment APIs persist and authorize correctly; registration, search, profile/history and appointment screens use server data; explicit queue/visit states replace diagnosis-prefix routing. |
+| 3 Ã¢â‚¬â€ Financial ledger and cashier workflow | Not started | Bills, payments, deposits, refunds/credits and handoffs are transactional/audited; cash-point/history/deposit/receipt/report screens use server state; duplicate submissions are safe. |
+| 4 Ã¢â‚¬â€ Clinical outpatient and laboratory | Not started | Vitals, encounters, doctor queue and lab request/result lifecycle persist with attribution and permissions; relevant screens use APIs and explicit statuses. |
+| 5 Ã¢â‚¬â€ Pharmacy, consumables, injection room, vaccination | Not started | Inventory movements and all dispense/admin/vaccine workflows are transactional, idempotent and attributed; queues and catalog screens use APIs. |
+| 6 Ã¢â‚¬â€ HMO and inpatient completion | Not started | Claim lifecycle is explicit and audited; admission/bed/transfer/observation/treatment/discharge works from persisted data and integrates with billing/orders. |
+| 7 Ã¢â‚¬â€ Reports, cutover, and hardening | Not started | Reports use server queries; runtime mock initialization/simulated mutations are removed; operational/deployment docs and agreed verification are complete. |
 
 Do not mark a phase complete until the gate is met, including all screen consumers named in that phase. When a phase is complete, record date, schema/API/UI areas changed, verification done, and any deferred items in the progress log.
 
@@ -214,5 +283,6 @@ The present clarification resolves deployment tenancy, mock seeding, payment gat
 These are implementation gates for specific workflows, not blockers to setting up the database/auth foundation. Resolve each at the start of its relevant phase, record the answer in `Decisions made during implementation` below, then revise the model/acceptance gates if necessary.
 
 ## Decisions made during implementation
+2026-12-05 — User ran `npm install` and `npm run db:setup`; Prisma Client generation and `db push` completed. Initial seed failed with `P2028` while starting a long interactive transaction; seed was changed to idempotent upserts without that transaction, and the user confirmed the seed succeeded. The local Neon URL now explicitly uses `sslmode=verify-full`.
 
-None yet. Record date, decision, rationale, affected phases/schema/workflows, and whether it supersedes an earlier assumption. The decisions confirmed before implementation are listed in `Decisions and scope` and should not be re-asked.
+2026-12-05 — User specified Prisma schema management must use `prisma generate` and `prisma db push`, never Prisma Migrate. User uses one Neon `DATABASE_URL`; Prisma CLI derives the direct hostname from the pooled hostname, so there is no `DIRECT_URL`. The user chose a public demo seed password in `prisma/seed.ts` rather than an environment variable. User upgraded packages; implementation targets Next.js 16.5.0 and Prisma 7.10.1 in `package.json`. User removed `.env.example` and wants only the real ignored `.env`.

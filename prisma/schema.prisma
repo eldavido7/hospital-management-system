@@ -1,0 +1,133 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum StaffRole {
+  super_admin
+  manager
+  registration
+  cash_point
+  vitals
+  doctor
+  injection_room
+  lab
+  pharmacist
+  hmo_desk
+  hmo_admin
+  records_officer
+}
+
+enum StaffStatus {
+  active
+  inactive
+  on_leave
+}
+
+model StaffUser {
+  id             String      @id @default(cuid())
+  staffCode      String      @unique
+  name           String
+  username       String      @unique
+  passwordHash   String
+  role           StaffRole
+  email          String
+  phone          String?
+  address        String?
+  status         StaffStatus @default(active)
+  joinDate       DateTime    @db.Date
+  departmentId   String?
+  department     Department? @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: SetNull)
+  leadsDepartment Department[] @relation("DepartmentHead")
+  sessions       AuthSession[]
+  auditEvents    AuditEvent[]
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@index([role, status])
+  @@index([departmentId, status])
+  @@map("staff_users")
+}
+
+model AuthSession {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  staffId   String
+  staff     StaffUser @relation(fields: [staffId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+
+  @@index([staffId, expiresAt])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
+model Department {
+  id          String      @id @default(cuid())
+  name        String      @unique
+  isActive    Boolean     @default(true)
+  headStaffId String?
+  head        StaffUser?  @relation("DepartmentHead", fields: [headStaffId], references: [id], onDelete: SetNull)
+  members     StaffUser[] @relation("DepartmentMembers")
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@map("departments")
+}
+
+model HmoProvider {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  contactPerson String
+  email         String
+  phone         String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@map("hmo_providers")
+}
+
+model HospitalSettings {
+  id                    String   @id @default("default")
+  hospitalName          String
+  address               String
+  phone                 String
+  email                 String
+  taxId                 String
+  consultationFee       Decimal  @db.Decimal(12, 2)
+  generalMedicineFee    Decimal  @db.Decimal(12, 2)
+  pediatricsFee         Decimal  @db.Decimal(12, 2)
+  specialistFee         Decimal  @db.Decimal(12, 2)
+  staffDiscount         Decimal  @db.Decimal(5, 2)
+  autoBackup            Boolean  @default(false)
+  emailNotifications    Boolean  @default(false)
+  timezone              String   @default("Africa/Lagos")
+  consultationTypes     Json     @default("[]")
+  appointmentTimeSlots  Json     @default("[]")
+  appointmentTypes      Json     @default("[]")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@map("hospital_settings")
+}
+
+model AuditEvent {
+  id         String     @id @default(cuid())
+  actorId    String?
+  actor      StaffUser? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json       @default("{}")
+  createdAt  DateTime   @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_events")
+}

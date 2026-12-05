@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import {
@@ -25,14 +25,14 @@ import { Toaster } from "@/components/ui/toaster";
 export default function ProfilePage() {
   const router = useRouter();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, updateProfile, changePassword, logout } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [profileData, setProfileData] = useState({
     name: user?.name || "",
     email: user?.email || "",
-    phone: "08012345678", // Mock data
-    address: "123 Main St, City", // Mock data
+    phone: user?.phone || "",
+    address: user?.address || "",
     department: user?.role.replace("_", " ") || "",
   });
 
@@ -42,22 +42,41 @@ export default function ProfilePage() {
     confirmPassword: "",
   });
 
-  const handleProfileUpdate = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (user) {
+      setProfileData((current) => ({
+        ...current,
+        name: user.name,
+        email: user.email,
+        phone: user.phone || "",
+        address: user.address || "",
+        department: user.department || user.role.replace("_", " "),
+      }));
+    }
+  }, [user]);
+
+  const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmitting(true);
 
-    // Simulate API call
-    setTimeout(() => {
+    try {
+      await updateProfile(profileData);
       toast({
         title: "Profile updated",
         description: "Your profile information has been updated successfully.",
       });
-
+    } catch (error) {
+      toast({
+        title: "Could not update profile",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
       setIsSubmitting(false);
-    }, 1000);
+    }
   };
 
-  const handlePasswordChange = (e: React.FormEvent) => {
+  const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (passwordData.newPassword !== passwordData.confirmPassword) {
@@ -70,23 +89,29 @@ export default function ProfilePage() {
     }
 
     setIsSubmitting(true);
-
-    // Simulate API call
-    setTimeout(() => {
+    try {
+      await changePassword(passwordData.currentPassword, passwordData.newPassword);
       toast({
         title: "Password changed",
-        description: "Your password has been changed successfully.",
+        description: "Your password has changed. Please sign in again with your new password.",
       });
-
-      // Reset form
       setPasswordData({
         currentPassword: "",
         newPassword: "",
         confirmPassword: "",
       });
 
+      await logout();
+      router.push("/login");
+    } catch (error) {
+      toast({
+        title: "Could not change password",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
       setIsSubmitting(false);
-    }, 1000);
+    }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -251,6 +276,7 @@ export default function ProfilePage() {
                       name="currentPassword"
                       type="password"
                       value={passwordData.currentPassword}
+                      required
                       onChange={handlePasswordInputChange}
                     />
                   </div>
@@ -260,7 +286,9 @@ export default function ProfilePage() {
                       id="newPassword"
                       name="newPassword"
                       type="password"
+                      minLength={12}
                       value={passwordData.newPassword}
+                      required
                       onChange={handlePasswordInputChange}
                     />
                   </div>
@@ -272,7 +300,9 @@ export default function ProfilePage() {
                       id="confirmPassword"
                       name="confirmPassword"
                       type="password"
+                      minLength={12}
                       value={passwordData.confirmPassword}
+                      required
                       onChange={handlePasswordInputChange}
                     />
                   </div>

@@ -263,6 +263,8 @@ This captures the general flow of a patient visit, including all possible branch
 ## Technologies Used
 
 * **Next.js**: React framework for server-side rendering and static generation.
+* **Prisma 7 + Neon PostgreSQL**: Persistent backend data with schema updates through `prisma db push`.
+* **Secure staff sessions**: Password hashing and HTTP-only session cookies backed by the database.
 * **Tailwind CSS**: Utility-first CSS framework.
 * **shadcn/ui**: Component library for beautiful, customizable UI elements.
 * **Zustand**: Lightweight global state management for frontend logic.
@@ -284,17 +286,25 @@ This captures the general flow of a patient visit, including all possible branch
    npm install
    ```
 
-3. **Run the development server**:
+3. Configure `DATABASE_URL` and `SESSION_SECRET` in your local `.env` file. `DATABASE_URL` should be the Neon pooled URL. The Prisma CLI derives the direct host from the same URL for `prisma db push`, so a separate `DIRECT_URL` is not needed.
+4. Prepare the database and demo records:
+   ```bash
+   npm run db:generate
+   npm run db:push
+   npm run db:seed
+   ```
+   This project intentionally uses `prisma generate` and `prisma db push`; do not use Prisma Migrate.
+5. **Run the development server**:
 
    ```bash
    npm run dev
    ```
 
-4. Open [http://localhost:3000](http://localhost:3000) in your browser.
-5. Login using:
-   ```bash
+6. Open [http://localhost:3000](http://localhost:3000) in your browser.
+7. Sign in with the demo account:
+   ```text
    username: admin
-   password: any
+   password: Demo123!
    ```
-   check lib/data/staff.ts to see all usernames and login with specific ones if you want to see their views. 
+   Seeded demo staff usernames listed in `lib/data/staff.ts` use the same demo password. These credentials are for this pre-production demo only.
    

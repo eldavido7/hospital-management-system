@@ -6,6 +6,7 @@ export interface Staff {
   role: StaffRole
   email: string
   phone?: string
+  address?: string
   department?: string
   status: "active" | "inactive" | "on_leave"
   joinDate: string
@@ -58,6 +59,7 @@ export interface HospitalSettings {
   autoBackup: boolean
   emailNotifications: boolean
   staffDiscount: number // Add staff discount percentage
+  timezone?: string
   consultationTypes?: Array<{ value: string; label: string }>
   appointmentTimeSlots?: string[]
   appointmentTypes?: Array<{ value: string; label: string }>
@@ -331,6 +333,7 @@ export const defaultHospitalSettings: HospitalSettings = {
   autoBackup: true,
   emailNotifications: true,
   staffDiscount: 20, // Default staff discount of 20%
+  timezone: "Africa/Lagos",
   consultationTypes: [
     { value: "initial", label: "Initial Consultation" },
     { value: "follow_up", label: "Follow-up Consultation" },

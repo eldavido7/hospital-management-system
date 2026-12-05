@@ -1,120 +1,38 @@
 "use client";
 
-import {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  type ReactNode,
-} from "react";
-import { useAppStore } from "@/lib/data/store";
-import type { StaffRole } from "@/lib/data/staff";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
+import { useAuthStore, type ClientUser } from "@/lib/client/stores/auth-store";
 
 export type { StaffRole } from "@/lib/data/staff";
-
-export type UserRole =
-  | "super_admin"
-  | "manager"
-  | "registration"
-  | "cash_point"
-  | "vitals"
-  | "doctor"
-  | "injection_room"
-  | "lab"
-  | "pharmacist"
-  | "hmo_desk"
-  | "hmo_admin"
-  | "records_officer";
-
-export interface User {
-  id: string;
-  name: string;
-  username: string;
-  role: StaffRole;
-  email: string;
-}
+export type User = ClientUser;
 
 interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (username: string, password: string) => Promise<void>;
-  logout: () => void;
+  updateProfile: (profile: { name: string; email: string; phone?: string; address?: string }) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  logout: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const { getStaffByUsername } = useAppStore();
+  const user = useAuthStore((state) => state.user);
+  const isLoading = useAuthStore((state) => state.isLoading);
+  const restoreSession = useAuthStore((state) => state.restoreSession);
+  const login = useAuthStore((state) => state.login);
+  const updateProfile = useAuthStore((state) => state.updateProfile);
+  const changePassword = useAuthStore((state) => state.changePassword);
+  const logout = useAuthStore((state) => state.logout);
 
   useEffect(() => {
-    // Check if user is already logged in
-    const storedUser = localStorage.getItem("user");
-    if (storedUser) {
-      setUser(JSON.parse(storedUser));
-    }
-    setIsLoading(false);
-  }, []);
-
-  const login = async (username: string, password: string) => {
-    setIsLoading(true);
-    try {
-      // In a real app, this would make an API call to your backend
-      // For demo purposes, we'll simulate a successful login with mock data
-
-      // Simulate API delay
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
-      // Get staff data from the store
-      const staffMember = getStaffByUsername(username);
-
-      if (!staffMember) {
-        throw new Error("Invalid username or password");
-      }
-
-      // Check if the user is active
-      if (staffMember.status !== "active") {
-        throw new Error(
-          "Your account is inactive. Please contact an administrator."
-        );
-      }
-
-      // Create user object from staff data
-      const userObj: User = {
-        id: staffMember.id,
-        name: staffMember.name,
-        username: staffMember.username,
-        role: staffMember.role,
-        email: staffMember.email,
-      };
-
-      setUser(userObj);
-      localStorage.setItem("user", JSON.stringify(userObj));
-    } catch (error) {
-      // Re-throw the error to be caught by the login form
-      throw error;
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const logout = () => {
-    setUser(null);
-    localStorage.removeItem("user");
-  };
+    void restoreSession();
+  }, [restoreSession]);
 
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isAuthenticated: !!user,
-        isLoading,
-        login,
-        logout,
-      }}
-    >
+    <AuthContext.Provider value={{ user, isAuthenticated: !!user, isLoading, login, updateProfile, changePassword, logout }}>
       {children}
     </AuthContext.Provider>
   );
@@ -122,8 +40,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export function useAuth() {
   const context = useContext(AuthContext);
-  if (context === undefined) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
+  if (!context) throw new Error("useAuth must be used within an AuthProvider");
   return context;
 }

@@ -1,0 +1,50 @@
+import "server-only";
+import type { StaffRole } from "@/lib/data/staff";
+import { ApiError } from "@/lib/server/api";
+import type { AuthenticatedUser } from "@/lib/server/auth";
+
+export const staffRoles = [
+  "super_admin",
+  "manager",
+  "registration",
+  "cash_point",
+  "vitals",
+  "doctor",
+  "injection_room",
+  "lab",
+  "pharmacist",
+  "hmo_desk",
+  "hmo_admin",
+  "records_officer",
+] as const satisfies readonly StaffRole[];
+
+export const featureRoles = {
+  dashboard: staffRoles,
+  patientSearch: staffRoles,
+  patientRegistration: ["super_admin", "manager", "registration", "hmo_desk"],
+  appointments: ["super_admin", "manager", "registration", "doctor", "hmo_desk"],
+  billing: ["super_admin", "manager", "cash_point"],
+  vitals: ["super_admin", "manager", "vitals"],
+  doctorQueue: ["super_admin", "manager", "doctor", "vitals"],
+  injectionRoom: ["super_admin", "manager", "injection_room"],
+  laboratory: ["super_admin", "manager", "lab"],
+  pharmacy: ["super_admin", "manager", "pharmacist"],
+  hmoDesk: ["super_admin", "manager", "hmo_desk"],
+  reports: ["super_admin", "manager", "records_officer", "hmo_admin"],
+  settings: ["super_admin", "manager"],
+  vaccinations: ["super_admin", "manager", "registration"],
+  inpatient: ["super_admin", "manager", "injection_room", "doctor"],
+} as const satisfies Record<string, readonly StaffRole[]>;
+
+export function assertFeatureRole<K extends keyof typeof featureRoles>(
+  user: AuthenticatedUser,
+  feature: K,
+) {
+  if (!(featureRoles[feature] as readonly string[]).includes(user.role)) {
+    throw new ApiError(403, "You do not have permission to perform this action.", "FORBIDDEN");
+  }
+}
+
+export function assertAdminRole(user: AuthenticatedUser) {
+  assertFeatureRole(user, "settings");
+}
