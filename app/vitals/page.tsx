@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { useClinicalStore } from "@/lib/client/stores/clinical-store";
+import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
 import type { ClinicalVitals } from "@/lib/client/types/clinical";
 
 const emptyVitals: ClinicalVitals = {
@@ -30,6 +31,11 @@ export default function VitalsPage() {
   const queueLoaded = useClinicalStore((state) => state.queueLoaded.vitals);
   const loadQueue = useClinicalStore((state) => state.loadQueue);
   const recordVitals = useClinicalStore((state) => state.recordVitals);
+  const vaccinationOrders = useVaccinationStore((state) => state.orders);
+  const loadVaccinations = useVaccinationStore((state) => state.loadOrders);
+  const reviewVaccination = useVaccinationStore((state) => state.review);
+  const [vaccinationReasons, setVaccinationReasons] = useState<Record<string, string>>({});
+  const [eligibilityOverrides, setEligibilityOverrides] = useState<Record<string, string>>({});
   const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
   const [vitals, setVitals] = useState(emptyVitals);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -37,6 +43,16 @@ export default function VitalsPage() {
   useEffect(() => {
     void loadQueue("vitals").catch(() => undefined);
   }, [loadQueue]);
+
+  useEffect(() => {
+    void loadVaccinations("awaiting_review").catch((loadError) => {
+      toast({
+        title: "Unable to load vaccination review queue",
+        description: loadError instanceof Error ? loadError.message : "Refresh and retry.",
+        variant: "destructive",
+      });
+    });
+  }, [loadVaccinations, toast]);
 
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
   const bmi = useMemo(() => {
@@ -70,6 +86,25 @@ export default function VitalsPage() {
       });
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function submitVaccinationReview(orderNumber: string, decision: "approve" | "deny") {
+    try {
+      await reviewVaccination({
+        orderNumber,
+        decision,
+        reason: vaccinationReasons[orderNumber] ?? "",
+        eligibilityOverrideReason: eligibilityOverrides[orderNumber],
+      });
+      toast({ title: decision === "approve" ? "Vaccination approved" : "Vaccination denied" });
+      await loadVaccinations("awaiting_review", true);
+    } catch (reviewError) {
+      toast({
+        title: "Unable to save vaccination review",
+        description: reviewError instanceof Error ? reviewError.message : "Please review the required details.",
+        variant: "destructive",
+      });
     }
   }
 
@@ -195,9 +230,39 @@ export default function VitalsPage() {
           </Card>
         </div>
 
-        <p className="text-sm text-muted-foreground">
-          Vaccination vitals and approval remain unavailable until the vaccination workflow is implemented in Phase 5.
-        </p>
+        <Card>
+          <CardHeader>
+            <CardTitle>Vaccination clinical review</CardTitle>
+            <CardDescription>Eligibility exceptions require a recorded clinical override reason. Approved appointments still require payment or HMO authorization before administration.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {vaccinationOrders.map((order) => (
+              <article key={order.id} className="space-y-3 rounded-md border p-4">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <div>
+                    <strong>{order.patientName} · {order.patientId}</strong>
+                    <p className="text-sm text-muted-foreground">{order.vaccineName} · {order.doseType} · {order.date}</p>
+                    {order.eligibilityIssue ? <p className="text-sm text-amber-700">{order.eligibilityIssue}</p> : null}
+                  </div>
+                  <Badge variant="outline">{order.status.replaceAll("_", " ")}</Badge>
+                </div>
+                <div className="grid gap-3 md:grid-cols-2">
+                  <Label>Clinical note / denial reason
+                    <Input value={vaccinationReasons[order.id] ?? ""} onChange={(event) => setVaccinationReasons((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Optional clinical note" />
+                  </Label>
+                  {order.eligibilityIssue ? <Label>Eligibility override reason
+                    <Input required value={eligibilityOverrides[order.id] ?? ""} onChange={(event) => setEligibilityOverrides((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Clinical justification required" />
+                  </Label> : null}
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => void submitVaccinationReview(order.id, "approve")}>Approve</Button>
+                  <Button size="sm" variant="destructive" disabled={!vaccinationReasons[order.id]?.trim()} onClick={() => void submitVaccinationReview(order.id, "deny")}>Deny</Button>
+                </div>
+              </article>
+            ))}
+            {vaccinationOrders.length === 0 ? <p className="py-4 text-center text-muted-foreground">No vaccinations are waiting for clinical review.</p> : null}
+          </CardContent>
+        </Card>
       </div>
     </MainLayout>
   );

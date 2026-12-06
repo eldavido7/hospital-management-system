@@ -1,0 +1,16 @@
+import { NextResponse } from "next/server";
+import { handleApiError } from "@/lib/server/api";
+import { requireUser } from "@/lib/server/auth";
+import { assertFeatureRole } from "@/lib/server/permissions";
+import { listAvailablePrescriptions } from "@/lib/server/pharmacy";
+
+export async function GET() {
+  try {
+    const actor = await requireUser();
+    assertFeatureRole(actor, "pharmacy");
+    const prescriptions = await listAvailablePrescriptions();
+    return NextResponse.json({ prescriptions });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}

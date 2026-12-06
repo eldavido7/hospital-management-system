@@ -443,6 +443,18 @@ export async function payBillInTransaction(
     });
     if (authorized.count !== 1) throw new ApiError(409, "The laboratory request state changed. Refresh and try again.", "INVALID_LAB_PAYMENT_STATE");
   }
+  if (bill.type === "pharmacy") {
+    await tx.medicationOrder.updateMany({
+      where: { billId: bill.id, status: "awaiting_payment" },
+      data: { status: "authorized" },
+    });
+  }
+  if (bill.type === "vaccination") {
+    await tx.vaccinationOrder.updateMany({
+      where: { billId: bill.id, status: "awaiting_payment" },
+      data: { status: "authorized" },
+    });
+  }
 
   await writeAudit({
     actorId: input.actorId,

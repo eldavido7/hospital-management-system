@@ -1,707 +1,161 @@
 "use client";
 
 import type React from "react";
-
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
-import { useVaccineStore, type Vaccine } from "@/lib/data/vaccines";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Search, Plus, Edit, Trash2, AlertCircle } from "lucide-react";
-import { toast } from "@/components/ui/use-toast";
-import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/context/auth-context";
+import { InventoryProduct, usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
+import { ArrowLeft, Plus, Save } from "lucide-react";
+import Link from "next/link";
+
+type VaccineForm = {
+  code?: string;
+  name: string;
+  description: string;
+  category: string;
+  price: string;
+  totalRequiredDoses: string;
+  intervalDays: string;
+  governmentProvided: boolean;
+  minimumAgeYears: string;
+  maximumAgeYears: string;
+};
+
+const emptyForm: VaccineForm = {
+  name: "", description: "", category: "", price: "0", totalRequiredDoses: "1",
+  intervalDays: "", governmentProvided: false, minimumAgeYears: "", maximumAgeYears: "",
+};
 
 export default function ManageVaccinesPage() {
-  const { vaccines, addVaccine, updateVaccine } = useVaccineStore();
-  const [searchQuery, setSearchQuery] = useState("");
-  const debouncedSearchQuery = useDebouncedSearch(searchQuery);
-  const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
-  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const [currentVaccine, setCurrentVaccine] = useState<Vaccine | null>(null);
+  const { toast } = useToast();
+  const { user } = useAuth();
+  const { products, loadProducts, saveProduct, deactivateProduct, receiveStock, isLoading } = usePharmacyStore();
+  const [query, setQuery] = useState("");
+  const [form, setForm] = useState<VaccineForm>(emptyForm);
+  const [batchProduct, setBatchProduct] = useState("");
+  const [batchNumber, setBatchNumber] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [batchQuantity, setBatchQuantity] = useState("1");
+  const [batchReason, setBatchReason] = useState("");
+  const vaccines = useMemo(() => products.filter((item) => item.type === "vaccine"), [products]);
+  const canManage = ["manager", "super_admin", "pharmacist", "registration"].includes(user?.role ?? "");
+  const canReceive = ["manager", "super_admin", "pharmacist"].includes(user?.role ?? "");
+  const filtered = vaccines.filter((item) => `${item.name} ${item.id} ${item.category}`.toLowerCase().includes(query.toLowerCase()));
 
-  // Form state
-  const [formData, setFormData] = useState<Partial<Vaccine>>({
-    name: "",
-    type: "",
-    description: "",
-    total_required_doses: 1,
-    interval_days: 0,
-    stock: 0,
-    price: 0,
-    is_government_provided: false,
-    age_restriction: {
-      min: undefined,
-      max: undefined,
-    },
-  });
+  useEffect(() => {
+    void loadProducts("vaccine").catch((error) => toast({ title: "Unable to load vaccines", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
+  }, [loadProducts, toast]);
 
-  // Filter vaccines based on search query
-  const filteredVaccines = vaccines.filter(
-    (vaccine) =>
-      !debouncedSearchQuery ||
-      vaccine.name.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
-      vaccine.type.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
-      vaccine.description.toLowerCase().includes(debouncedSearchQuery.toLowerCase())
-  );
-
-  // Handle form input changes
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value, type } = e.target;
-
-    if (name === "min_age" || name === "max_age") {
-      // Handle age restriction fields
-      const ageValue = value === "" ? undefined : Number.parseInt(value);
-      setFormData({
-        ...formData,
-        age_restriction: {
-          ...formData.age_restriction,
-          [name === "min_age" ? "min" : "max"]: ageValue,
-        },
-      });
-    } else {
-      // Handle other fields
-      setFormData({
-        ...formData,
-        [name]:
-          type === "number"
-            ? value === ""
-              ? 0
-              : Number.parseFloat(value)
-            : value,
-      });
-    }
-  };
-
-  // Handle checkbox change
-  const handleCheckboxChange = (checked: boolean) => {
-    setFormData({
-      ...formData,
-      is_government_provided: checked,
+  function edit(product: InventoryProduct) {
+    setForm({
+      code: product.id,
+      name: product.name,
+      description: product.description,
+      category: product.category,
+      price: String(product.price),
+      totalRequiredDoses: String(product.totalRequiredDoses ?? 1),
+      intervalDays: product.intervalDays ? String(product.intervalDays) : "",
+      governmentProvided: product.governmentProvided,
+      minimumAgeYears: product.minimumAgeYears === undefined ? "" : String(product.minimumAgeYears),
+      maximumAgeYears: product.maximumAgeYears === undefined ? "" : String(product.maximumAgeYears),
     });
-  };
+  }
 
-  // Reset form data
-  const resetForm = () => {
-    setFormData({
-      name: "",
-      type: "",
-      description: "",
-      total_required_doses: 1,
-      interval_days: 0,
-      stock: 0,
-      price: 0,
-      is_government_provided: false,
-      age_restriction: {
-        min: undefined,
-        max: undefined,
-      },
-    });
-  };
-
-  // Handle add vaccine
-  const handleAddVaccine = () => {
-    if (!formData.name || !formData.type || !formData.description) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all required fields.",
-        variant: "destructive",
-      });
-      return;
-    }
-
+  async function submitProduct(event: React.FormEvent) {
+    event.preventDefault();
     try {
-      addVaccine(formData as Omit<Vaccine, "id">);
-      toast({
-        title: "Success",
-        description: "Vaccine added successfully.",
+      await saveProduct({
+        code: form.code,
+        type: "vaccine",
+        name: form.name,
+        description: form.description,
+        category: form.category,
+        dosage: "",
+        form: "vaccine",
+        price: Number(form.price),
+        totalRequiredDoses: Number(form.totalRequiredDoses),
+        intervalDays: form.intervalDays ? Number(form.intervalDays) : undefined,
+        governmentProvided: form.governmentProvided,
+        minimumAgeYears: form.minimumAgeYears ? Number(form.minimumAgeYears) : undefined,
+        maximumAgeYears: form.maximumAgeYears ? Number(form.maximumAgeYears) : undefined,
       });
-      setIsAddDialogOpen(false);
-      resetForm();
+      toast({ title: form.code ? "Vaccine updated" : "Vaccine added" });
+      setForm(emptyForm);
+      await loadProducts("vaccine", true);
     } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to add vaccine.",
-        variant: "destructive",
-      });
+      toast({ title: "Unable to save vaccine", description: error instanceof Error ? error.message : "Review the vaccine details.", variant: "destructive" });
     }
-  };
+  }
 
-  // Handle edit vaccine
-  const handleEditVaccine = () => {
-    if (
-      !currentVaccine ||
-      !formData.name ||
-      !formData.type ||
-      !formData.description
-    ) {
-      toast({
-        title: "Missing Information",
-        description: "Please fill in all required fields.",
-        variant: "destructive",
-      });
-      return;
-    }
-
+  async function receive(event: React.FormEvent) {
+    event.preventDefault();
     try {
-      updateVaccine({
-        ...currentVaccine,
-        ...formData,
-      } as Vaccine);
-      toast({
-        title: "Success",
-        description: "Vaccine updated successfully.",
-      });
-      setIsEditDialogOpen(false);
-      resetForm();
+      await receiveStock({ productCode: batchProduct, batchNumber, expiresAt: expiresAt || undefined, quantity: Number(batchQuantity), reason: batchReason });
+      toast({ title: "Vaccine batch received", description: `${batchQuantity} doses added to stock.` });
+      setBatchNumber("");
+      setBatchQuantity("1");
+      setBatchReason("");
+      await loadProducts("vaccine", true);
     } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to update vaccine.",
-        variant: "destructive",
-      });
+      toast({ title: "Unable to receive batch", description: error instanceof Error ? error.message : "Review batch details.", variant: "destructive" });
     }
-  };
+  }
 
-  // Handle delete vaccine
-  const handleDeleteVaccine = () => {
-    if (!currentVaccine) return;
-
+  async function deactivate(code: string) {
+    if (!window.confirm("Deactivate this vaccine? It will no longer be available for new appointments.")) return;
     try {
-      // Filter out the vaccine to delete
-      const updatedVaccines = vaccines.filter(
-        (v) => v.id !== currentVaccine.id
-      );
-      // Update the store
-      useVaccineStore.setState({ vaccines: updatedVaccines });
-
-      toast({
-        title: "Success",
-        description: "Vaccine deleted successfully.",
-      });
-      setIsDeleteDialogOpen(false);
+      await deactivateProduct(code);
+      await loadProducts("vaccine", true);
+      toast({ title: "Vaccine deactivated" });
     } catch (error) {
-      toast({
-        title: "Error",
-        description: "Failed to delete vaccine.",
-        variant: "destructive",
-      });
+      toast({ title: "Unable to deactivate vaccine", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     }
-  };
-
-  // Open edit dialog with vaccine data
-  const openEditDialog = (vaccine: Vaccine) => {
-    setCurrentVaccine(vaccine);
-    setFormData({
-      name: vaccine.name,
-      type: vaccine.type,
-      description: vaccine.description,
-      total_required_doses: vaccine.total_required_doses,
-      interval_days: vaccine.interval_days || 0,
-      stock: vaccine.stock,
-      price: vaccine.price,
-      is_government_provided: vaccine.is_government_provided,
-      age_restriction: {
-        min: vaccine.age_restriction?.min,
-        max: vaccine.age_restriction?.max,
-      },
-    });
-    setIsEditDialogOpen(true);
-  };
-
-  // Open delete dialog
-  const openDeleteDialog = (vaccine: Vaccine) => {
-    setCurrentVaccine(vaccine);
-    setIsDeleteDialogOpen(true);
-  };
+  }
 
   return (
     <MainLayout>
-      <div className="container mx-auto py-6 space-y-6">
-        <div className="flex justify-between items-center">
-          <h1 className="text-3xl font-bold">Manage Vaccines</h1>
-          <div className="flex space-x-2">
-            <Button
-              onClick={() => {
-                resetForm();
-                setIsAddDialogOpen(true);
-              }}
-            >
-              <Plus className="mr-2 h-4 w-4" /> Add New Vaccine
-            </Button>
-            <Button variant="outline" onClick={() => window.history.back()}>
-              Back
-            </Button>
-          </div>
+      <div className="space-y-6">
+        <div className="flex items-center justify-between gap-2"><div><h1 className="text-3xl font-bold tracking-tight">Vaccine Catalog</h1><p className="text-muted-foreground">Manage vaccine rules and dated batch stock.</p></div><Button variant="outline" asChild><Link href="/vaccinations"><ArrowLeft className="mr-2 h-4 w-4" /> Vaccination Center</Link></Button></div>
+        <div className="grid gap-6 lg:grid-cols-2">
+          {canManage && <Card><CardHeader><CardTitle>{form.code ? "Edit vaccine" : "Add vaccine"}</CardTitle><CardDescription>Eligibility limits and series rules are enforced by the server.</CardDescription></CardHeader><CardContent>
+            <form onSubmit={submitProduct} className="grid gap-3 sm:grid-cols-2">
+              <Label className="sm:col-span-2">Name<Input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></Label>
+              <Label>Category / type<Input required value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} /></Label>
+              <Label>Price per dose (₦)<Input required type="number" min="0" step="0.01" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></Label>
+              <Label>Required doses<Input required type="number" min="1" step="1" value={form.totalRequiredDoses} onChange={(event) => setForm({ ...form, totalRequiredDoses: event.target.value })} /></Label>
+              <Label>Interval (days)<Input type="number" min="1" step="1" value={form.intervalDays} onChange={(event) => setForm({ ...form, intervalDays: event.target.value })} /></Label>
+              <Label>Minimum age (years)<Input type="number" min="0" step="1" value={form.minimumAgeYears} onChange={(event) => setForm({ ...form, minimumAgeYears: event.target.value })} /></Label>
+              <Label>Maximum age (years)<Input type="number" min="0" step="1" value={form.maximumAgeYears} onChange={(event) => setForm({ ...form, maximumAgeYears: event.target.value })} /></Label>
+              <Label className="sm:col-span-2">Description<Input value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></Label>
+              <label className="flex items-center gap-2 text-sm sm:col-span-2"><input type="checkbox" checked={form.governmentProvided} onChange={(event) => setForm({ ...form, governmentProvided: event.target.checked })} /> Government-provided (no patient charge)</label>
+              <div className="flex gap-2 sm:col-span-2"><Button type="submit" disabled={isLoading}><Save className="mr-2 h-4 w-4" /> Save vaccine</Button>{form.code && <Button type="button" variant="outline" onClick={() => setForm(emptyForm)}>New vaccine</Button>}</div>
+            </form>
+          </CardContent></Card>}
+          {canReceive && <Card><CardHeader><CardTitle>Receive a batch</CardTitle><CardDescription>Batch and expiry tracking is required. Stock is reserved using first-expiring-first-out order.</CardDescription></CardHeader><CardContent>
+            <form onSubmit={receive} className="grid gap-3 sm:grid-cols-2">
+              <Label className="sm:col-span-2">Vaccine</Label>
+              <select aria-label="Vaccine" className="h-10 rounded-md border bg-background px-3 sm:col-span-2" required value={batchProduct} onChange={(event) => setBatchProduct(event.target.value)}><option value="">Select vaccine</option>{vaccines.filter((item) => item.active).map((item) => <option key={item.id} value={item.id}>{item.name} ({item.id})</option>)}</select>
+              <Label>Batch number<Input required value={batchNumber} onChange={(event) => setBatchNumber(event.target.value)} /></Label>
+              <Label>Expiry date<Input type="date" value={expiresAt} onChange={(event) => setExpiresAt(event.target.value)} /></Label>
+              <Label>Quantity<input required type="number" min="0.001" step="0.001" className="mt-1 h-10 w-full rounded-md border bg-background px-3" value={batchQuantity} onChange={(event) => setBatchQuantity(event.target.value)} /></Label>
+              <Label>Reason<Input required value={batchReason} onChange={(event) => setBatchReason(event.target.value)} /></Label>
+              <Button type="submit" disabled={isLoading} className="sm:col-span-2"><Plus className="mr-2 h-4 w-4" /> Receive stock</Button>
+            </form>
+          </CardContent></Card>}
         </div>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Vaccines Inventory</CardTitle>
-            <CardDescription>
-              Manage your vaccine inventory and details
-            </CardDescription>
-            <div className="relative mt-2">
-              <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search vaccines..."
-                className="pl-8"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-          </CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Required Doses</TableHead>
-                  <TableHead>Stock</TableHead>
-                  <TableHead>Price</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredVaccines.length === 0 ? (
-                  <TableRow>
-                    <TableCell
-                      colSpan={7}
-                      className="text-center py-4 text-muted-foreground"
-                    >
-                      No vaccines found
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  filteredVaccines.map((vaccine) => (
-                    <TableRow key={vaccine.id}>
-                      <TableCell className="font-medium">
-                        {vaccine.name}
-                      </TableCell>
-                      <TableCell>{vaccine.type}</TableCell>
-                      <TableCell>{vaccine.total_required_doses}</TableCell>
-                      <TableCell>
-                        {vaccine.stock <= 10 ? (
-                          <div className="flex items-center">
-                            <span
-                              className={
-                                vaccine.stock === 0
-                                  ? "text-red-500"
-                                  : "text-amber-500"
-                              }
-                            >
-                              {vaccine.stock}
-                            </span>
-                            {vaccine.stock === 0 && (
-                              <AlertCircle className="h-4 w-4 ml-1 text-red-500" />
-                            )}
-                          </div>
-                        ) : (
-                          vaccine.stock
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {vaccine.is_government_provided ? (
-                          <Badge
-                            variant="outline"
-                            className="bg-green-50 text-green-700 border-green-200"
-                          >
-                            Free (Govt)
-                          </Badge>
-                        ) : (
-                          `₦${vaccine.price.toLocaleString()}`
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        {vaccine.stock > 0 ? (
-                          <Badge
-                            variant="outline"
-                            className="bg-green-50 text-green-700 border-green-200"
-                          >
-                            In Stock
-                          </Badge>
-                        ) : (
-                          <Badge
-                            variant="outline"
-                            className="bg-red-50 text-red-700 border-red-200"
-                          >
-                            Out of Stock
-                          </Badge>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => openEditDialog(vaccine)}
-                          >
-                            <Edit className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => openDeleteDialog(vaccine)}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-
-        {/* Add Vaccine Dialog */}
-        <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
-          <DialogContent className="sm:max-w-[500px]">
-            <DialogHeader>
-              <DialogTitle>Add New Vaccine</DialogTitle>
-              <DialogDescription>
-                Enter the details for the new vaccine. Click save when you're
-                done.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="name">Vaccine Name *</Label>
-                  <Input
-                    id="name"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleInputChange}
-                    placeholder="e.g., COVID-19 Vaccine"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="type">Vaccine Type *</Label>
-                  <Input
-                    id="type"
-                    name="type"
-                    value={formData.type}
-                    onChange={handleInputChange}
-                    placeholder="e.g., COVID-19"
-                  />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="description">Description *</Label>
-                <Input
-                  id="description"
-                  name="description"
-                  value={formData.description}
-                  onChange={handleInputChange}
-                  placeholder="Brief description of the vaccine"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="total_required_doses">Required Doses</Label>
-                  <Input
-                    id="total_required_doses"
-                    name="total_required_doses"
-                    type="number"
-                    min="1"
-                    value={formData.total_required_doses}
-                    onChange={handleInputChange}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="interval_days">Interval Days</Label>
-                  <Input
-                    id="interval_days"
-                    name="interval_days"
-                    type="number"
-                    min="0"
-                    value={formData.interval_days}
-                    onChange={handleInputChange}
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="stock">Initial Stock</Label>
-                  <Input
-                    id="stock"
-                    name="stock"
-                    type="number"
-                    min="0"
-                    value={formData.stock}
-                    onChange={handleInputChange}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="price">Price (₦)</Label>
-                  <Input
-                    id="price"
-                    name="price"
-                    type="number"
-                    min="0"
-                    value={formData.price}
-                    onChange={handleInputChange}
-                    disabled={formData.is_government_provided}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <Checkbox
-                  id="is_government_provided"
-                  checked={formData.is_government_provided}
-                  onCheckedChange={handleCheckboxChange}
-                />
-                <Label htmlFor="is_government_provided">
-                  Government Provided (Free)
-                </Label>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="min_age">Minimum Age</Label>
-                  <Input
-                    id="min_age"
-                    name="min_age"
-                    type="number"
-                    min="0"
-                    value={formData.age_restriction?.min || ""}
-                    onChange={handleInputChange}
-                    placeholder="Optional"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="max_age">Maximum Age</Label>
-                  <Input
-                    id="max_age"
-                    name="max_age"
-                    type="number"
-                    min="0"
-                    value={formData.age_restriction?.max || ""}
-                    onChange={handleInputChange}
-                    placeholder="Optional"
-                  />
-                </div>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setIsAddDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button onClick={handleAddVaccine}>Save</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
-        {/* Edit Vaccine Dialog */}
-        <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-          <DialogContent className="sm:max-w-[500px]">
-            <DialogHeader>
-              <DialogTitle>Edit Vaccine</DialogTitle>
-              <DialogDescription>
-                Update the details for this vaccine. Click save when you're
-                done.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-name">Vaccine Name *</Label>
-                  <Input
-                    id="edit-name"
-                    name="name"
-                    value={formData.name}
-                    onChange={handleInputChange}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-type">Vaccine Type *</Label>
-                  <Input
-                    id="edit-type"
-                    name="type"
-                    value={formData.type}
-                    onChange={handleInputChange}
-                  />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="edit-description">Description *</Label>
-                <Input
-                  id="edit-description"
-                  name="description"
-                  value={formData.description}
-                  onChange={handleInputChange}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-total_required_doses">
-                    Required Doses
-                  </Label>
-                  <Input
-                    id="edit-total_required_doses"
-                    name="total_required_doses"
-                    type="number"
-                    min="1"
-                    value={formData.total_required_doses}
-                    onChange={handleInputChange}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-interval_days">Interval Days</Label>
-                  <Input
-                    id="edit-interval_days"
-                    name="interval_days"
-                    type="number"
-                    min="0"
-                    value={formData.interval_days}
-                    onChange={handleInputChange}
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-stock">Stock</Label>
-                  <Input
-                    id="edit-stock"
-                    name="stock"
-                    type="number"
-                    min="0"
-                    value={formData.stock}
-                    onChange={handleInputChange}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-price">Price (₦)</Label>
-                  <Input
-                    id="edit-price"
-                    name="price"
-                    type="number"
-                    min="0"
-                    value={formData.price}
-                    onChange={handleInputChange}
-                    disabled={formData.is_government_provided}
-                  />
-                </div>
-              </div>
-              <div className="flex items-center space-x-2">
-                <Checkbox
-                  id="edit-is_government_provided"
-                  checked={formData.is_government_provided}
-                  onCheckedChange={handleCheckboxChange}
-                />
-                <Label htmlFor="edit-is_government_provided">
-                  Government Provided (Free)
-                </Label>
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit-min_age">Minimum Age</Label>
-                  <Input
-                    id="edit-min_age"
-                    name="min_age"
-                    type="number"
-                    min="0"
-                    value={formData.age_restriction?.min || ""}
-                    onChange={handleInputChange}
-                    placeholder="Optional"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit-max_age">Maximum Age</Label>
-                  <Input
-                    id="edit-max_age"
-                    name="max_age"
-                    type="number"
-                    min="0"
-                    value={formData.age_restriction?.max || ""}
-                    onChange={handleInputChange}
-                    placeholder="Optional"
-                  />
-                </div>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={() => setIsEditDialogOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button onClick={handleEditVaccine}>Save Changes</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-
-        {/* Delete Confirmation Dialog */}
-        <AlertDialog
-          open={isDeleteDialogOpen}
-          onOpenChange={setIsDeleteDialogOpen}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Are you sure?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This action cannot be undone. This will permanently delete the
-                vaccine
-                {currentVaccine && (
-                  <strong> "{currentVaccine.name}"</strong>
-                )}{" "}
-                from the system.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction
-                onClick={handleDeleteVaccine}
-                className="bg-red-600 hover:bg-red-700"
-              >
-                Delete
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <Card><CardHeader><CardTitle>Vaccines</CardTitle><CardDescription>Catalog entries cannot be removed if historical records reference them; deactivate instead.</CardDescription></CardHeader><CardContent className="space-y-4">
+          <Input placeholder="Search vaccines..." value={query} onChange={(event) => setQuery(event.target.value)} />
+          <div className="space-y-3">{filtered.map((product) => <article key={product.id} className="rounded-lg border p-4">
+            <div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{product.name} <span className="text-sm font-normal text-muted-foreground">({product.id})</span></h2><p className="text-sm text-muted-foreground">{product.category} · {product.totalRequiredDoses} dose(s){product.intervalDays ? `, ${product.intervalDays}-day interval` : ""} · ₦{product.price.toLocaleString()} {product.governmentProvided ? "· Government provided" : ""}</p><p className="text-sm">Available {product.available} · reserved {product.reserved} · on hand {product.stock}</p></div><div className="flex items-start gap-2"><Badge variant={product.active ? "secondary" : "outline"}>{product.active ? "Active" : "Inactive"}</Badge>{canManage && <Button size="sm" variant="outline" onClick={() => edit(product)}>Edit</Button>}{canManage && product.active && <Button size="sm" variant="destructive" onClick={() => void deactivate(product.id)}>Deactivate</Button>}</div></div>
+            <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">{product.batches.map((batch) => <span key={batch.id} className="rounded bg-muted px-2 py-1">{batch.batchNumber}: {batch.quantityOnHand} (reserved {batch.reserved}) · expires {batch.expiresAt ?? "not set"}</span>)}</div>
+          </article>)}{filtered.length === 0 && <p className="py-6 text-center text-muted-foreground">No vaccines found.</p>}</div>
+        </CardContent></Card>
       </div>
     </MainLayout>
   );

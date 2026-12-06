@@ -43,7 +43,10 @@ export function handleApiError(error: unknown) {
     );
   }
 
-  console.error("Unhandled API error", error instanceof Error ? error.name : "UnknownError");
+  console.error(
+    "Unhandled API error",
+    error instanceof Error ? { name: error.name, message: error.message } : error,
+  );
   return NextResponse.json(
     { error: "An unexpected server error occurred.", code: "INTERNAL_ERROR" },
     { status: 500 },

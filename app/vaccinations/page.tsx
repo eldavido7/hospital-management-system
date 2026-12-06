@@ -1,276 +1,95 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import { MainLayout } from "@/components/layout/main-layout";
-import {
-  useStoreExtension,
-  type VaccinationAppointment,
-} from "@/lib/data/storeext";
-import { useVaccineStore } from "@/lib/data/vaccines";
-import { useAppStore } from "@/lib/data/store";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Calendar, Clock, CheckCircle, ChevronRight } from "lucide-react";
-import Link from "next/link";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useToast } from "@/components/ui/use-toast";
+import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
+import { CalendarDays, ChevronDown, Plus, Syringe } from "lucide-react";
+
+function doseLabel(doseType: string) {
+  return doseType.replaceAll("_", " ");
+}
 
 export default function VaccinationsPage() {
-  const { getVaccinationAppointments } = useStoreExtension();
-  const { getAllVaccines } = useVaccineStore();
-  const { getPatientById } = useAppStore();
-  const [stats, setStats] = useState({
-    total: 0,
-    upcoming: 0,
-    completed: 0,
-    vaccines: 0,
-  });
-  const [upcomingVaccinations, setUpcomingVaccinations] = useState<
-    VaccinationAppointment[]
-  >([]);
-  const [completedVaccinations, setCompletedVaccinations] = useState<
-    VaccinationAppointment[]
-  >([]);
+  const { toast } = useToast();
+  const { orders, history, isLoading, error, loadOrders, loadHistory, checkIn, cancel, reschedule } = useVaccinationStore();
+  const [patientHistory, setPatientHistory] = useState<string | null>(null);
 
   useEffect(() => {
-    // Get all vaccination appointments
-    const allVaccinations = getVaccinationAppointments();
+    void loadOrders(undefined, true).catch((error) => toast({ title: "Unable to load vaccinations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
+  }, [loadOrders, toast]);
 
-    // Get upcoming vaccinations (scheduled or in progress)
-    const upcoming = allVaccinations.filter(
-      (appt) => appt.status === "scheduled" || appt.status === "In Progress"
-    );
-
-    // Get completed vaccinations
-    const completed = allVaccinations.filter(
-      (appt) => appt.status === "completed"
-    );
-
-    // Get total number of vaccines
-    const vaccines = getAllVaccines().length;
-
-    // Set stats
-    setStats({
-      total: allVaccinations.length,
-      upcoming: upcoming.length,
-      completed: completed.length,
-      vaccines: vaccines,
-    });
-
-    setUpcomingVaccinations(upcoming);
-    setCompletedVaccinations(completed);
-  }, [getVaccinationAppointments, getAllVaccines, getPatientById]);
-
-  // Helper function to format dose type for display
-  const formatDoseType = (doseType: string) => {
-    switch (doseType) {
-      case "initial":
-        return "Initial Dose";
-      case "review":
-        return "Review Dose";
-      case "subsequent":
-        return "Subsequent Dose";
-      case "one_off":
-        return "One-off Dose";
-      default:
-        return doseType;
+  async function showHistory(patientNumber: string) {
+    try {
+      await loadHistory(patientNumber);
+      setPatientHistory(patientNumber);
+    } catch (error) {
+      toast({ title: "Unable to load vaccination history", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     }
-  };
+  }
 
-  return (
-    <MainLayout>
-      <div className="container mx-auto py-6 space-y-6">
-        <div className="flex justify-between items-center">
-          <h1 className="text-3xl font-bold">Vaccination Center</h1>
-          <div className="flex gap-2">
-            <Button asChild>
-              <Link href="/vaccinations/schedule">Schedule Vaccination</Link>
-            </Button>
-            <Button variant="outline" asChild>
-              <Link href="/vaccinations/manage">Manage Vaccines</Link>
-            </Button>
-          </div>
-        </div>
+  async function cancelOrder(orderNumber: string) {
+    const reason = window.prompt("Why is this vaccination being cancelled?");
+    if (!reason?.trim()) return;
+    try {
+      await cancel(orderNumber, reason.trim());
+      await loadOrders(undefined, true);
+      toast({ title: "Vaccination cancelled" });
+    } catch (error) {
+      toast({ title: "Unable to cancel appointment", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+    }
+  }
 
-        {/* Stats Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Total Vaccinations
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">{stats.total}</div>
-            </CardContent>
-          </Card>
+  async function checkInOrder(orderNumber: string) {
+    try {
+      await checkIn(orderNumber);
+      await loadOrders(undefined, true);
+      toast({ title: "Vaccination checked in", description: `${orderNumber} is ready for clinical review.` });
+    } catch (error) {
+      toast({ title: "Unable to check in vaccination", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+    }
+  }
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Upcoming
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">{stats.upcoming}</div>
-            </CardContent>
-          </Card>
+  async function rescheduleOrder(orderNumber: string) {
+    const date = window.prompt("New date (YYYY-MM-DD)");
+    if (!date) return;
+    const time = window.prompt("New time (for example 09:00 AM)");
+    if (!time) return;
+    try {
+      await reschedule(orderNumber, date, time);
+      await loadOrders(undefined, true);
+      toast({ title: "Deferred vaccination rescheduled" });
+    } catch (error) {
+      toast({ title: "Unable to reschedule vaccination", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+    }
+  }
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Completed
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">{stats.completed}</div>
-            </CardContent>
-          </Card>
+  const pending = orders.filter((order) => !["completed", "cancelled", "denied"].includes(order.status));
+  const completed = orders.filter((order) => order.status === "completed");
+  const declined = orders.filter((order) => ["cancelled", "denied"].includes(order.status));
 
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">
-                Available Vaccines
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-bold">{stats.vaccines}</div>
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Vaccination Lists */}
-        <Tabs defaultValue="upcoming" className="w-full">
-          <TabsList>
-            <TabsTrigger value="upcoming">Upcoming Vaccinations</TabsTrigger>
-            <TabsTrigger value="completed">Completed Vaccinations</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="upcoming" className="mt-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Upcoming Vaccinations</CardTitle>
-                <CardDescription>
-                  Scheduled and in-progress vaccination appointments
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {upcomingVaccinations.length === 0 ? (
-                  <div className="text-center py-6 text-muted-foreground">
-                    No upcoming vaccinations scheduled
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {upcomingVaccinations.map((vaccination) => (
-                      <div
-                        key={vaccination.id}
-                        className="flex items-center justify-between p-4 border rounded-lg"
-                      >
-                        <div className="space-y-1">
-                          <div className="font-medium">
-                            {vaccination.patientName}
-                          </div>
-                          <div className="text-sm text-muted-foreground">
-                            {vaccination.vaccinationDetails.vaccineName} -{" "}
-                            {formatDoseType(
-                              vaccination.vaccinationDetails.doseType
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                            <Calendar className="h-3 w-3" />
-                            {vaccination.date}
-                            <Clock className="h-3 w-3 ml-2" />
-                            {vaccination.time}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant={
-                              vaccination.status === "scheduled"
-                                ? "outline"
-                                : "secondary"
-                            }
-                          >
-                            {vaccination.status}
-                          </Badge>
-                          <Button variant="ghost" size="icon" asChild>
-                            <Link href={`/patients/${vaccination.patientId}`}>
-                              <ChevronRight className="h-4 w-4" />
-                            </Link>
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="completed" className="mt-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Completed Vaccinations</CardTitle>
-                <CardDescription>
-                  History of completed vaccination appointments
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {completedVaccinations.length === 0 ? (
-                  <div className="text-center py-6 text-muted-foreground">
-                    No completed vaccinations found
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {completedVaccinations.map((vaccination) => (
-                      <div
-                        key={vaccination.id}
-                        className="flex items-center justify-between p-4 border rounded-lg"
-                      >
-                        <div className="space-y-1">
-                          <div className="font-medium">
-                            {vaccination.patientName}
-                          </div>
-                          <div className="text-sm text-muted-foreground">
-                            {vaccination.vaccinationDetails.vaccineName} -{" "}
-                            {formatDoseType(
-                              vaccination.vaccinationDetails.doseType
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                            <Calendar className="h-3 w-3" />
-                            {vaccination.date}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant="secondary"
-                            className="bg-green-100 text-green-800"
-                          >
-                            <CheckCircle className="h-3 w-3 mr-1" />
-                            Completed
-                          </Badge>
-                          <Button variant="ghost" size="icon" asChild>
-                            <Link href={`/patients/${vaccination.patientId}`}>
-                              <ChevronRight className="h-4 w-4" />
-                            </Link>
-                          </Button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
-      </div>
-    </MainLayout>
-  );
+  return <MainLayout>
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">Vaccination Center</h1><p className="text-muted-foreground">Persistent appointment, review, payment, authorization, and administration history.</p></div><div className="flex gap-2"><Button variant="outline" asChild><Link href="/vaccinations/manage"><Syringe className="mr-2 h-4 w-4" /> Manage vaccines</Link></Button><Button asChild><Link href="/vaccinations/schedule"><Plus className="mr-2 h-4 w-4" /> Schedule vaccination</Link></Button></div></div>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <div className="grid gap-4 sm:grid-cols-3"><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Total</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{orders.length}</CardContent></Card><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Active queue</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{pending.length}</CardContent></Card><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Completed</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{completed.length}</CardContent></Card></div>
+      <Card><CardHeader><CardTitle>Active appointments</CardTitle><CardDescription>Each transition is persisted and audited on the server.</CardDescription></CardHeader><CardContent className="space-y-3">
+        {pending.map((order) => <article key={order.id} className="rounded-lg border p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-semibold">{order.patientName} <span className="font-normal text-muted-foreground">({order.patientId})</span></h2><p className="text-sm text-muted-foreground">{order.vaccineName} · {doseLabel(order.doseType)} · {order.date} · {order.patientType.toUpperCase()} · Bill {order.billNumber ?? "—"} ({order.billStatus ?? "—"})</p>{order.eligibilityIssue && <p className="mt-1 text-sm text-amber-700">Eligibility review: {order.eligibilityIssue}</p>}{order.eligibilityOverrideReason && <p className="mt-1 text-sm">Override reason: {order.eligibilityOverrideReason}</p>}</div><Badge variant="outline">{order.status.replaceAll("_", " ")}</Badge></div>
+          <div className="mt-3 flex flex-wrap gap-2"><Button size="sm" variant="outline" onClick={() => void showHistory(order.patientId)}><CalendarDays className="mr-2 h-4 w-4" /> Patient history</Button>{order.status === "scheduled" && <Button size="sm" onClick={() => void checkInOrder(order.id)}>Check in</Button>}{order.status === "deferred" && <Button size="sm" onClick={() => void rescheduleOrder(order.id)}>Reschedule</Button>}{!["completed", "cancelled", "denied"].includes(order.status) && <Button size="sm" variant="outline" onClick={() => void cancelOrder(order.id)}>Cancel</Button>}</div>
+        </article>)}
+        {!pending.length && <p className="py-6 text-center text-muted-foreground">{isLoading ? "Loading active appointments..." : "No active appointments."}</p>}
+      </CardContent></Card>
+      <Card><CardHeader><CardTitle>Completed vaccinations</CardTitle><CardDescription>Administration records include dose, route, site, batch, staff member, and time.</CardDescription></CardHeader><CardContent className="space-y-3">
+        {completed.map((order) => <div key={order.id} className="flex flex-wrap items-start justify-between gap-2 rounded border p-3"><div><strong>{order.patientName}</strong><p className="text-sm text-muted-foreground">{order.vaccineName} · {doseLabel(order.doseType)} · {order.administeredAt ? new Date(order.administeredAt).toLocaleString() : order.date} · {order.administeredBy ?? "—"}</p><p className="text-xs text-muted-foreground">{order.dose} · {order.route} · {order.site} · next due {order.nextDueDate ?? "—"}</p></div><Button size="sm" variant="outline" onClick={() => void showHistory(order.patientId)}>Patient history</Button></div>)}
+        {!completed.length && <p className="py-6 text-center text-muted-foreground">{isLoading ? "Loading completed vaccinations..." : "No completed vaccinations."}</p>}
+      </CardContent></Card>
+      {declined.length > 0 && <Card><CardHeader><CardTitle>Cancelled or denied</CardTitle></CardHeader><CardContent className="space-y-2">{declined.map((order) => <div key={order.id} className="flex justify-between gap-2 rounded border p-3"><div><strong>{order.patientName} · {order.vaccineName}</strong><p className="text-sm text-muted-foreground">{order.rejectionReason ?? order.reviewReason ?? "No reason recorded"}</p></div><Badge variant="outline">{order.status}</Badge></div>)}</CardContent></Card>}
+      {patientHistory && <Card><CardHeader><CardTitle className="flex items-center justify-between">Patient history: {patientHistory}<Button variant="ghost" size="sm" onClick={() => setPatientHistory(null)}><ChevronDown className="h-4 w-4" /></Button></CardTitle></CardHeader><CardContent className="space-y-2">{history.map((item) => <div key={item.id} className="rounded border p-3"><strong>{item.vaccineName} · {doseLabel(item.doseType)}</strong><p className="text-sm text-muted-foreground">{item.date} · {item.status}{item.administeredAt ? ` · administered by ${item.administeredBy}` : ""}</p></div>)}{history.length === 0 && <p className="text-sm text-muted-foreground">No prior vaccination records.</p>}</CardContent></Card>}
+    </div>
+  </MainLayout>;
 }

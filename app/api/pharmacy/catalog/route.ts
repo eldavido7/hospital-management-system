@@ -1,0 +1,64 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { handleApiError, readJson } from "@/lib/server/api";
+import { requireUser } from "@/lib/server/auth";
+import {
+  listInventoryProducts,
+  saveInventoryProduct,
+} from "@/lib/server/pharmacy";
+import { assertFeatureRole } from "@/lib/server/permissions";
+
+const productSchema = z.object({
+  code: z.string().trim().min(1).max(100).optional(),
+  type: z.enum(["medicine", "consumable", "vaccine"]),
+  name: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).optional(),
+  category: z.string().trim().max(100).optional(),
+  dosage: z.string().trim().max(100).optional(),
+  form: z.string().trim().max(100).optional(),
+  price: z.number().finite().nonnegative(),
+  active: z.boolean().optional(),
+  minStockLevel: z.number().finite().nonnegative().optional(),
+  reorderLevel: z.number().finite().nonnegative().optional(),
+  totalRequiredDoses: z.number().int().positive().optional(),
+  intervalDays: z.number().int().positive().optional(),
+  governmentProvided: z.boolean().optional(),
+  minimumAgeYears: z.number().int().nonnegative().optional(),
+  maximumAgeYears: z.number().int().nonnegative().optional(),
+});
+
+export async function GET(request: Request) {
+  try {
+    const actor = await requireUser();
+    assertFeatureRole(actor, "inventoryCatalog");
+    const rawType = new URL(request.url).searchParams.get("type");
+    const type = rawType ? z.enum(["medicine", "consumable", "vaccine"]).parse(rawType) : undefined;
+    return NextResponse.json({ products: await listInventoryProducts(type) });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const actor = await requireUser();
+    assertFeatureRole(actor, "inventoryManagement");
+    const input = await readJson(request, productSchema);
+    const product = await saveInventoryProduct(actor, input);
+    return NextResponse.json({ product }, { status: 201 });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const actor = await requireUser();
+    assertFeatureRole(actor, "inventoryManagement");
+    const input = await readJson(request, productSchema.extend({ code: z.string().trim().min(1).max(100) }));
+    const product = await saveInventoryProduct(actor, input);
+    return NextResponse.json({ product });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}

@@ -8,7 +8,7 @@ export function normalizePhone(value: string) {
 }
 
 export async function lockPatientIdentity(writer: Prisma.TransactionClient, normalizedPhone: string, patientType: "cash" | "hmo") {
-  await writer.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${normalizedPhone}:${patientType}`}, 0))`;
+  await writer.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${normalizedPhone}:${patientType}`}, 0))`;
 }
 
 function stringArray(value: Prisma.JsonValue): string[] {

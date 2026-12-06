@@ -500,6 +500,9 @@ export default function HMODeskPage() {
               <ArrowLeft className="mr-2 h-4 w-4" />
               Back to Dashboard
             </Button>
+            <Button variant="outline" onClick={() => router.push("/hmo-desk/authorizations")}>
+              Pre-service Authorizations
+            </Button>
             <Button onClick={() => router.push("/patients/register")}>
               <Plus className="mr-2 h-4 w-4" />
               Register HMO Patient
