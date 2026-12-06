@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, hospitalLocalDate, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { writeAudit } from "@/lib/server/audit";
+import { cancelBillInTransaction, createConsultationBillForVisit } from "@/lib/server/billing";
 
 const commandSchema = z.object({
   action: z.enum(["update", "check_in", "cancel"]),
@@ -46,7 +47,7 @@ export async function PATCH(request: Request, context: Context) {
       }
       appointment = await prisma.$transaction(async (tx) => {
         await tx.appointment.update({ where: { id: existing.id }, data: { status: "checked_in", checkedInAt: new Date() } });
-        await tx.visit.create({
+        const visit = await tx.visit.create({
           data: {
             visitNumber: newVisitNumber(),
             patientId: existing.patientId,
@@ -59,17 +60,29 @@ export async function PATCH(request: Request, context: Context) {
             notes: existing.notes,
           },
         });
+        if (existing.patient.patientType === "cash") await createConsultationBillForVisit(tx, visit.id, actor.id);
         await writeAudit({ actorId: actor.id, action: "appointment.checked_in", entityType: "appointment", entityId: existing.id, metadata: { appointmentNumber, patientNumber: existing.patient.patientNumber } }, tx);
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
       });
     } else if (input.action === "cancel") {
       if (existing.status === "completed" || existing.status === "cancelled") throw new ApiError(409, "This appointment can no longer be cancelled.", "INVALID_APPOINTMENT_STATE");
-      if (existing.visit && !["awaiting_payment", "awaiting_hmo_authorization"].includes(existing.visit.status)) {
+      if (existing.visit && !["awaiting_payment", "awaiting_hmo_authorization", "awaiting_vitals"].includes(existing.visit.status)) {
         throw new ApiError(409, "This visit has already progressed and cannot be cancelled here.", "VISIT_ALREADY_STARTED");
       }
       appointment = await prisma.$transaction(async (tx) => {
         await tx.appointment.update({ where: { id: existing.id }, data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.cancellationReason } });
-        if (existing.visit) await tx.visit.update({ where: { id: existing.visit.id }, data: { status: "cancelled" } });
+        if (existing.visit) {
+          const consultationBill = await tx.bill.findFirst({ where: { visitId: existing.visit.id, type: "consultation", status: { in: ["pending", "paid"] } }, select: { billNumber: true } });
+          if (consultationBill) {
+            await cancelBillInTransaction(tx, {
+              billNumber: consultationBill.billNumber,
+              reason: input.cancellationReason || "Consultation cancelled",
+              actorId: actor.id,
+              idempotencyKey: `appointment-cancel:${existing.appointmentNumber}`,
+            });
+          }
+          await tx.visit.update({ where: { id: existing.visit.id }, data: { status: "cancelled" } });
+        }
         await writeAudit({ actorId: actor.id, action: "appointment.cancelled", entityType: "appointment", entityId: existing.id, metadata: { appointmentNumber, reason: input.cancellationReason ?? null } }, tx);
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
       });

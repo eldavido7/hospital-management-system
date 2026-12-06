@@ -47,6 +47,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { Appointment, Patient } from "@/lib/data/store";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { defaultHospitalSettings } from "@/lib/data/staff";
 import { useAuth } from "@/context/auth-context";
@@ -224,6 +225,7 @@ export default function AppointmentsPage() {
   const [selectedDoctor, setSelectedDoctor] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState<string>("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [searchBy, setSearchBy] = useState<string>("name");
   const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>("immediate");
@@ -345,20 +347,18 @@ export default function AppointmentsPage() {
 
   useEffect(() => {
     let active = true;
-    if (searchTerm.trim().length < 2) {
+    if (!debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim() || selectedPatient) {
       setSearchSuggestions([]);
       setIsLoadingPatientSuggestions(false);
       return;
     }
-    const timer = setTimeout(() => {
-      setIsLoadingPatientSuggestions(true);
-      void searchPatients(searchTerm, searchBy)
-        .then((results) => { if (active) setSearchSuggestions(results.slice(0, 5)); })
-        .catch(() => { if (active) setSearchSuggestions([]); })
-        .finally(() => { if (active) setIsLoadingPatientSuggestions(false); });
-    }, 250);
-    return () => { active = false; clearTimeout(timer); };
-  }, [searchTerm, searchBy, searchPatients]);
+    setIsLoadingPatientSuggestions(true);
+    void searchPatients(debouncedSearchTerm, searchBy)
+      .then((results) => { if (active) setSearchSuggestions(results.slice(0, 5)); })
+      .catch(() => { if (active) setSearchSuggestions([]); })
+      .finally(() => { if (active) setIsLoadingPatientSuggestions(false); });
+    return () => { active = false; };
+  }, [debouncedSearchTerm, searchTerm, searchBy, searchPatients, selectedPatient]);
 
   // Billing and doctor-change rules are managed by the Phase 3 billing backend.
   const isAppointmentBillPending = (_appointmentId: string) => false;
@@ -370,9 +370,10 @@ export default function AppointmentsPage() {
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const term = e.target.value;
       setSearchTerm(term);
-
+      setSelectedPatient(null);
+      setSearchSuggestions([]);
     },
-    [searchBy, searchPatients]
+    []
   );
 
   // Function to select a patient from suggestions
@@ -393,17 +394,18 @@ export default function AppointmentsPage() {
 
   // Handle search button click
   const handleSearch = useCallback(async () => {
-    if (!searchTerm.trim()) {
+    if (searchTerm.trim().length < 3) {
       toast({
-        title: "Search term required",
-        description: "Please enter a search term to find patients.",
+        title: "Search term too short",
+        description: "Enter at least 3 characters to find patients.",
         variant: "destructive",
       });
       return;
     }
+    if (!debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()) return;
 
     try {
-      const results = await searchPatients(searchTerm, searchBy);
+      const results = await searchPatients(debouncedSearchTerm, searchBy);
       if (results.length === 0) {
         toast({ title: "No patients found", description: "No patients match your search criteria.", variant: "destructive" });
       } else if (results.length === 1) {
@@ -416,7 +418,7 @@ export default function AppointmentsPage() {
     } catch (error) {
       toast({ title: "Search failed", description: error instanceof Error ? error.message : "Unable to search patients.", variant: "destructive" });
     }
-  }, [searchTerm, searchBy, searchPatients, toast]);
+  }, [searchTerm, debouncedSearchTerm, searchBy, searchPatients, toast]);
 
   // Handle immediate consultation creation
   const handleCreateConsultation = async () => {

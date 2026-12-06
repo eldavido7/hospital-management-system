@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { writeAudit } from "@/lib/server/audit";
+import { createConsultationBillForVisit } from "@/lib/server/billing";
 
 const appointmentSchema = z.object({
   patientId: z.string().min(1),
@@ -100,7 +101,7 @@ export async function POST(request: Request) {
         },
       });
       if (input.walkIn) {
-        await tx.visit.create({
+        const visit = await tx.visit.create({
           data: {
             visitNumber: newVisitNumber(),
             patientId: patient.id,
@@ -113,6 +114,7 @@ export async function POST(request: Request) {
             notes: input.notes,
           },
         });
+        if (patient.patientType === "cash") await createConsultationBillForVisit(tx, visit.id, actor.id);
       }
       await writeAudit({ actorId: actor.id, action: input.walkIn ? "visit.walk_in_created" : "appointment.created", entityType: "appointment", entityId: created.id, metadata: { appointmentNumber: created.appointmentNumber, patientNumber: patient.patientNumber, walkIn: input.walkIn ?? false } }, tx);
       return tx.appointment.findUniqueOrThrow({ where: { id: created.id }, include: appointmentInclude });

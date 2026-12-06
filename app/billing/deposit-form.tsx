@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Card,
@@ -22,44 +22,64 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { useAppStore } from "@/lib/data/store";
+import type { Patient } from "@/lib/data/store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { Search, CreditCard, ArrowLeft } from "lucide-react";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function DepositForm() {
   const router = useRouter();
   const { toast } = useToast();
   const [searchTerm, setSearchTerm] = useState("");
-  const [searchResults, setSearchResults] = useState<any[]>([]);
-  const [selectedPatient, setSelectedPatient] = useState<any | null>(null);
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
+  const [searchResults, setSearchResults] = useState<Patient[]>([]);
+  const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null);
   const [amount, setAmount] = useState<string>("");
-  const [paymentMethod, setPaymentMethod] = useState<string>("cash");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "card" | "transfer">("cash");
+  const [reference, setReference] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [accountBalance, setAccountBalance] = useState<number | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const searchPatients = usePatientStore((state) => state.searchPatients);
+  const createDeposit = useBillingStore((state) => state.createDeposit);
+  const loadAccount = useBillingStore((state) => state.loadAccount);
+  const idempotencyKey = useRef<string | null>(null);
+  const idempotencySignature = useRef<string | null>(null);
 
-  // Get functions from the store
-  const { searchPatients, getPatientById, createDepositBill } = useAppStore();
-
-  // Handle search input change
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Search patients by name or ID, but only return cash patients
-      const results = searchPatients(
-        term,
-        term.startsWith("P-") ? "id" : "name"
-      ).filter((patient) => patient.patientType === "cash"); // Only include cash patients
-      setSearchResults(results.slice(0, 5)); // Limit to 5 results
-    } else {
+  useEffect(() => {
+    let active = true;
+    const term = debouncedSearchTerm;
+    if (!term || term !== searchTerm.trim() || selectedPatient?.name === term) {
       setSearchResults([]);
+      setSearchLoading(false);
+      setSearchError(null);
+      return;
     }
-  };
+    setSearchLoading(true);
+    searchPatients(term, term.startsWith("P-") ? "id" : "name")
+      .then((results) => { if (active) setSearchResults(results.filter((patient) => patient.patientType === "cash").slice(0, 5)); })
+      .catch((error) => { if (active) setSearchError(error instanceof Error ? error.message : "Unable to search patients."); })
+      .finally(() => { if (active) setSearchLoading(false); });
+    return () => { active = false; };
+  }, [debouncedSearchTerm, searchTerm, selectedPatient?.name, searchPatients]);
 
-  // Handle patient selection
-  const handleSelectPatient = (patient: any) => {
+  const handleSelectPatient = (patient: Patient) => {
     setSelectedPatient(patient);
     setSearchTerm(patient.name);
     setSearchResults([]);
+    setAccountBalance(null);
+    setAccountError(null);
+    setAccountLoading(true);
+    loadAccount(patient.id, true).then(() => {
+      const account = useBillingStore.getState().account;
+      if (account?.patientNumber === patient.id) setAccountBalance(account.balance);
+    }).catch((error) => {
+      setAccountError(error instanceof Error ? error.message : "Unable to load patient account.");
+    }).finally(() => setAccountLoading(false));
   };
 
   // Handle amount change
@@ -69,62 +89,49 @@ export default function DepositForm() {
     setAmount(value);
   };
 
-  // Handle form submission
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (!selectedPatient) {
-      toast({
-        title: "Error",
-        description: "Please select a patient",
-        variant: "destructive",
-      });
+      toast({ title: "Error", description: "Please select a patient", variant: "destructive" });
       return;
     }
-
     if (!amount || Number.parseFloat(amount) <= 0) {
-      toast({
-        title: "Error",
-        description: "Please enter a valid amount",
-        variant: "destructive",
-      });
+      toast({ title: "Error", description: "Please enter a valid amount", variant: "destructive" });
       return;
     }
-
+    if ((paymentMethod === "card" || paymentMethod === "transfer") && !reference.trim()) {
+      toast({ title: "Payment reference required", description: "Enter the reference from the external POS or transfer.", variant: "destructive" });
+      return;
+    }
     setIsProcessing(true);
-
     try {
-      // Create deposit bill
-      const depositBill = createDepositBill(
-        selectedPatient.id,
-        Number.parseFloat(amount),
-        "Cash Point Staff" // In a real app, this would be the logged-in user
-      );
-
-      // Show success message
-      toast({
-        title: "Deposit Successful",
-        description: `₦${Number.parseFloat(
-          amount
-        ).toLocaleString()} has been added to ${
-          selectedPatient.name
-        }'s account.`,
+      const depositAmount = Number.parseFloat(amount);
+      const requestSignature = JSON.stringify([selectedPatient.id, depositAmount, paymentMethod, reference.trim()]);
+      let requestKey = idempotencyKey.current;
+      if (!requestKey || idempotencySignature.current !== requestSignature) {
+        requestKey = crypto.randomUUID();
+        idempotencyKey.current = requestKey;
+        idempotencySignature.current = requestSignature;
+      }
+      const depositBill = await createDeposit({
+        patientNumber: selectedPatient.id,
+        amount: depositAmount,
+        method: paymentMethod,
+        reference: reference.trim() || undefined,
+        idempotencyKey: requestKey,
       });
-
-      // Reset form
+      toast({ title: "Deposit Successful", description: `NGN ${depositBill.total.toLocaleString()} has been added to ${selectedPatient.name}'s account.` });
       setSelectedPatient(null);
       setSearchTerm("");
       setAmount("");
       setPaymentMethod("cash");
-
-      // Redirect to the receipt page
+      setReference("");
+      setAccountBalance(null);
+      idempotencyKey.current = null;
+      idempotencySignature.current = null;
       router.push(`/billing?billId=${depositBill.id}`);
     } catch (error) {
-      toast({
-        title: "Error",
-        description: "An error occurred while processing the deposit",
-        variant: "destructive",
-      });
+      toast({ title: "Error", description: error instanceof Error ? error.message : "An error occurred while processing the deposit", variant: "destructive" });
     } finally {
       setIsProcessing(false);
     }
@@ -161,9 +168,11 @@ export default function DepositForm() {
                   placeholder="Search by patient name or ID..."
                   className="pl-8"
                   value={searchTerm}
-                  onChange={handleSearchChange}
+                  onChange={(e) => { setSelectedPatient(null); setSearchTerm(e.target.value); }}
                 />
 
+                {searchLoading && <p className="mt-2 text-sm text-muted-foreground">Searching patients...</p>}
+                {searchError && <p className="mt-2 text-sm text-destructive">{searchError}</p>}
                 {searchResults.length > 0 && (
                   <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                     {searchResults.map((patient) => (
@@ -199,13 +208,25 @@ export default function DepositForm() {
                     <p className="text-sm">Current Balance</p>
                     <p
                       className={
-                        selectedPatient.balance > 0
+                        (accountBalance ?? 0) > 0
                           ? "font-medium text-green-600"
                           : "font-medium"
                       }
                     >
-                      ₦{selectedPatient.balance.toLocaleString()}
+                      {accountLoading
+                        ? "Loading account balance..."
+                        : accountBalance === null
+                        ? "Unavailable"
+                        : `₦${accountBalance.toLocaleString()}`}
                     </p>
+                    {accountError && (
+                      <div className="mt-1">
+                        <p className="text-sm text-destructive">{accountError}</p>
+                        <Button type="button" variant="link" className="h-auto p-0" onClick={() => handleSelectPatient(selectedPatient)}>
+                          Retry account balance
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -223,8 +244,8 @@ export default function DepositForm() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="payment-method">Payment Metho</Label>
-              <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+              <Label htmlFor="payment-method">Payment Method</Label>
+              <Select value={paymentMethod} onValueChange={(value) => setPaymentMethod(value as "cash" | "card" | "transfer")}>
                 <SelectTrigger id="payment-method">
                   <SelectValue placeholder="Select payment method" />
                 </SelectTrigger>
@@ -235,6 +256,13 @@ export default function DepositForm() {
                 </SelectContent>
               </Select>
             </div>
+
+            {(paymentMethod === "card" || paymentMethod === "transfer") && (
+              <div className="space-y-2">
+                <Label htmlFor="deposit-reference">Payment Reference</Label>
+                <Input id="deposit-reference" value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Enter POS or transfer reference" />
+              </div>
+            )}
 
             <div className="flex justify-end space-x-2">
               <Button

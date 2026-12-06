@@ -32,6 +32,7 @@ import { useAuth } from "@/context/auth-context";
 import { useAppStore } from "@/lib/data/store";
 import { useMedicineStore } from "@/lib/data/medicines";
 import { useStoreExtension } from "@/lib/data/storeext";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 // Interface for injection items
 interface Injection {
@@ -98,6 +99,7 @@ export default function InjectionRoomPage() {
   const [selectedRequest, setSelectedRequest] =
     useState<InjectionRequest | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [administrationNotes, setAdministrationNotes] = useState("");
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(4);
@@ -1149,26 +1151,26 @@ export default function InjectionRoomPage() {
   const laterRequests = injectionRequests.filter((r) => r.status === "later");
 
   const filteredRequests = (requestList: InjectionRequest[]) => {
-    if (!searchTerm) return requestList;
+    if (!debouncedSearchTerm) return requestList;
 
     return requestList.filter(
       (r) =>
-        r.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.id.toLowerCase().includes(searchTerm.toLowerCase())
+        r.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 
   // Add this function after the filteredRequests function
   const filteredVaccinationRequests = (requestList: VaccinationRequest[]) => {
-    if (!searchTerm) return requestList;
+    if (!debouncedSearchTerm) return requestList;
 
     return requestList.filter(
       (r) =>
-        r.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.vaccineName.toLowerCase().includes(searchTerm.toLowerCase())
+        r.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.vaccineName.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 

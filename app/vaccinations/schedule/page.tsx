@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/popover";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function ScheduleVaccinationPage() {
   // Store hooks
@@ -60,6 +61,7 @@ export default function ScheduleVaccinationPage() {
 
   // State
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebouncedSearch(searchQuery);
   const [selectedPatientId, setSelectedPatientId] = useState<string | null>(
     null
   );
@@ -110,12 +112,12 @@ export default function ScheduleVaccinationPage() {
 
   // Filter patients based on search query
   const filteredPatients =
-    searchQuery.length < 2
+    !debouncedSearchQuery
       ? []
       : patients.filter(
           (patient) =>
-            patient.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            patient.id.toLowerCase().includes(searchQuery.toLowerCase())
+            patient.name.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
+            patient.id.toLowerCase().includes(debouncedSearchQuery.toLowerCase())
         );
 
   // Get all vaccines
@@ -557,9 +559,9 @@ export default function ScheduleVaccinationPage() {
                     />
                   </div>
                   <div className="max-h-[300px] overflow-y-auto border rounded-md">
-                    {searchQuery.length < 2 ? (
+                    {!debouncedSearchQuery ? (
                       <div className="p-4 text-center text-muted-foreground">
-                        Type at least 2 characters to search
+                        Type at least 3 characters, then pause to search
                       </div>
                     ) : filteredPatients.length === 0 ? (
                       <div className="p-4 text-center text-muted-foreground">

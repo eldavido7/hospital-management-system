@@ -22,8 +22,9 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeft, Save, AlertCircle } from "lucide-react";
-import { useAppStore } from "@/lib/data/store";
-import { useAuth } from "@/context/auth-context";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { useBillingStore, type BillingBill } from "@/lib/client/stores/billing-store";
+import { PageLoading } from "@/components/ui/page-loading";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Toaster } from "@/components/ui/toaster";
 
@@ -31,291 +32,78 @@ export default function EditConsultationPage() {
   const router = useRouter();
   const params = useParams();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const billId = typeof params.billid === "string" ? params.billid : "";
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [selectedDoctor, setSelectedDoctor] = useState<string>("");
-  const [consultationType, setConsultationType] = useState<string>("");
-  const [originalPrice, setOriginalPrice] = useState<number>(0);
-  const [newPrice, setNewPrice] = useState<number>(0);
-  const [canEdit, setCanEdit] = useState<boolean>(true);
-  const [errorMessage, setErrorMessage] = useState<string>("");
-  const [doctorName, setDoctorName] = useState<string>("");
-  const [consultationTypeLabel, setConsultationTypeLabel] =
-    useState<string>("");
-  const [loading, setLoading] = useState<boolean>(true);
-  const [initialized, setInitialized] = useState<boolean>(false);
-  const [billId, setBillId] = useState<string>("");
-
-  const {
-    getBillById,
-    updateBill,
-    getStaffById,
-    getAppointmentById,
-    appointments,
-    canChangeDoctor,
-    getConsultationFeeByDoctorId,
-    changeConsultationDoctor,
-    getActiveStaffByRole,
-    hospitalSettings,
-    getPatientById,
-  } = useAppStore();
-
-  // Get active doctors
-  const activeDoctors = getActiveStaffByRole("doctor");
-
-  // Get consultation types from hospital settings or use defaults
-  const consultationTypes = hospitalSettings.consultationTypes || [
+  const [selectedDoctor, setSelectedDoctor] = useState("");
+  const [consultationType, setConsultationType] = useState("");
+  const [originalPrice, setOriginalPrice] = useState(0);
+  const [newPrice, setNewPrice] = useState(0);
+  const [canEdit, setCanEdit] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("");
+  const [doctorName, setDoctorName] = useState("");
+  const [consultationTypeLabel, setConsultationTypeLabel] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const options = useAppointmentStore((state) => state.options);
+  const loadOptions = useAppointmentStore((state) => state.loadOptions);
+  const loadConsultationContext = useBillingStore((state) => state.loadConsultationContext);
+  const changeConsultation = useBillingStore((state) => state.changeConsultation);
+  const activeDoctors = options?.doctors.filter((doctor) => doctor.status === "active") ?? [];
+  const consultationTypes = options?.settings.consultationTypes ?? [
     { value: "initial", label: "Initial Consultation" },
     { value: "follow_up", label: "Follow-up Consultation" },
     { value: "specialist", label: "Specialist Consultation" },
     { value: "emergency", label: "Emergency Consultation" },
   ];
-
-  // Extract billId from params - handle case sensitivity
-  useEffect(() => {
-    console.log("Full params object:", params);
-
-    // Check for both camelCase and lowercase versions of the parameter
-    const id = params.billId || params.billid || params.BILLID || "";
-
-    if (id) {
-      // Handle if it's an array (shouldn't be, but just in case)
-      const billIdValue = Array.isArray(id) ? id[0] : id;
-      console.log("Extracted billId:", billIdValue);
-      setBillId(billIdValue);
-    } else {
-      console.error("No billId found in params:", params);
-      toast({
-        title: "Error",
-        description: "No bill ID provided. Please try again.",
-        variant: "destructive",
-      });
-      router.push("/appointments");
-    }
-  }, [params, toast, router]);
-
-  // Load bill data
-  useEffect(() => {
-    if (!billId || initialized) return;
-
-    const loadData = async () => {
-      setLoading(true);
-
-      try {
-        console.log("Fetching bill with ID:", billId);
-        const bill = getBillById(billId);
-
-        if (!bill) {
-          console.error("Bill not found:", billId);
-          toast({
-            title: "Bill not found",
-            description: "The requested bill could not be found.",
-            variant: "destructive",
-          });
-          router.push("/appointments");
-          return;
-        }
-
-        console.log("Found bill:", bill);
-
-        // Check if this is a consultation bill
-        if (bill.type !== "consultation") {
-          console.error("Invalid bill type:", bill.type);
-          toast({
-            title: "Invalid bill type",
-            description: "Only consultation bills can be edited.",
-            variant: "destructive",
-          });
-          router.push("/appointments");
-          return;
-        }
-
-        // Check if bill is already paid
-        if (bill.status === "paid") {
-          console.error("Bill already paid");
-          toast({
-            title: "Bill already paid",
-            description:
-              "This bill has already been paid and cannot be edited. Please create an upgrade/downgrade bill instead.",
-            variant: "destructive",
-          });
-          router.push(`/appointments/upgrade-consultation/${billId}`);
-          return;
-        }
-
-        // Check if doctor can be changed
-        const canChange = canChangeDoctor(billId);
-        setCanEdit(canChange);
-
-        if (!canChange) {
-          setErrorMessage(
-            "This consultation cannot be edited because the patient has already seen the doctor."
-          );
-        }
-
-        // Find the associated appointment
-        const relatedAppointment = appointments.find(
-          (a) => a.billId === billId
-        );
-
-        if (relatedAppointment) {
-          // Set the doctor and consultation type
-          setSelectedDoctor(relatedAppointment.doctorId || "");
-          setConsultationType(relatedAppointment.consultationType || "initial");
-
-          // Set the doctor name for display
-          const doctor = getStaffById(relatedAppointment.doctorId || "");
-          setDoctorName(doctor?.name || "Unknown");
-
-          // Set the consultation type label for display
-          const typeLabel =
-            consultationTypes.find(
-              (ct) => ct.value === relatedAppointment.consultationType
-            )?.label || "Consultation";
-          setConsultationTypeLabel(typeLabel);
-        } else {
-          console.error("Related appointment not found for bill:", billId);
-        }
-
-        // Set original price
-        if (bill.items.length > 0) {
-          const price = bill.items[0].unitPrice;
-          setOriginalPrice(price);
-          setNewPrice(price); // Initialize new price to match original
-        }
-
-        setInitialized(true);
-      } catch (error) {
-        console.error("Error loading bill data:", error);
-        toast({
-          title: "Error",
-          description: "Failed to load consultation data. Please try again.",
-          variant: "destructive",
-        });
-        router.push("/appointments");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadData();
-  }, [
-    billId,
-    getBillById,
-    toast,
-    router,
-    appointments,
-    canChangeDoctor,
-    getStaffById,
-    consultationTypes,
-    initialized,
-  ]);
-
-  // Calculate new price when doctor or consultation type changes
-  useEffect(() => {
-    if (selectedDoctor) {
-      try {
-        const price = getConsultationFeeByDoctorId(selectedDoctor);
-        setNewPrice(price);
-      } catch (error) {
-        console.error("Error calculating new price:", error);
-      }
-    }
-  }, [selectedDoctor, getConsultationFeeByDoctorId]);
-
-  // Find the handleSaveChanges function and update it to properly handle the workflow
-  const handleSaveChanges = async () => {
-    if (!selectedDoctor || !consultationType) {
-      toast({
-        title: "Missing information",
-        description: "Please select a doctor and consultation type.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    if (!canEdit) {
-      toast({
-        title: "Cannot edit consultation",
-        description:
-          "This consultation cannot be edited because the patient has already seen the doctor.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    setIsSubmitting(true);
-
-    try {
-      console.log("Changing doctor for bill:", billId);
-      console.log("New doctor:", selectedDoctor);
-      console.log("Consultation type:", consultationType);
-
-      // Use the centralized method to change the doctor
-      const result = changeConsultationDoctor(
-        billId,
-        selectedDoctor,
-        consultationType,
-        user?.name || "Reception Staff"
-      );
-
-      if (result.success) {
-        // Get the bill to check if it's paid
-        const bill = getBillById(billId);
-
-        // Get the patient to check their current position
-        const patient = bill ? getPatientById(bill.patientId) : null;
-
-        if (patient && patient.visits && patient.visits.length > 0) {
-          console.log(
-            "Patient current diagnosis:",
-            patient.visits[patient.visits.length - 1].diagnosis
-          );
-        }
-
-        toast({
-          title: "Changes saved",
-          description: result.message,
-        });
-
-        // Always redirect back to appointments
-        router.push("/appointments");
-      } else {
-        toast({
-          title: "Error",
-          description:
-            result.message || "Failed to save changes. Please try again.",
-          variant: "destructive",
-        });
-      }
-    } catch (error) {
-      console.error("Error saving changes:", error);
-      toast({
-        title: "Error",
-        description: "Failed to save changes. Please try again.",
-        variant: "destructive",
-      });
-    } finally {
-      setIsSubmitting(false);
-    }
+  const getDoctorFee = (doctorId: string) => {
+    const doctor = activeDoctors.find((item) => item.id === doctorId);
+    const department = doctor?.department?.toLowerCase();
+    if (department === "pediatrics") return options?.settings.pediatricsFee ?? 0;
+    if (["cardiology", "orthopedics", "obstetrics & gynecology", "ophthalmology"].includes(department ?? "")) return options?.settings.specialistFee ?? 0;
+    return options?.settings.generalMedicineFee ?? options?.settings.consultationFee ?? 0;
   };
 
-  if (loading) {
-    return (
-      <MainLayout>
-        <div className="flex items-center justify-center h-[60vh]">
-          <div className="text-center">
-            <h2 className="text-xl font-semibold mb-2">
-              Loading consultation data...
-            </h2>
-            <p className="text-muted-foreground">
-              Please wait while we retrieve the consultation details.
-            </p>
-          </div>
-        </div>
-      </MainLayout>
-    );
-  }
+  const loadData = async (refresh = false) => {
+    if (!billId) { setLoadError("No bill number was provided."); setLoading(false); return; }
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [, context] = await Promise.all([loadOptions(refresh), loadConsultationContext(billId, refresh)]);
+      if (context.bill.type !== "consultation") throw new Error("Only consultation bills can be edited.");
+      if (context.bill.status === "paid" || context.paidTotal > 0) { router.replace(`/appointments/upgrade-consultation/${billId}`); return; }
+      const doctor = options?.doctors.find((item) => item.id === context.appointment.doctorId);
+      const type = context.appointment.consultationType || "initial";
+      setSelectedDoctor(context.appointment.doctorId ?? "");
+      setConsultationType(type);
+      setDoctorName(context.appointment.doctor || doctor?.name || "Unknown");
+      setConsultationTypeLabel(consultationTypes.find((item) => item.value === type)?.label || type);
+      setOriginalPrice(context.bill.subtotal);
+      setNewPrice(context.bill.subtotal);
+      const allowed = context.bill.status === "pending" && ["awaiting_payment", "awaiting_vitals"].includes(context.appointment.visitStatus ?? "");
+      setCanEdit(allowed);
+      if (!allowed) setErrorMessage("This consultation has progressed beyond vitals and cannot be edited.");
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Unable to load consultation details.");
+    } finally { setLoading(false); }
+  };
+
+  useEffect(() => { void loadData(); }, [billId]);
+  useEffect(() => { if (selectedDoctor && options) setNewPrice(getDoctorFee(selectedDoctor)); }, [selectedDoctor, options]);
+
+  const handleSaveChanges = async () => {
+    if (!selectedDoctor || !consultationType || !canEdit) return;
+    setIsSubmitting(true);
+    try {
+      await changeConsultation(billId, selectedDoctor, consultationType);
+      toast({ title: "Changes saved", description: "The consultation doctor and invoice were updated." });
+      router.push("/appointments");
+    } catch (error) {
+      toast({ title: "Unable to save changes", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    } finally { setIsSubmitting(false); }
+  };
+
+  if (loading) return <MainLayout><PageLoading label="Loading consultation details..." /></MainLayout>;
+  if (loadError) return <MainLayout><div className="space-y-4 p-8"><p className="text-destructive">{loadError}</p><Button onClick={() => void loadData(true)}>Retry</Button></div></MainLayout>;
 
   return (
     <MainLayout>

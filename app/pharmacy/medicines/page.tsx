@@ -41,11 +41,13 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { useMedicineStore, type Medicine } from "@/lib/data/medicines";
 import { Toaster } from "@/components/ui/toaster";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function MedicinesPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [isAddMedicineOpen, setIsAddMedicineOpen] = useState(false);
   const [isEditMedicineOpen, setIsEditMedicineOpen] = useState(false);
   const [selectedMedicine, setSelectedMedicine] = useState<Medicine | null>(
@@ -127,7 +129,7 @@ export default function MedicinesPage() {
   };
 
   // Filter medicines based on search term
-  const filteredMedicines = searchMedicines(searchTerm);
+  const filteredMedicines = debouncedSearchTerm ? searchMedicines(debouncedSearchTerm) : medicines;
 
   return (
     <MainLayout>

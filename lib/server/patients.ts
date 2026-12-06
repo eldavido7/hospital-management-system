@@ -21,6 +21,32 @@ function calculateAge(dateOfBirth: Date) {
   return age;
 }
 
+export function toPatientSearchDto(patient: {
+  patientNumber: string;
+  firstName: string;
+  lastName: string;
+  dateOfBirth: Date;
+  gender: string;
+  phone: string;
+  email: string;
+  patientType: "cash" | "hmo";
+  hmoProviderLabel: string | null;
+  hmoProvider: { name: string } | null;
+  visits: { checkedInAt: Date }[];
+}) {
+  return {
+    id: patient.patientNumber,
+    name: `${patient.firstName} ${patient.lastName}`.trim(),
+    age: calculateAge(patient.dateOfBirth),
+    gender: patient.gender,
+    phone: patient.phone,
+    email: patient.email,
+    lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
+    patientType: patient.patientType,
+    hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
+  };
+}
+
 export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof patientInclude }>) {
   const name = `${patient.firstName} ${patient.lastName}`.trim();
   return {

@@ -55,6 +55,7 @@ import {
 } from "@/components/ui/command";
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/toaster";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -62,6 +63,7 @@ export default function SettingsPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [staffSearchOpen, setStaffSearchOpen] = useState(false);
   const [staffSearchQuery, setStaffSearchQuery] = useState("");
+  const debouncedStaffSearchQuery = useDebouncedSearch(staffSearchQuery);
   const [staffSearchResults, setStaffSearchResults] = useState<
     Array<{ id: string; name: string }>
   >([]);
@@ -119,14 +121,18 @@ export default function SettingsPage() {
     loadAdminData()
       .then(() => {
         const current = useAdminStore.getState();
-        if (!current.isLoaded) throw new Error("Administration data did not finish loading. Please retry.");
+        if (!current.isLoaded)
+          throw new Error(
+            "Administration data did not finish loading. Please retry.",
+          );
         const loadedSettings = current.hospitalSettings;
         if (loadedSettings) setEditedHospitalSettings(loadedSettings);
       })
       .catch((error) => {
         toast({
           title: "Could not load administration data",
-          description: error instanceof Error ? error.message : "Please try again.",
+          description:
+            error instanceof Error ? error.message : "Please try again.",
           variant: "destructive",
         });
       });
@@ -134,18 +140,18 @@ export default function SettingsPage() {
 
   // Effect for staff search
   useEffect(() => {
-    if (staffSearchQuery.trim() === "") {
+    if (!debouncedStaffSearchQuery) {
       setStaffSearchResults([]);
       return;
     }
 
-    const query = staffSearchQuery.toLowerCase();
+    const query = debouncedStaffSearchQuery.toLowerCase();
     const results = staff
       .filter(
         (s) =>
           s.status === "active" &&
           (s.name.toLowerCase().includes(query) ||
-            s.username.toLowerCase().includes(query))
+            s.username.toLowerCase().includes(query)),
       )
       .map((s) => ({
         id: s.id,
@@ -153,7 +159,7 @@ export default function SettingsPage() {
       }));
 
     setStaffSearchResults(results);
-  }, [staffSearchQuery, staff]);
+  }, [debouncedStaffSearchQuery, staff]);
 
   const handleToggleUserStatus = async (userId: string) => {
     const staffMember = staff.find((s) => s.id === userId);
@@ -169,9 +175,17 @@ export default function SettingsPage() {
 
     try {
       await updateStaff(updatedStaff);
-      toast({ title: "User status updated", description: "The user's status has been updated successfully." });
+      toast({
+        title: "User status updated",
+        description: "The user's status has been updated successfully.",
+      });
     } catch (error) {
-      toast({ title: "Could not update user", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: "Could not update user",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -186,9 +200,17 @@ export default function SettingsPage() {
 
     try {
       await updateHMOProvider(updatedProvider);
-      toast({ title: "HMO provider status updated", description: "The HMO provider's status has been updated successfully." });
+      toast({
+        title: "HMO provider status updated",
+        description: "The HMO provider's status has been updated successfully.",
+      });
     } catch (error) {
-      toast({ title: "Could not update HMO provider", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: "Could not update HMO provider",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -203,9 +225,17 @@ export default function SettingsPage() {
 
     try {
       await updateDepartment(updatedDepartment);
-      toast({ title: "Department status updated", description: "The department's status has been updated successfully." });
+      toast({
+        title: "Department status updated",
+        description: "The department's status has been updated successfully.",
+      });
     } catch (error) {
-      toast({ title: "Could not update department", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: "Could not update department",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -231,7 +261,9 @@ export default function SettingsPage() {
         role: newUser.role,
         email: newUser.email,
         phone: newUser.phone,
-        departmentId: departments.find((item) => item.name === newUser.department)?.id,
+        departmentId: departments.find(
+          (item) => item.name === newUser.department,
+        )?.id,
       });
 
       // Reset form
@@ -255,7 +287,10 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding user",
-        description: error instanceof Error ? error.message : "There was an error adding the user. Please try again.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error adding the user. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -290,7 +325,10 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding HMO provider",
-        description: error instanceof Error ? error.message : "There was an error adding the HMO provider. Please try again.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error adding the HMO provider. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -324,7 +362,10 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error adding department",
-        description: error instanceof Error ? error.message : "There was an error adding the department. Please try again.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error adding the department. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -350,7 +391,10 @@ export default function SettingsPage() {
     } catch (error) {
       toast({
         title: "Error saving settings",
-        description: error instanceof Error ? error.message : "There was an error saving the settings. Please try again.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error saving the settings. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -372,7 +416,7 @@ export default function SettingsPage() {
   const handleConsultationTypeChange = (
     index: number,
     field: "value" | "label",
-    value: string
+    value: string,
   ) => {
     const updatedTypes = [...(editedHospitalSettings.consultationTypes || [])];
     updatedTypes[index] = {
@@ -426,7 +470,7 @@ export default function SettingsPage() {
   const handleAppointmentTypeChange = (
     index: number,
     field: "value" | "label",
-    value: string
+    value: string,
   ) => {
     const updatedTypes = [...(editedHospitalSettings.appointmentTypes || [])];
     updatedTypes[index] = {
@@ -467,15 +511,31 @@ export default function SettingsPage() {
       <MainLayout>
         {adminError ? (
           <div className="space-y-4">
-            <p role="alert" className="text-sm text-destructive">{adminError}</p>
-            <Button onClick={() => { void loadAdminData().catch(() => undefined); }}>Retry</Button>
+            <p role="alert" className="text-sm text-destructive">
+              {adminError}
+            </p>
+            <Button
+              onClick={() => {
+                void loadAdminData().catch(() => undefined);
+              }}
+            >
+              Retry
+            </Button>
           </div>
         ) : isAdminLoading ? (
           <PageLoading label="Loading administration data..." />
         ) : (
           <div className="space-y-4">
-            <p role="alert" className="text-sm text-destructive">Administration data did not finish loading.</p>
-            <Button onClick={() => { void loadAdminData().catch(() => undefined); }}>Retry</Button>
+            <p role="alert" className="text-sm text-destructive">
+              Administration data did not finish loading.
+            </p>
+            <Button
+              onClick={() => {
+                void loadAdminData().catch(() => undefined);
+              }}
+            >
+              Retry
+            </Button>
           </div>
         )}
       </MainLayout>
@@ -500,8 +560,16 @@ export default function SettingsPage() {
           </Button>
         </div>
 
-        {isAdminLoading && <p className="text-sm text-muted-foreground">Loading administration data…</p>}
-        {adminError && <p role="alert" className="text-sm text-destructive">{adminError}</p>}
+        {isAdminLoading && (
+          <p className="text-sm text-muted-foreground">
+            Loading administration data…
+          </p>
+        )}
+        {adminError && (
+          <p role="alert" className="text-sm text-destructive">
+            {adminError}
+          </p>
+        )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="grid w-full grid-cols-4">
@@ -710,7 +778,9 @@ export default function SettingsPage() {
                           }
                           required
                         />
-                        <p className="text-xs text-muted-foreground">Use at least 12 characters.</p>
+                        <p className="text-xs text-muted-foreground">
+                          Use at least 12 characters.
+                        </p>
                       </div>
 
                       <div className="space-y-2">
@@ -1246,7 +1316,7 @@ export default function SettingsPage() {
                                   handleConsultationTypeChange(
                                     index,
                                     "value",
-                                    e.target.value
+                                    e.target.value,
                                   )
                                 }
                                 className="flex-1"
@@ -1258,7 +1328,7 @@ export default function SettingsPage() {
                                   handleConsultationTypeChange(
                                     index,
                                     "label",
-                                    e.target.value
+                                    e.target.value,
                                   )
                                 }
                                 className="flex-1"
@@ -1274,7 +1344,7 @@ export default function SettingsPage() {
                                 <X className="h-4 w-4" />
                               </Button>
                             </div>
-                          )
+                          ),
                         )}
                         <Button
                           type="button"
@@ -1296,7 +1366,7 @@ export default function SettingsPage() {
                           editedHospitalSettings.appointmentTimeSlots || []
                         ).join("\n")}
                         onChange={(e) => handleTimeSlotsChange(e.target.value)}
-                        className="min-h-[150px]"
+                        className="min-h-37.5"
                       />
                       <p className="text-sm text-muted-foreground">
                         Enter one time slot per line (e.g. 08:00 AM)
@@ -1319,7 +1389,7 @@ export default function SettingsPage() {
                                   handleAppointmentTypeChange(
                                     index,
                                     "value",
-                                    e.target.value
+                                    e.target.value,
                                   )
                                 }
                                 className="flex-1"
@@ -1331,7 +1401,7 @@ export default function SettingsPage() {
                                   handleAppointmentTypeChange(
                                     index,
                                     "label",
-                                    e.target.value
+                                    e.target.value,
                                   )
                                 }
                                 className="flex-1"
@@ -1347,7 +1417,7 @@ export default function SettingsPage() {
                                 <X className="h-4 w-4" />
                               </Button>
                             </div>
-                          )
+                          ),
                         )}
                         <Button
                           type="button"
@@ -1426,14 +1496,16 @@ export default function SettingsPage() {
               Search for a staff member to assign as department head
             </DialogDescription>
           </DialogHeader>
-          <Command className="rounded-lg border shadow-md">
+          <Command className="rounded-lg border shadow-md" shouldFilter={false}>
             <CommandInput
               placeholder="Search staff by name or username..."
               value={staffSearchQuery}
               onValueChange={setStaffSearchQuery}
             />
             <CommandList>
-              <CommandEmpty>No staff members found.</CommandEmpty>
+              <CommandEmpty>
+                {staffSearchQuery.trim().length < 3 ? "Type at least 3 characters to search." : "No staff members found."}
+              </CommandEmpty>
               <CommandGroup heading="Active Staff">
                 {staffSearchResults.map((staffMember) => (
                   <CommandItem

@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
 import { AlertCircle } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Toaster } from "@/components/ui/toaster";
+import { PageLoading } from "@/components/ui/page-loading";
 
 export default function LoginPage() {
   const [username, setUsername] = useState("");
@@ -26,7 +27,11 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, isAuthenticated, hasRestoredSession } = useAuth();
+
+  useEffect(() => {
+    if (hasRestoredSession && isAuthenticated) router.replace("/dashboard");
+  }, [hasRestoredSession, isAuthenticated, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,7 +40,7 @@ export default function LoginPage() {
 
     try {
       await login(username, password);
-      router.push("/dashboard");
+      router.replace("/dashboard");
     } catch (error) {
       if (error instanceof Error) {
         setError(error.message);
@@ -47,6 +52,14 @@ export default function LoginPage() {
     }
   };
 
+  if (!hasRestoredSession || isAuthenticated) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <PageLoading />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-background">
       <div className="w-full max-w-md">
@@ -54,7 +67,9 @@ export default function LoginPage() {
           <h1 className="text-3xl font-bold text-primary">
             Hospital Management System
           </h1>
-          <p className="text-muted-foreground mt-2">Login to access your dashboard</p>
+          <p className="text-muted-foreground mt-2">
+            Login to access your dashboard
+          </p>
         </div>
 
         <Card>

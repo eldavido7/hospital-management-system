@@ -55,6 +55,7 @@ import {
 } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function PharmacyPage() {
   const router = useRouter();
@@ -68,6 +69,9 @@ export default function PharmacyPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [searchMedicineTerm, setSearchMedicineTerm] = useState("");
   const [searchConsumableTerm, setSearchConsumableTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
+  const debouncedMedicineSearch = useDebouncedSearch(searchMedicineTerm);
+  const debouncedConsumableSearch = useDebouncedSearch(searchConsumableTerm);
   const [selectedMedicine, setSelectedMedicine] = useState<Medicine | null>(
     null
   );
@@ -1049,18 +1053,18 @@ export default function PharmacyPage() {
   };
 
   const filteredPrescriptions = (list: Prescription[]) => {
-    if (!searchTerm) return list;
+    if (!debouncedSearchTerm) return list;
 
     return list.filter(
       (p) =>
-        p.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.id.toLowerCase().includes(searchTerm.toLowerCase())
+        p.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        p.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        p.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 
-  const filteredMedicines = searchMedicines(searchMedicineTerm);
-  const filteredConsumables = searchConsumables(searchConsumableTerm);
+  const filteredMedicines = debouncedMedicineSearch ? searchMedicines(debouncedMedicineSearch) : [];
+  const filteredConsumables = debouncedConsumableSearch ? searchConsumables(debouncedConsumableSearch) : [];
 
   // Get recommended consumables text for a medication
   const getConsumableRecommendations = (medicationForm: string) => {
@@ -1777,12 +1781,14 @@ export default function PharmacyPage() {
                                 placeholder="Search medicines..."
                                 className="pl-8"
                                 value={searchMedicineTerm}
-                                onChange={(e) =>
-                                  setSearchMedicineTerm(e.target.value)
-                                }
+                                onChange={(e) => {
+                                  setSelectedMedicine(null);
+                                  setSearchMedicineTerm(e.target.value);
+                                }}
                               />
 
-                              {searchMedicineTerm &&
+                              {debouncedMedicineSearch &&
+                                !selectedMedicine &&
                                 filteredMedicines.length > 0 && (
                                   <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                                     {filteredMedicines.map((medicine) => (
@@ -1934,12 +1940,14 @@ export default function PharmacyPage() {
                                 placeholder="Search consumables..."
                                 className="pl-8"
                                 value={searchConsumableTerm}
-                                onChange={(e) =>
-                                  setSearchConsumableTerm(e.target.value)
-                                }
+                                onChange={(e) => {
+                                  setSelectedConsumable(null);
+                                  setSearchConsumableTerm(e.target.value);
+                                }}
                               />
 
-                              {searchConsumableTerm &&
+                              {debouncedConsumableSearch &&
+                                !selectedConsumable &&
                                 filteredConsumables.length > 0 && (
                                   <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                                     {filteredConsumables.map((consumable) => (

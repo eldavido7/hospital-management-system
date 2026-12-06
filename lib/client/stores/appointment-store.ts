@@ -21,6 +21,7 @@ type AppointmentStore = {
   loadPatientAppointments: (patientId: string, refresh?: boolean) => Promise<Appointment[]>;
   createAppointment: (input: AppointmentDraft) => Promise<Appointment>;
   updateAppointment: (appointment: Appointment) => Promise<Appointment>;
+  applyServerAppointment: (appointment: Appointment) => void;
   checkInAppointment: (id: string) => Promise<Appointment>;
   cancelAppointment: (id: string, reason?: string) => Promise<Appointment>;
   clearCache: () => void;
@@ -190,6 +191,15 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     });
     set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
     return result.appointment;
+  },
+
+  applyServerAppointment: (appointment) => {
+    set((state) => ({
+      appointments: replaceAppointment(state.appointments, appointment),
+      dashboardQueue: replaceAppointment(state.dashboardQueue, appointment),
+      patientAppointments: syncPatientAppointmentCache(state.patientAppointments, appointment),
+    }));
+    invalidatePatientRecord(appointment.patientId);
   },
 
   checkInAppointment: async (id) => {

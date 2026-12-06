@@ -55,6 +55,39 @@ enum VisitStatus {
   cancelled
 }
 
+enum BillType {
+  consultation
+  pharmacy
+  laboratory
+  medication
+  deposit
+  vaccination
+  other
+}
+
+enum BillStatus {
+  pending
+  paid
+  cancelled
+  hmo_pending
+  billed
+  dispensed
+}
+
+enum PaymentMethod {
+  cash
+  card
+  transfer
+  balance
+}
+
+enum PatientAccountEntryType {
+  deposit_credit
+  bill_debit
+  cancellation_credit
+  consultation_adjustment_credit
+}
+
 model StaffUser {
   id             String      @id @default(cuid())
   staffCode      String      @unique
@@ -77,6 +110,10 @@ model StaffUser {
   createdAppointments Appointment[] @relation("AppointmentCreatedBy")
   assignedAppointments Appointment[] @relation("AppointmentDoctor")
   visits         Visit[] @relation("VisitDoctor")
+  billsCreated   Bill[] @relation("BillCreatedBy")
+  billsCancelled Bill[] @relation("BillCancelledBy")
+  payments       BillPayment[]
+  accountEntries PatientAccountTransaction[]
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
 
@@ -170,6 +207,8 @@ model Patient {
   updatedAt          DateTime     @updatedAt
   appointments       Appointment[]
   visits             Visit[]
+  bills              Bill[]
+  account            PatientAccount?
 
   @@index([normalizedPhone])
   @@index([archivedAt])
@@ -212,6 +251,7 @@ model Appointment {
   cancelledAt          DateTime?
   cancellationReason  String?
   vaccinationDetails  Json?
+  consultationChangeKey String?     @unique
   createdAt            DateTime          @default(now())
   updatedAt            DateTime          @updatedAt
   visit                Visit?
@@ -239,10 +279,132 @@ model Visit {
   checkedInAt DateTime   @default(now())
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
+  bills       Bill[]
 
   @@index([patientId, checkedInAt])
   @@index([status, checkedInAt])
   @@map("visits")
+}
+
+model BillCounter {
+  id    String @id @default("bill")
+  value Int    @default(1000)
+
+  @@map("bill_counters")
+}
+
+model ReceiptCounter {
+  id    String @id @default("receipt")
+  value Int    @default(1000)
+
+  @@map("receipt_counters")
+}
+
+model Bill {
+  id                 String       @id @default(cuid())
+  billNumber         String       @unique
+  patientId          String
+  patient            Patient      @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  visitId            String?
+  visit              Visit?       @relation(fields: [visitId], references: [id], onDelete: Restrict)
+  sourceKey          String?      @unique
+  type               BillType
+  status             BillStatus   @default(pending)
+  destination        String?
+  subtotal           Decimal      @db.Decimal(12, 2)
+  discountPercent    Decimal      @default(0) @db.Decimal(5, 2)
+  discountAmount     Decimal      @default(0) @db.Decimal(12, 2)
+  total              Decimal      @db.Decimal(12, 2)
+  applyStaffDiscount Boolean      @default(true)
+  notes              String?
+  createdById        String
+  createdBy          StaffUser    @relation("BillCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledById      String?
+  cancelledBy        StaffUser?   @relation("BillCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelledAt        DateTime?
+  cancellationReason String?
+  cancellationKey   String?      @unique
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  items              BillItem[]
+  payments           BillPayment[]
+  accountEntries     PatientAccountTransaction[]
+
+  @@index([status, createdAt])
+  @@index([patientId, createdAt])
+  @@index([visitId, type])
+  @@map("bills")
+}
+
+model BillItem {
+  id               String   @id @default(cuid())
+  billId           String
+  bill             Bill     @relation(fields: [billId], references: [id], onDelete: Cascade)
+  description      String
+  quantity         Decimal  @db.Decimal(10, 3)
+  unitPrice        Decimal  @db.Decimal(12, 2)
+  lineTotal        Decimal  @db.Decimal(12, 2)
+  sourceDepartment String?
+  sourceId         String?
+  createdAt        DateTime @default(now())
+
+  @@index([billId])
+  @@index([sourceDepartment, sourceId])
+  @@map("bill_items")
+}
+
+model BillPayment {
+  id                String        @id @default(cuid())
+  paymentNumber     String        @unique
+  billId            String
+  bill              Bill          @relation(fields: [billId], references: [id], onDelete: Restrict)
+  amount            Decimal       @db.Decimal(12, 2)
+  method            PaymentMethod
+  externalReference String?
+  cashierId         String
+  cashier           StaffUser     @relation(fields: [cashierId], references: [id], onDelete: Restrict)
+  idempotencyKey    String        @unique
+  paidAt            DateTime      @default(now())
+  accountEntries    PatientAccountTransaction[]
+
+  @@index([paidAt, method])
+  @@index([cashierId, paidAt])
+  @@index([billId, paidAt])
+  @@map("bill_payments")
+}
+
+model PatientAccount {
+  id        String                      @id @default(cuid())
+  patientId String                      @unique
+  patient   Patient                     @relation(fields: [patientId], references: [id], onDelete: Restrict)
+  balance   Decimal                     @default(0) @db.Decimal(12, 2)
+  updatedAt DateTime                    @updatedAt
+  entries   PatientAccountTransaction[]
+
+  @@map("patient_accounts")
+}
+
+model PatientAccountTransaction {
+  id                String                   @id @default(cuid())
+  transactionNumber String                   @unique
+  accountId         String
+  account           PatientAccount           @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  type              PatientAccountEntryType
+  amount            Decimal                  @db.Decimal(12, 2)
+  balanceAfter      Decimal                  @db.Decimal(12, 2)
+  billId            String?
+  bill              Bill?                    @relation(fields: [billId], references: [id], onDelete: Restrict)
+  paymentId         String?
+  payment           BillPayment?             @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  actorId           String?
+  actor             StaffUser?               @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  reason            String?
+  idempotencyKey    String?                  @unique
+  createdAt         DateTime                 @default(now())
+
+  @@index([accountId, createdAt])
+  @@index([billId, createdAt])
+  @@map("patient_account_transactions")
 }
 
 model HospitalSettings {

@@ -6,6 +6,7 @@ import { useState, useRef, useEffect } from "react"
 import { Input } from "@/components/ui/input"
 import { Search } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search"
 
 interface SearchSuggestionsProps {
   placeholder?: string
@@ -32,8 +33,8 @@ export function SearchSuggestions({
   const [suggestions, setSuggestions] = useState<any[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [showSuggestions, setShowSuggestions] = useState(false)
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm, debounceMs)
   const searchRef = useRef<HTMLDivElement>(null)
-  const debounceTimerRef = useRef<NodeJS.Timeout | null>(null)
 
   // Handle click outside to close suggestions
   useEffect(() => {
@@ -49,46 +50,42 @@ export function SearchSuggestions({
     }
   }, [])
 
-  // Fetch suggestions with debounce
   useEffect(() => {
-    if (searchTerm.trim().length < 2) {
+    let active = true
+    if (!debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()) {
       setSuggestions([])
-      return
+      setIsLoading(false)
+      setShowSuggestions(false)
+      return () => { active = false }
     }
 
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current)
-    }
-
-    debounceTimerRef.current = setTimeout(async () => {
-      setIsLoading(true)
-      try {
-        const results = await getSuggestions(searchTerm)
-        setSuggestions(results)
-        setShowSuggestions(true)
-      } catch (error) {
+    setIsLoading(true)
+    void getSuggestions(debouncedSearchTerm)
+      .then((results) => {
+        if (active) {
+          setSuggestions(results)
+          setShowSuggestions(true)
+          onSearch(debouncedSearchTerm)
+        }
+      })
+      .catch((error) => {
         console.error("Error fetching suggestions:", error)
-        setSuggestions([])
-      } finally {
-        setIsLoading(false)
-      }
-    }, debounceMs)
+        if (active) setSuggestions([])
+      })
+      .finally(() => { if (active) setIsLoading(false) })
 
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current)
-      }
-    }
-  }, [searchTerm, getSuggestions, debounceMs])
+    return () => { active = false }
+  }, [debouncedSearchTerm, searchTerm, getSuggestions, onSearch])
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(e.target.value)
+    setSuggestions([])
+    setShowSuggestions(false)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
-      onSearch(searchTerm)
-      setShowSuggestions(false)
+      e.preventDefault()
     }
   }
 
@@ -110,7 +107,7 @@ export function SearchSuggestions({
           value={searchTerm}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          onFocus={() => searchTerm.trim().length >= 2 && setSuggestions.length > 0 && setShowSuggestions(true)}
+          onFocus={() => debouncedSearchTerm.length >= 3 && suggestions.length > 0 && setShowSuggestions(true)}
         />
         {isLoading && (
           <div className="absolute right-2.5 top-2.5">

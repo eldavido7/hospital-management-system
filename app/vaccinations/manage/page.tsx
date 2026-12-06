@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/table";
 import { Search, Plus, Edit, Trash2, AlertCircle } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -49,6 +50,7 @@ import {
 export default function ManageVaccinesPage() {
   const { vaccines, addVaccine, updateVaccine } = useVaccineStore();
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebouncedSearch(searchQuery);
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -73,9 +75,10 @@ export default function ManageVaccinesPage() {
   // Filter vaccines based on search query
   const filteredVaccines = vaccines.filter(
     (vaccine) =>
-      vaccine.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      vaccine.type.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      vaccine.description.toLowerCase().includes(searchQuery.toLowerCase())
+      !debouncedSearchQuery ||
+      vaccine.name.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
+      vaccine.type.toLowerCase().includes(debouncedSearchQuery.toLowerCase()) ||
+      vaccine.description.toLowerCase().includes(debouncedSearchQuery.toLowerCase())
   );
 
   // Handle form input changes

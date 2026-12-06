@@ -19,9 +19,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatCurrency } from "@/lib/data/billing";
-import { useAppStore } from "@/lib/data/store";
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "./ui/toaster";
+import { useEffect, useState } from "react";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
+import { PageLoading } from "@/components/ui/page-loading";
 
 interface ReceiptModalProps {
   billId: string | null;
@@ -31,12 +33,26 @@ interface ReceiptModalProps {
 
 export function ReceiptModal({ billId, open, onClose }: ReceiptModalProps) {
   const { toast } = useToast();
-  const { getBillById, calculateTotal } = useAppStore();
+  const bill = useBillingStore((state) => billId ? state.getBillById(billId) : undefined);
+  const loadBill = useBillingStore((state) => state.loadBill);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const bill = billId ? getBillById(billId) : null;
+  useEffect(() => {
+    if (open && billId && !bill) {
+      setLoadError(null);
+      loadBill(billId).catch((error) => setLoadError(error instanceof Error ? error.message : "Unable to load receipt."));
+    }
+  }, [open, billId, bill, loadBill]);
 
   if (!bill) {
-    return null;
+    if (!open) return null;
+    return (
+      <Dialog open={open} onOpenChange={onClose}>
+        <DialogContent><DialogHeader><DialogTitle>Receipt</DialogTitle></DialogHeader>
+          {loadError ? <div className="space-y-3"><p className="text-destructive">{loadError}</p><Button onClick={() => billId && loadBill(billId).catch((error) => setLoadError(error instanceof Error ? error.message : "Unable to load receipt."))}>Retry</Button></div> : <PageLoading label="Loading receipt..." />}
+        </DialogContent>
+      </Dialog>
+    );
   }
 
   const handlePrintReceipt = () => {
@@ -118,9 +134,7 @@ export function ReceiptModal({ billId, open, onClose }: ReceiptModalProps) {
                     Total
                   </TableCell>
                   <TableCell className="text-right font-semibold">
-                    {bill.total
-                      ? formatCurrency(bill.total)
-                      : formatCurrency(calculateTotal(bill.items))}
+                    {formatCurrency(bill.total)}
                   </TableCell>
                 </TableRow>
               </TableBody>
@@ -133,7 +147,7 @@ export function ReceiptModal({ billId, open, onClose }: ReceiptModalProps) {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-sm text-muted-foreground">Discount Type</p>
-                  <p>{bill.discountReason || "Staff Discount"}</p>
+                  <p>Staff Discount</p>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">
@@ -152,8 +166,7 @@ export function ReceiptModal({ billId, open, onClose }: ReceiptModalProps) {
                     Discount Amount
                   </p>
                   <p className="text-green-600">
-                    -
-                    {formatCurrency(bill.originalTotal * (bill.discount / 100))}
+                    -{formatCurrency(bill.discountAmount)}
                   </p>
                 </div>
               </div>

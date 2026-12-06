@@ -5,7 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { lockPatientIdentity, normalizePhone, patientInclude, toPatientDto } from "@/lib/server/patients";
+import { lockPatientIdentity, normalizePhone, patientInclude, toPatientDto, toPatientSearchDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
 
 const patientSchema = z.object({
@@ -54,9 +54,26 @@ export async function GET(request: Request) {
     const term = (url.searchParams.get("q") ?? "").trim();
     const by = url.searchParams.get("by") ?? "name";
     const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 20) || 20, 1), 50);
-    if (!term.length) return NextResponse.json({ patients: [], total: 0 });
+    if (term.length < 3) return NextResponse.json({ patients: [], total: 0 });
 
     const where: Prisma.PatientWhereInput = { archivedAt: null };
+    const patientSearchSelect = {
+      patientNumber: true,
+      firstName: true,
+      lastName: true,
+      dateOfBirth: true,
+      gender: true,
+      phone: true,
+      email: true,
+      patientType: true,
+      hmoProviderLabel: true,
+      hmoProvider: { select: { name: true } },
+      visits: {
+        select: { checkedInAt: true },
+        orderBy: { checkedInAt: "desc" as const },
+        take: 1,
+      },
+    } satisfies Prisma.PatientSelect;
     if (by === "id") where.patientNumber = { contains: term, mode: "insensitive" };
     else if (by === "phone") {
       const normalized = normalizePhone(term);
@@ -73,10 +90,27 @@ export async function GET(request: Request) {
       throw new ApiError(400, "Search must use name, id, or phone.", "INVALID_SEARCH");
     }
 
+    const hasPagination = url.searchParams.has("page") || url.searchParams.has("pageSize");
+    if (hasPagination) {
+      const page = Math.max(1, Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1);
+      const pageSize = Math.min(50, Math.max(1, Number.parseInt(url.searchParams.get("pageSize") ?? "20", 10) || 20));
+      const [patients, total] = await Promise.all([
+        prisma.patient.findMany({
+          where,
+          select: patientSearchSelect,
+          orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { patientNumber: "asc" }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+        }),
+        prisma.patient.count({ where }),
+      ]);
+      return NextResponse.json({ patients: patients.map(toPatientSearchDto), total, page, pageSize });
+    }
+
     const patients = await prisma.patient.findMany({
       where,
       include: patientInclude,
-      orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
+      orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { patientNumber: "asc" }],
       take: limit,
     });
     return NextResponse.json({ patients: patients.map(toPatientDto), total: patients.length });

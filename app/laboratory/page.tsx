@@ -52,6 +52,7 @@ import {
 } from "@/components/ui/dialog";
 import { useAppStore } from "@/lib/data/store";
 import { useAuth } from "@/context/auth-context";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import {
   Select,
   SelectContent,
@@ -66,6 +67,7 @@ export default function LaboratoryPage() {
   const { user } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [searchSuggestions, setSearchSuggestions] = useState<any[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(4);
@@ -91,6 +93,7 @@ export default function LaboratoryPage() {
     Record<string, Record<string, string>>
   >({});
   const [manualSearchTerm, setManualSearchTerm] = useState("");
+  const debouncedManualSearchTerm = useDebouncedSearch(manualSearchTerm);
   const [manualSearchSuggestions, setManualSearchSuggestions] = useState<any[]>(
     []
   );
@@ -158,49 +161,48 @@ export default function LaboratoryPage() {
 
   // Updated search input handler
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Find matching lab requests
-      const suggestions = labRequests
-        .filter(
-          (r) =>
-            r.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            r.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            r.id.toLowerCase().includes(term.toLowerCase())
-        )
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
-      setSearchSuggestions([]);
-    }
+    setSearchTerm(e.target.value);
+    setSearchSuggestions([]);
+    setCurrentPage(1);
   };
 
   // Handle manual search input for the dialog
   const handleManualSearchInputChange = (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    const term = e.target.value;
-    setManualSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Search patients directly instead of lab requests
-      const matchingPatients = patients
-        .filter(
-          (p) =>
-            p.name.toLowerCase().includes(term.toLowerCase()) ||
-            p.id.toLowerCase().includes(term.toLowerCase()) ||
-            (p.phone && p.phone.includes(term))
-        )
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setManualSearchSuggestions(matchingPatients);
-    } else {
-      setManualSearchSuggestions([]);
-    }
+    setManualSearchTerm(e.target.value);
+    setManualSearchSuggestions([]);
   };
+
+  useEffect(() => {
+    if (!debouncedSearchTerm) {
+      setSearchSuggestions([]);
+      return;
+    }
+    setSearchSuggestions(
+      labRequests
+        .filter((request) =>
+          [request.patientName, request.patientId, request.id]
+            .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+        )
+        .slice(0, 5),
+    );
+  }, [debouncedSearchTerm, labRequests]);
+
+  useEffect(() => {
+    if (!debouncedManualSearchTerm) {
+      setManualSearchSuggestions([]);
+      return;
+    }
+    setManualSearchSuggestions(
+      patients
+        .filter((patient) =>
+          [patient.name, patient.id, patient.phone ?? ""]
+            .some((value) => value.toLowerCase().includes(debouncedManualSearchTerm.toLowerCase()))
+        )
+        .slice(0, 5),
+    );
+  }, [debouncedManualSearchTerm, patients]);
 
   // Handle selecting a suggestion
   const handleSelectSuggestion = (request: any) => {
@@ -272,13 +274,13 @@ export default function LaboratoryPage() {
   };
 
   const filteredRequests = (requestList: any[]) => {
-    if (!searchTerm) return requestList;
+    if (!debouncedSearchTerm) return requestList;
 
     return requestList.filter(
       (r) =>
-        r.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        r.id.toLowerCase().includes(searchTerm.toLowerCase())
+        r.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        r.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 

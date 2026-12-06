@@ -12,7 +12,14 @@ export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T>
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(payload.error || "The request could not be completed.");
+    if (
+      response.status === 401 &&
+      payload?.code === "UNAUTHENTICATED" &&
+      typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new Event("hms:session-expired"));
+    }
+    throw new Error(payload?.error || "The request could not be completed.");
   }
   return payload as T;
 }

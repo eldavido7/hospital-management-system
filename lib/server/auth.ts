@@ -74,7 +74,7 @@ export async function createAuthSession(
   return { cookieValue: encodeCookie(sessionId), expiresAt };
 }
 
-export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
+export async function getCurrentSession() {
   const cookieStore = await cookies();
   const sessionId = decodeCookie(cookieStore.get(SESSION_COOKIE_NAME)?.value);
   if (!sessionId) return null;
@@ -85,23 +85,39 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
   });
   if (!session) return null;
 
-  if (session.expiresAt <= new Date() || session.staff.status !== "active") {
+  const now = new Date();
+  if (session.expiresAt <= now || session.staff.status !== "active") {
     await prisma.authSession.deleteMany({ where: { id: session.id } });
     return null;
   }
 
+  const expiresAt = new Date(now.getTime() + SESSION_DURATION_MS);
+  const renewed = await prisma.authSession.updateMany({
+    where: { id: session.id, expiresAt: { gt: now } },
+    data: { expiresAt },
+  });
+  if (renewed.count === 0) return null;
+
   return {
-    id: session.staff.id,
-    staffCode: session.staff.staffCode,
-    name: session.staff.name,
-    username: session.staff.username,
-    role: session.staff.role as StaffRole,
-    email: session.staff.email,
-    phone: session.staff.phone,
-    address: session.staff.address,
-    status: session.staff.status,
-    department: session.staff.department?.name ?? null,
+    user: {
+      id: session.staff.id,
+      staffCode: session.staff.staffCode,
+      name: session.staff.name,
+      username: session.staff.username,
+      role: session.staff.role as StaffRole,
+      email: session.staff.email,
+      phone: session.staff.phone,
+      address: session.staff.address,
+      status: session.staff.status,
+      department: session.staff.department?.name ?? null,
+    } satisfies AuthenticatedUser,
+    cookieValue: encodeCookie(sessionId),
+    expiresAt,
   };
+}
+
+export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
+  return (await getCurrentSession())?.user ?? null;
 }
 
 export async function requireUser() {

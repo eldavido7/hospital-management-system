@@ -1,10 +1,22 @@
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/server/auth";
+import {
+  expiredSessionCookieOptions,
+  getCurrentSession,
+  SESSION_COOKIE_NAME,
+  sessionCookieOptions,
+} from "@/lib/server/auth";
 import { handleApiError } from "@/lib/server/api";
 
 export async function GET() {
   try {
-    return NextResponse.json({ user: await getCurrentUser() });
+    const session = await getCurrentSession();
+    const response = NextResponse.json({ user: session?.user ?? null });
+    response.cookies.set(
+      SESSION_COOKIE_NAME,
+      session?.cookieValue ?? "",
+      session ? sessionCookieOptions(session.expiresAt) : expiredSessionCookieOptions(),
+    );
+    return response;
   } catch (error) {
     return handleApiError(error);
   }

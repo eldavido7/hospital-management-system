@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import {
@@ -29,6 +29,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 interface HMOClaim {
   id: string;
@@ -167,6 +168,7 @@ export default function HMOPage() {
 
   const [selectedClaim, setSelectedClaim] = useState<HMOClaim | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [approvalCode, setApprovalCode] = useState("");
   const [rejectionReason, setRejectionReason] = useState("");
   const [claimNotes, setClaimNotes] = useState("");
@@ -181,27 +183,24 @@ export default function HMOPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(4);
 
-  // Updated search input handler
-  const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Find matching claims
-      const suggestions = hmoClaims
-        .filter(
-          (c) =>
-            c.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            c.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            c.id.toLowerCase().includes(term.toLowerCase()) ||
-            c.hmoProvider.toLowerCase().includes(term.toLowerCase())
-        )
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
+  useEffect(() => {
+    if (!debouncedSearchTerm) {
       setSearchSuggestions([]);
+      return;
     }
+    setSearchSuggestions(
+      hmoClaims
+        .filter((claim) =>
+          [claim.patientName, claim.patientId, claim.id, claim.hmoProvider]
+            .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+        )
+        .slice(0, 5),
+    );
+  }, [debouncedSearchTerm, hmoClaims]);
+
+  const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSearchTerm(e.target.value);
+    setSearchSuggestions([]);
   };
 
   // Handle selecting a suggestion
@@ -463,14 +462,14 @@ export default function HMOPage() {
   };
 
   const filteredClaims = (claimList: HMOClaim[]) => {
-    if (!searchTerm) return claimList;
+    if (!debouncedSearchTerm) return claimList;
 
     return claimList.filter(
       (c) =>
-        c.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.hmoProvider.toLowerCase().includes(searchTerm.toLowerCase())
+        c.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.hmoProvider.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 

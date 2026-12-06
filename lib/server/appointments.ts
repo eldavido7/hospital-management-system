@@ -3,9 +3,9 @@ import { randomBytes } from "node:crypto";
 import type { Prisma } from "@/lib/generated/prisma/client";
 
 export const appointmentInclude = {
-    patient: { select: { patientNumber: true, firstName: true, lastName: true, patientType: true } },
+  patient: { select: { patientNumber: true, firstName: true, lastName: true, patientType: true } },
   doctor: { select: { staffCode: true, name: true } },
-  visit: true,
+  visit: { include: { bills: { where: { type: "consultation", status: { in: ["pending", "paid"] } }, select: { billNumber: true }, orderBy: { createdAt: "desc" }, take: 1 } } },
 } satisfies Prisma.AppointmentInclude;
 
 type AppointmentRecord = Prisma.AppointmentGetPayload<{ include: typeof appointmentInclude }>;
@@ -62,6 +62,7 @@ export function toAppointmentDto(appointment: AppointmentRecord, timezone: strin
     presentingComplaints: appointment.presentingComplaints ?? undefined,
     historyOfComplaints: appointment.historyOfComplaints ?? undefined,
     visitId: appointment.visit?.visitNumber,
+    billId: appointment.visit?.bills[0]?.billNumber,
     visitStatus: appointment.visit?.status,
     vaccinationDetails: appointment.vaccinationDetails ?? undefined,
   };

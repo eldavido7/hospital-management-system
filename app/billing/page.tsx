@@ -35,22 +35,19 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { useAuth } from "@/context/auth-context";
-import { useAppStore } from "@/lib/data/store";
-import type { Bill } from "@/lib/data/billing";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
+import { PageLoading } from "@/components/ui/page-loading";
 import { Toaster } from "@/components/ui/toaster";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function BillingPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
-  const { user } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [destination, setDestination] = useState<"injection" | "final" | null>(
-    null
-  );
   const [selectedBill, setSelectedBill] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [paymentMethod, setPaymentMethod] = useState<
     "cash" | "card" | "transfer" | "balance"
   >("cash");
@@ -59,52 +56,63 @@ export default function BillingPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(4);
 
-  // Add state to track the current patient
-  const [currentPatient, setCurrentPatient] = useState<any>(null);
+  const bills = useBillingStore((state) => state.bills);
+  const pendingBills = useBillingStore((state) => state.pendingBills);
+  const todaysPaidBills = useBillingStore((state) => state.paidTodayBills);
+  const cancelledBills = useBillingStore((state) => state.cancelledBills);
+  const dashboardLoaded = useBillingStore((state) => state.dashboardLoaded);
+  const billingError = useBillingStore((state) => state.error);
+  const account = useBillingStore((state) => state.account);
+  const accountLoadingPatient = useBillingStore((state) => state.accountLoadingPatient);
+  const getBillById = useBillingStore((state) => state.getBillById);
+  const loadDashboard = useBillingStore((state) => state.loadDashboard);
+  const loadBill = useBillingStore((state) => state.loadBill);
+  const loadAccount = useBillingStore((state) => state.loadAccount);
+  const payBill = useBillingStore((state) => state.payBill);
+  const cancelBill = useBillingStore((state) => state.cancelBill);
 
-  // Use the centralized app store
-  const {
-    bills,
-    updateBill,
-    getBillById,
-    getPendingBills,
-    getPaidBills,
-    getCancelledBills,
-    getTodaysPaidBills,
-    calculateTotal,
-    patients,
-    updatePatient,
-    appointments,
-    updateAppointment,
-    getPatientById,
-    updatePatientBalance,
-    hospitalSettings,
-  } = useAppStore();
+  useEffect(() => {
+    if (!debouncedSearchTerm) {
+      setSearchSuggestions([]);
+      return;
+    }
+    const suggestions = bills
+      .filter((bill) =>
+        [bill.patientName, bill.patientId, bill.id]
+          .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+      )
+      .map((bill) => bill.id)
+      .slice(0, 5);
+    setSearchSuggestions(suggestions);
+  }, [bills, debouncedSearchTerm]);
 
-  // Check for billId in URL params
+  useEffect(() => {
+    if (!dashboardLoaded) loadDashboard().catch(() => undefined);
+  }, [dashboardLoaded, loadDashboard]);
+
   useEffect(() => {
     const billId = searchParams.get("billId");
     if (billId) {
-      const bill = getBillById(billId);
-      if (bill) {
+      const cachedBill = getBillById(billId);
+      if (cachedBill) {
         setSelectedBill(billId);
         setPaymentReference("");
+      } else if (dashboardLoaded) {
+        loadBill(billId).then(() => setSelectedBill(billId)).catch(() => undefined);
       }
     }
-  }, [searchParams, getBillById]);
+  }, [searchParams, bills, dashboardLoaded, getBillById, loadBill]);
 
-  // Update current patient when selected bill changes
+  const selectedBillData = selectedBill ? getBillById(selectedBill) : undefined;
   useEffect(() => {
-    if (selectedBill) {
-      const bill = getBillById(selectedBill);
-      if (bill) {
-        const patient = getPatientById(bill.patientId);
-        setCurrentPatient(patient || null);
-      }
-    } else {
-      setCurrentPatient(null);
+    if (selectedBillData?.patientType === "cash") {
+      loadAccount(selectedBillData.patientId).catch(() => undefined);
     }
-  }, [selectedBill, getBillById, getPatientById]);
+  }, [selectedBillData?.patientId, selectedBillData?.patientType, loadAccount]);
+  const currentPatient = selectedBillData?.patientType === "cash"
+    ? { patientType: "cash", balance: account?.patientNumber === selectedBillData.patientId ? account.balance : 0 }
+    : null;
+  const accountReady = !!selectedBillData && account?.patientNumber === selectedBillData.patientId;
 
   // Pagination functions
   const paginateBills = (billList: string[]) => {
@@ -167,255 +175,19 @@ export default function BillingPage() {
     setPaymentReference("");
   };
 
-  // Add a function to apply staff discount when processing payment
   const handleProcessPayment = async () => {
     if (!selectedBill) return;
-
-    const bill = getBillById(selectedBill);
-    if (!bill) return;
-
-    // Add at the beginning of the function
-    console.log("Processing payment for bill:", bill);
-
-    if (
-      paymentMethod !== "cash" &&
-      !paymentReference &&
-      paymentMethod !== "balance"
-    ) {
-      toast({
-        title: "Payment reference required",
-        description:
-          "Please enter a payment reference for card or transfer payments.",
-        variant: "destructive",
-      });
+    if (paymentMethod !== "cash" && paymentMethod !== "balance" && !paymentReference.trim()) {
+      toast({ title: "Payment reference required", description: "Enter the reference from the external POS or transfer.", variant: "destructive" });
       return;
     }
-
-    // Check if using balance payment method
-    if (paymentMethod === "balance") {
-      const patient = getPatientById(bill.patientId);
-      if (!patient) {
-        toast({
-          title: "Patient not found",
-          description:
-            "The patient associated with this bill could not be found.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      // Verify patient has sufficient balance
-      const total = calculateTotal(bill.items);
-      if (patient.balance < total) {
-        toast({
-          title: "Insufficient balance",
-          description: `Patient's balance (₦${patient.balance.toLocaleString()}) is less than the bill amount (₦${total.toLocaleString()}).`,
-          variant: "destructive",
-        });
-        return;
-      }
-
-      // Deduct from patient's balance
-      updatePatientBalance(patient.id, -total);
-    }
-
-    // Check if pharmacy bill needs destination selection
-    // For pharmacy bills, always set destination to "final"
-    if (bill.type === "pharmacy") {
-      console.log("Processing pharmacy payment");
-      setDestination("final");
-    }
-
-    // Add special handling for vaccination bills
-    if (bill.type === "vaccination") {
-      console.log("Processing vaccination payment");
-      setDestination("injection");
-    }
-
     setIsSubmitting(true);
-
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-
-      // Calculate the total amount
-      const total = calculateTotal(bill.items);
-
-      // Check if this is a staff patient and apply discount if needed
-      const patient = getPatientById(bill.patientId);
-
-      // Initialize the updated bill without discount
-      let updatedBill: Partial<Bill> = {
-        ...bill,
-        status: "paid" as const,
-        destination:
-          bill.type === "pharmacy"
-            ? "final"
-            : (null as "injection" | "final" | null),
-        paymentMethod,
-        paymentReference:
-          paymentMethod === "cash"
-            ? `CASH-${Date.now().toString().slice(-6)}`
-            : paymentMethod === "balance"
-            ? `BALANCE-${Date.now().toString().slice(-6)}`
-            : paymentReference,
-        paymentDate: new Date().toISOString().split("T")[0],
-        processedBy: user?.name || "Unknown User",
-        total: total, // Add the total to the bill
-      };
-
-      // Apply staff discount if applicable
-      if (patient?.isStaff) {
-        const staffDiscount = hospitalSettings.staffDiscount || 0;
-        const discountAmount = total * (staffDiscount / 100);
-        const discountedTotal = total - discountAmount;
-
-        updatedBill = {
-          ...updatedBill,
-          discount: staffDiscount,
-          discountReason: "Staff Discount",
-          originalTotal: total,
-          total: discountedTotal,
-        };
-      }
-
-      // Update the bill in the store
-      updateBill(updatedBill as Bill);
-      setSelectedBill(updatedBill.id as string);
-
-      // If this is a pharmacy payment, update the patient's status to completed
-      if (bill.type === "pharmacy") {
-        // Find the patient
-        const patient = patients.find((p) => p.id === bill.patientId);
-        if (patient && patient.visits && patient.visits.length > 0) {
-          const updatedVisits = [...patient.visits];
-          const latestVisitIndex = updatedVisits.length - 1;
-
-          // Update the diagnosis to mark as completed
-          if (
-            updatedVisits[latestVisitIndex].diagnosis.startsWith(
-              "With Cash Point:"
-            )
-          ) {
-            updatedVisits[latestVisitIndex] = {
-              ...updatedVisits[latestVisitIndex],
-              diagnosis:
-                updatedVisits[latestVisitIndex].diagnosis.split(": ")[1], // Remove the "With Cash Point:" prefix
-            };
-
-            // Update the patient in the central store
-            updatePatient({
-              ...patient,
-              visits: updatedVisits,
-            });
-          }
-        }
-
-        // Update any related appointment to completed
-        const patientAppointments = appointments.filter(
-          (a) =>
-            a.patientId === bill.patientId &&
-            a.status !== "completed" &&
-            a.status !== "cancelled"
-        );
-
-        if (patientAppointments.length > 0) {
-          console.log("Found appointments to update:", patientAppointments);
-          // Find the most recent appointment
-          const latestAppointment = patientAppointments.sort(
-            (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
-          )[0];
-
-          // Update it to completed
-          updateAppointment({
-            ...latestAppointment,
-            status: "completed",
-          });
-        }
-      }
-      // Add handling for vaccination bills
-      else if (bill.type === "vaccination") {
-        // Find the patient
-        const patient = patients.find((p) => p.id === bill.patientId);
-        if (patient && patient.visits && patient.visits.length > 0) {
-          const updatedVisits = [...patient.visits];
-          const latestVisitIndex = updatedVisits.length - 1;
-
-          // Update the diagnosis to send to injection room
-          if (
-            updatedVisits[latestVisitIndex].diagnosis ===
-            "With Cash Point: Vaccination"
-          ) {
-            updatedVisits[latestVisitIndex] = {
-              ...updatedVisits[latestVisitIndex],
-              diagnosis: "With Injection Room: Vaccination",
-            };
-
-            // Update the patient in the central store
-            updatePatient({
-              ...patient,
-              visits: updatedVisits,
-            });
-          }
-        }
-
-        // Find and update the vaccination appointment
-        const vaccinationAppointment = appointments.find(
-          (a) =>
-            a.patientId === bill.patientId &&
-            a.type === "Vaccination" &&
-            a.status === "In Progress"
-        );
-
-        if (vaccinationAppointment) {
-          updateAppointment({
-            ...vaccinationAppointment,
-            notes: `${
-              vaccinationAppointment.notes || ""
-            }\nPayment processed. Sent to Injection Room.`,
-          });
-        }
-      }
-
-      // Show toast message with discount information if applicable
-      if (patient?.isStaff && updatedBill.discount) {
-        toast({
-          title: "Payment processed with staff discount",
-          description: `Receipt #${updatedBill.id} has been generated with ${
-            updatedBill.discount
-          }% staff discount applied. Final amount: ₦${updatedBill.total?.toLocaleString()}.`,
-        });
-      } else {
-        // Add logic to handle different payment types
-        if (bill.type === "pharmacy") {
-          toast({
-            title: "Payment processed successfully",
-            description: `Receipt #${updatedBill.id} has been generated. Consultation completed.`,
-          });
-        } else if (bill.type === "vaccination") {
-          toast({
-            title: "Payment processed successfully",
-            description: `Receipt #${updatedBill.id} has been generated. Patient sent to Injection Room.`,
-          });
-        } else if (bill.type === "consultation") {
-          toast({
-            title: "Payment processed successfully",
-            description: `Receipt #${updatedBill.id} has been generated. Patient sent to Vitals.`,
-          });
-        } else {
-          toast({
-            title: "Payment processed successfully",
-            description: `Receipt #${updatedBill.id} has been generated.`,
-          });
-        }
-      }
+      const paid = await payBill(selectedBill, paymentMethod, paymentReference.trim() || undefined);
+      setPaymentReference("");
+      toast({ title: "Payment recorded", description: `Receipt ${paid.receiptNumber ?? paid.id} generated for ?${paid.total.toLocaleString()}.` });
     } catch (error) {
-      toast({
-        title: "Payment processing failed",
-        description:
-          "There was an error processing the payment. Please try again.",
-        variant: "destructive",
-      });
+      toast({ title: "Payment processing failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
     } finally {
       setIsSubmitting(false);
     }
@@ -423,37 +195,14 @@ export default function BillingPage() {
 
   const handleCancelBill = async () => {
     if (!selectedBill) return;
-
-    const bill = getBillById(selectedBill);
-    if (!bill) return;
-
+    const reason = window.prompt("Enter a reason for cancelling this bill:")?.trim();
+    if (!reason) return;
     setIsSubmitting(true);
-
     try {
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-
-      // Update bill status
-      const updatedBill = {
-        ...bill,
-        status: "cancelled" as const,
-      };
-
-      // Update the bill in the store
-      updateBill(updatedBill);
-      setSelectedBill(updatedBill.id);
-
-      toast({
-        title: "Bill cancelled",
-        description: `Bill #${updatedBill.id} has been cancelled.`,
-      });
+      const cancelled = await cancelBill(selectedBill, reason);
+      toast({ title: "Bill cancelled", description: `Bill #${cancelled.id} has been cancelled.` });
     } catch (error) {
-      toast({
-        title: "Failed to cancel bill",
-        description:
-          "There was an error cancelling the bill. Please try again.",
-        variant: "destructive",
-      });
+      toast({ title: "Failed to cancel bill", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
     } finally {
       setIsSubmitting(false);
     }
@@ -468,21 +217,21 @@ export default function BillingPage() {
   };
 
   // Get bill IDs for each category
-  const pendingBillIds = getPendingBills().map((bill) => bill.id);
-  const todaysPaidBillIds = getTodaysPaidBills().map((bill) => bill.id);
-  const cancelledBillIds = getCancelledBills().map((bill) => bill.id);
+  const pendingBillIds = pendingBills.map((bill) => bill.id);
+  const todaysPaidBillIds = todaysPaidBills.map((bill) => bill.id);
+  const cancelledBillIds = cancelledBills.map((bill) => bill.id);
 
   const filteredBills = (billIds: string[]) => {
-    if (!searchTerm) return billIds;
+    if (!debouncedSearchTerm) return billIds;
 
     return billIds.filter((id) => {
       const bill = getBillById(id);
       if (!bill) return false;
 
       return (
-        bill.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        bill.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        bill.id.toLowerCase().includes(searchTerm.toLowerCase())
+        bill.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        bill.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        bill.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
       );
     });
   };
@@ -494,25 +243,8 @@ export default function BillingPage() {
 
   // Updated search input handler
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Find matching bills
-      const suggestions = bills
-        .filter(
-          (b) =>
-            b.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            b.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            b.id.toLowerCase().includes(term.toLowerCase())
-        )
-        .map((b) => b.id)
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
-      setSearchSuggestions([]);
-    }
+    setSearchTerm(e.target.value);
+    setSearchSuggestions([]);
   };
 
   // Handle selecting a suggestion
@@ -635,18 +367,7 @@ export default function BillingPage() {
                             <p className="text-sm mb-3">
                               Amount: ₦
                               {(() => {
-                                const patient = getPatientById(bill.patientId);
-                                const subtotal = calculateTotal(bill.items);
-                                if (patient?.isStaff) {
-                                  const staffDiscount =
-                                    hospitalSettings.staffDiscount || 0;
-                                  const discountAmount =
-                                    subtotal * (staffDiscount / 100);
-                                  return (
-                                    subtotal - discountAmount
-                                  ).toLocaleString();
-                                }
-                                return subtotal.toLocaleString();
+                                return bill.total.toLocaleString();
                               })()}
                             </p>
                             <Button
@@ -700,7 +421,7 @@ export default function BillingPage() {
                             </p>
                             <p className="text-sm mb-1">
                               Amount: ₦
-                              {calculateTotal(bill.items).toLocaleString()}
+                              {bill.total.toLocaleString()}
                             </p>
                             <p className="text-sm mb-1 capitalize">
                               Method: {bill.paymentMethod}
@@ -758,7 +479,7 @@ export default function BillingPage() {
                             <p className="text-sm mb-1">Date: {bill.date}</p>
                             <p className="text-sm mb-3">
                               Amount: ₦
-                              {calculateTotal(bill.items).toLocaleString()}
+                              {bill.total.toLocaleString()}
                             </p>
                             <Button
                               className="w-full"
@@ -880,98 +601,23 @@ export default function BillingPage() {
                                     {item.unitPrice.toLocaleString()}
                                   </TableCell>
                                   <TableCell className="text-right">
-                                    {(
-                                      item.quantity * item.unitPrice
-                                    ).toLocaleString()}
+                                    {item.lineTotal.toLocaleString()}
                                   </TableCell>
                                 </TableRow>
                               ))}
 
-                              {/* Show staff discount for pending bills if patient is staff */}
-                              {(() => {
-                                const patient = getPatientById(bill.patientId);
-                                const subtotal = calculateTotal(bill.items);
-                                const isStaffPatient = patient?.isStaff;
-                                const staffDiscount =
-                                  hospitalSettings.staffDiscount || 0;
-
-                                // For already processed bills with discount
-                                if (
-                                  bill.discount &&
-                                  bill.discount > 0 &&
-                                  bill.originalTotal
-                                ) {
-                                  return (
-                                    <>
-                                      <TableRow>
-                                        <TableCell
-                                          colSpan={3}
-                                          className="text-right font-medium"
-                                        >
-                                          Subtotal
-                                        </TableCell>
-                                        <TableCell className="text-right font-medium">
-                                          ₦{bill.originalTotal.toLocaleString()}
-                                        </TableCell>
-                                      </TableRow>
-                                      <TableRow>
-                                        <TableCell
-                                          colSpan={3}
-                                          className="text-right text-green-600"
-                                        >
-                                          {bill.discountReason} ({bill.discount}
-                                          %)
-                                        </TableCell>
-                                        <TableCell className="text-right text-green-600">
-                                          -₦
-                                          {(
-                                            bill.originalTotal *
-                                            (bill.discount / 100)
-                                          ).toLocaleString()}
-                                        </TableCell>
-                                      </TableRow>
-                                    </>
-                                  );
-                                }
-
-                                // For pending bills where patient is staff
-                                if (
-                                  bill.status === "pending" &&
-                                  isStaffPatient &&
-                                  staffDiscount > 0
-                                ) {
-                                  const discountAmount =
-                                    subtotal * (staffDiscount / 100);
-                                  return (
-                                    <>
-                                      <TableRow>
-                                        <TableCell
-                                          colSpan={3}
-                                          className="text-right font-medium"
-                                        >
-                                          Subtotal
-                                        </TableCell>
-                                        <TableCell className="text-right font-medium">
-                                          ₦{subtotal.toLocaleString()}
-                                        </TableCell>
-                                      </TableRow>
-                                      <TableRow>
-                                        <TableCell
-                                          colSpan={3}
-                                          className="text-right text-green-600"
-                                        >
-                                          Staff Discount ({staffDiscount}%)
-                                        </TableCell>
-                                        <TableCell className="text-right text-green-600">
-                                          -₦{discountAmount.toLocaleString()}
-                                        </TableCell>
-                                      </TableRow>
-                                    </>
-                                  );
-                                }
-
-                                return null;
-                              })()}
+                              {bill.discountAmount > 0 && (
+                                <>
+                                  <TableRow>
+                                    <TableCell colSpan={3} className="text-right font-medium">Subtotal</TableCell>
+                                    <TableCell className="text-right font-medium">NGN {bill.subtotal.toLocaleString()}</TableCell>
+                                  </TableRow>
+                                  <TableRow>
+                                    <TableCell colSpan={3} className="text-right text-green-600">Staff Discount ({bill.discount}%)</TableCell>
+                                    <TableCell className="text-right text-green-600">-NGN {bill.discountAmount.toLocaleString()}</TableCell>
+                                  </TableRow>
+                                </>
+                              )}
 
                               <TableRow>
                                 <TableCell
@@ -982,22 +628,7 @@ export default function BillingPage() {
                                 </TableCell>
                                 <TableCell className="text-right font-semibold">
                                   ₦
-                                  {(() => {
-                                    const patient = getPatientById(
-                                      bill.patientId
-                                    );
-                                    const subtotal = calculateTotal(bill.items);
-                                    if (patient?.isStaff) {
-                                      const staffDiscount =
-                                        hospitalSettings.staffDiscount || 0;
-                                      const discountAmount =
-                                        subtotal * (staffDiscount / 100);
-                                      return (
-                                        subtotal - discountAmount
-                                      ).toLocaleString();
-                                    }
-                                    return subtotal.toLocaleString();
-                                  })()}
+                                  {bill.total.toLocaleString()}
                                 </TableCell>
                               </TableRow>
                             </TableBody>
@@ -1036,11 +667,7 @@ export default function BillingPage() {
                                 </p>
                                 <p>
                                   ₦
-                                  {bill.total
-                                    ? bill.total.toLocaleString()
-                                    : calculateTotal(
-                                        bill.items
-                                      ).toLocaleString()}
+                                  {bill.total.toLocaleString()}
                                 </p>
                               </div>
                               {bill.processedBy && (
@@ -1104,19 +731,18 @@ export default function BillingPage() {
                                       value="balance"
                                       id="balance"
                                       disabled={
-                                        currentPatient.balance <
-                                        (bill ? calculateTotal(bill.items) : 0)
+                                        !accountReady || currentPatient.balance <
+                                        (bill ? bill.total : 0)
                                       }
                                     />
                                     <Label
                                       htmlFor="balance"
                                       className="font-normal"
                                     >
-                                      Account Balance (₦
-                                      {currentPatient.balance.toLocaleString()})
+                                      Account Balance (NGN {accountLoadingPatient === selectedBillData?.patientId ? "Loading..." : currentPatient.balance.toLocaleString()})
                                       {currentPatient.balance <
                                         (bill
-                                          ? calculateTotal(bill.items)
+                                          ? bill.total
                                           : 0) && (
                                         <span className="ml-2 text-xs text-red-500">
                                           Insufficient balance

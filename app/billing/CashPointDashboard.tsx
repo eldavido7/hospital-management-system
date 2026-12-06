@@ -17,45 +17,63 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { useAppStore } from "@/lib/data/store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
+import { PageLoading } from "@/components/ui/page-loading";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 const CashPointDashboard = () => {
   const router = useRouter();
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(5);
 
-  // Use the centralized store
-  const {
-    bills,
-    getBillById,
-    getPendingBills,
-    getTodaysPaidBills,
-    calculateTotal,
-    updateBill,
-    getPatientById,
-  } = useAppStore();
+  const pendingBills = useBillingStore((state) => state.pendingBills);
+  const todaysPaidBills = useBillingStore((state) => state.paidTodayBills);
+  const dashboardLoaded = useBillingStore((state) => state.dashboardLoaded);
+  const error = useBillingStore((state) => state.error);
+  const getBillById = useBillingStore((state) => state.getBillById);
+  const loadDashboard = useBillingStore((state) => state.loadDashboard);
 
-  const pendingBills = getPendingBills();
-  const todaysPaidBills = getTodaysPaidBills();
+  useEffect(() => {
+    if (!dashboardLoaded) loadDashboard().catch(() => undefined);
+  }, [dashboardLoaded, loadDashboard]);
+
+  useEffect(() => {
+    if (!debouncedSearchTerm) {
+      setSearchSuggestions([]);
+      return;
+    }
+    setSearchSuggestions(
+      [...pendingBills, ...todaysPaidBills]
+        .filter((bill) =>
+          [bill.patientName, bill.patientId, bill.id]
+            .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+        )
+        .map((bill) => bill.id)
+        .slice(0, 5),
+    );
+  }, [debouncedSearchTerm, pendingBills, todaysPaidBills]);
 
   // Filter bills based on search term
   const filteredPendingBills = pendingBills.filter(
     (b) =>
-      b.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      b.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      b.id.toLowerCase().includes(searchTerm.toLowerCase())
+    !debouncedSearchTerm ||
+    b.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+    b.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+    b.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
   );
 
   const filteredPaidBills = todaysPaidBills.filter(
     (b) =>
-      b.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      b.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      b.id.toLowerCase().includes(searchTerm.toLowerCase())
+    !debouncedSearchTerm ||
+    b.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+    b.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+    b.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
   );
 
   // Pagination for paid bills
@@ -80,25 +98,8 @@ const CashPointDashboard = () => {
 
   // Handle search input change
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Find matching bills
-      const suggestions = [...pendingBills, ...todaysPaidBills]
-        .filter(
-          (b) =>
-            b.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            b.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            b.id.toLowerCase().includes(term.toLowerCase())
-        )
-        .map((b) => b.id)
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
-      setSearchSuggestions([]);
-    }
+    setSearchTerm(e.target.value);
+    setSearchSuggestions([]);
   };
 
   // Handle selecting a suggestion
@@ -109,6 +110,15 @@ const CashPointDashboard = () => {
       setSearchSuggestions([]);
     }
   };
+
+  if (!dashboardLoaded) {
+    return error ? (
+      <div className="space-y-4 p-8 text-center">
+        <p className="text-destructive">Unable to load cashier dashboard: {error}</p>
+        <Button onClick={() => loadDashboard(true).catch(() => undefined)}>Retry</Button>
+      </div>
+    ) : <PageLoading label="Preparing cashier dashboard..." />;
+  }
 
   return (
     <div className="space-y-6">
@@ -194,7 +204,7 @@ const CashPointDashboard = () => {
                     </div>
                     <p className="text-sm mb-1">Date: {bill.date}</p>
                     <p className="text-sm mb-3">
-                      Amount: ₦{calculateTotal(bill.items).toLocaleString()}
+                      Amount: ₦{bill.total.toLocaleString()}
                     </p>
                     <Button
                       className="w-full"
@@ -286,7 +296,7 @@ const CashPointDashboard = () => {
                     </div>
                     <p className="text-sm mb-1">Date: {bill.paymentDate}</p>
                     <p className="text-sm mb-1">
-                      Amount: ₦{calculateTotal(bill.items).toLocaleString()}
+                      Amount: ₦{bill.total.toLocaleString()}
                     </p>
                     <p className="text-sm mb-1 capitalize">
                       Method: {bill.paymentMethod}

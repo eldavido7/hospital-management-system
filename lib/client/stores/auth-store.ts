@@ -6,6 +6,9 @@ import { apiRequest } from "@/lib/client/api/request";
 import { useAdminStore } from "@/lib/client/stores/admin-store";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
+
+export const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface ClientUser {
   id: string;
@@ -23,6 +26,8 @@ type AuthStore = {
   isLoading: boolean;
   hasRestoredSession: boolean;
   restoreSession: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  expireSession: () => void;
   login: (username: string, password: string) => Promise<void>;
   updateProfile: (profile: { name: string; email: string; phone?: string; address?: string }) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
@@ -30,12 +35,16 @@ type AuthStore = {
 };
 
 let restoreSessionPromise: Promise<void> | null = null;
+let refreshSessionPromise: Promise<void> | null = null;
+let lastSessionRefreshAt = 0;
 let authGeneration = 0;
+const SESSION_REFRESH_COOLDOWN_MS = SESSION_REFRESH_INTERVAL_MS;
 
 function clearUserScopedCaches() {
   useAdminStore.getState().clearAdminCache();
   usePatientStore.getState().clearCache();
   useAppointmentStore.getState().clearCache();
+  useBillingStore.getState().clearCache();
 }
 
 export const useAuthStore = create<AuthStore>((set, get) => ({
@@ -55,11 +64,13 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         if (generation === authGeneration) {
           if (get().user?.id !== result.user?.id) clearUserScopedCaches();
           set({ user: result.user, hasRestoredSession: true });
+          lastSessionRefreshAt = Date.now();
         }
       } catch {
         if (generation === authGeneration) {
           if (get().user) clearUserScopedCaches();
           set({ user: null, hasRestoredSession: true });
+          lastSessionRefreshAt = Date.now();
         }
       } finally {
         if (generation === authGeneration) set({ isLoading: false });
@@ -73,6 +84,46 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     return request;
   },
 
+  refreshSession: () => {
+    if (!get().user) return Promise.resolve();
+    if (refreshSessionPromise) return refreshSessionPromise;
+    if (Date.now() - lastSessionRefreshAt < SESSION_REFRESH_COOLDOWN_MS) return Promise.resolve();
+
+    set({ isLoading: true });
+    const generation = authGeneration;
+    let request!: Promise<void>;
+    request = (async () => {
+      try {
+        const result = await apiRequest<{ user: ClientUser | null }>("/api/auth/me");
+        if (generation === authGeneration) {
+          if (get().user?.id !== result.user?.id) clearUserScopedCaches();
+          set({ user: result.user, hasRestoredSession: true });
+          lastSessionRefreshAt = Date.now();
+        }
+      } catch (error) {
+        if (generation === authGeneration) {
+          console.error("Unable to refresh the authenticated session.", error);
+          lastSessionRefreshAt = Date.now();
+        }
+      } finally {
+        if (generation === authGeneration) set({ isLoading: false });
+        if (refreshSessionPromise === request) refreshSessionPromise = null;
+      }
+    })();
+    refreshSessionPromise = request;
+    return request;
+  },
+
+  expireSession: () => {
+    if (!get().user && get().hasRestoredSession) return;
+    authGeneration += 1;
+    restoreSessionPromise = null;
+    refreshSessionPromise = null;
+    lastSessionRefreshAt = 0;
+    clearUserScopedCaches();
+    set({ user: null, isLoading: false, hasRestoredSession: true });
+  },
+
   login: async (username, password) => {
     set({ isLoading: true });
     try {
@@ -81,6 +132,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
         body: JSON.stringify({ username, password }),
       });
       authGeneration += 1;
+      refreshSessionPromise = null;
+      lastSessionRefreshAt = Date.now();
       clearUserScopedCaches();
       set({ user: result.user, hasRestoredSession: true });
     } finally {
@@ -109,8 +162,10 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
     } finally {
       authGeneration += 1;
       restoreSessionPromise = null;
+      refreshSessionPromise = null;
+      lastSessionRefreshAt = 0;
       clearUserScopedCaches();
-      set({ user: null, hasRestoredSession: true });
+      set({ user: null, isLoading: false, hasRestoredSession: true });
     }
   },
 }));

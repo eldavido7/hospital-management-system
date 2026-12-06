@@ -8,6 +8,8 @@ import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 type RegistrationOptions = { hmoProviders: Pick<HMOProvider, "id" | "name" | "isActive">[]; staff: Staff[]; staffDiscount: number };
 type DuplicateWarning = { patientId: string; patientType: "cash" | "hmo" } | null;
+export type PatientSearchResult = Pick<Patient, "id" | "name" | "age" | "gender" | "phone" | "email" | "lastVisit" | "patientType" | "hmoProvider">;
+type PatientSearchPage = { patients: PatientSearchResult[]; total: number; page: number; pageSize: number };
 type PatientStore = {
   patients: Patient[];
   selectedPatient: Patient | null;
@@ -17,6 +19,7 @@ type PatientStore = {
   error: string | null;
   loadPatient: (id: string, refresh?: boolean) => Promise<Patient>;
   searchPatients: (term: string, searchBy: string) => Promise<Patient[]>;
+  searchPatientsPage: (term: string, searchBy: string, page: number, pageSize: number) => Promise<PatientSearchPage>;
   loadRegistrationOptions: (refresh?: boolean) => Promise<void>;
   createPatient: (input: Record<string, unknown>) => Promise<{ patient: Patient; duplicateWarning: DuplicateWarning }>;
   updatePatient: (patient: Patient) => Promise<Patient>;
@@ -27,6 +30,8 @@ type PatientStore = {
 
 const patientSearchCache = new Map<string, Patient[]>();
 const patientSearchRequests = new Map<string, Promise<Patient[]>>();
+const patientPageSearchCache = new Map<string, PatientSearchPage>();
+const patientPageSearchRequests = new Map<string, Promise<PatientSearchPage>>();
 const patientRequests = new Map<string, Promise<Patient>>();
 const patientGeneration = new Map<string, number>();
 let optionLoadRequest: Promise<void> | null = null;
@@ -75,7 +80,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
 
   searchPatients: async (term, searchBy) => {
     const normalized = term.trim();
-    if (normalized.length < 2) return [];
+    if (normalized.length < 3) return [];
     const key = `${searchBy}:${normalized.toLowerCase()}`;
     const cached = patientSearchCache.get(key);
     if (cached) return cached;
@@ -105,6 +110,43 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     return request;
   },
 
+  searchPatientsPage: async (term, searchBy, page, pageSize) => {
+    const normalized = term.trim();
+    if (normalized.length < 3) return { patients: [], total: 0, page, pageSize };
+    const key = `${searchBy}:${normalized.toLowerCase()}:${page}:${pageSize}`;
+    const cached = patientPageSearchCache.get(key);
+    if (cached) return cached;
+    const pending = patientPageSearchRequests.get(key);
+    if (pending) return pending;
+    const generation = cacheGeneration;
+    let request!: Promise<PatientSearchPage>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const params = new URLSearchParams({
+          q: normalized,
+          by: searchBy,
+          page: String(page),
+          pageSize: String(pageSize),
+        });
+        const result = await apiRequest<PatientSearchPage>(`/api/patients?${params}`);
+        if (generation === cacheGeneration) {
+          patientPageSearchCache.set(key, result);
+        }
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unable to search patients.";
+        if (generation === cacheGeneration) set({ error: message });
+        throw error;
+      } finally {
+        if (generation === cacheGeneration) set({ isLoading: false });
+        if (patientPageSearchRequests.get(key) === request) patientPageSearchRequests.delete(key);
+      }
+    })();
+    patientPageSearchRequests.set(key, request);
+    return request;
+  },
+
   loadRegistrationOptions: async (refresh = false) => {
     if (get().registrationOptions && !refresh) return;
     if (optionLoadRequest) return optionLoadRequest;
@@ -131,6 +173,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
   createPatient: async (input) => {
     const result = await apiRequest<{ patient: Patient; duplicateWarning: DuplicateWarning }>("/api/patients", { method: "POST", body: JSON.stringify(input) });
     patientSearchCache.clear();
+    patientPageSearchCache.clear();
     set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient, isLoaded: true }));
     return { patient: result.patient, duplicateWarning: result.duplicateWarning };
   },
@@ -149,6 +192,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
       }),
     });
     patientSearchCache.clear();
+    patientPageSearchCache.clear();
     set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient }));
     useAppointmentStore.getState().clearCache();
     return result.patient;
@@ -157,6 +201,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
   archivePatient: async (id) => {
     await apiRequest<{ success: boolean }>(`/api/patients/${encodeURIComponent(id)}`, { method: "DELETE" });
     patientSearchCache.clear();
+    patientPageSearchCache.clear();
     set((state) => ({ patients: state.patients.filter((patient) => patient.id !== id), selectedPatient: null }));
     useAppointmentStore.getState().clearCache();
   },
@@ -165,6 +210,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     patientGeneration.set(id, (patientGeneration.get(id) ?? 0) + 1);
     patientRequests.delete(id);
     patientSearchCache.clear();
+    patientPageSearchCache.clear();
     set((state) => ({
       patients: state.patients.filter((patient) => patient.id !== id),
       selectedPatient: state.selectedPatient?.id === id ? null : state.selectedPatient,
@@ -177,6 +223,8 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     patientGeneration.clear();
     patientSearchCache.clear();
     patientSearchRequests.clear();
+    patientPageSearchCache.clear();
+    patientPageSearchRequests.clear();
     optionLoadRequest = null;
     patientRequests.clear();
     set({ patients: [], selectedPatient: null, registrationOptions: null, isLoading: false, isLoaded: false, error: null });

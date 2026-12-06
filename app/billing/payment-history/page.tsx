@@ -1,7 +1,7 @@
 "use client";
 
 import type React from "react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import {
@@ -27,8 +27,10 @@ import { DatePickerWithRange } from "@/components/date-range-picker";
 import type { DateRange } from "react-day-picker";
 import { format } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
-import { useAppStore } from "@/lib/data/store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
+import { PageLoading } from "@/components/ui/page-loading";
 import { ReceiptModal } from "@/components/receipt-modal";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function PaymentHistoryPage() {
   const router = useRouter();
@@ -44,63 +46,56 @@ export default function PaymentHistoryPage() {
     to: new Date(),
   });
 
-  // Use the billing store
-  const { bills, getBillById, getPaidBills, calculateTotal } = useAppStore();
+  const payments = useBillingStore((state) => state.paymentHistory);
+  const loadedKey = useBillingStore((state) => state.paymentHistoryLoadedKey);
+  const total = useBillingStore((state) => state.paymentHistoryTotal);
+  const isLoading = useBillingStore((state) => state.isLoading);
+  const error = useBillingStore((state) => state.error);
+  const loadPaymentHistory = useBillingStore((state) => state.loadPaymentHistory);
+  const getBillById = useBillingStore((state) => state.getBillById);
+  const debouncedSearch = useDebouncedSearch(searchTerm);
+  const filters = {
+    q: debouncedSearch || undefined,
+    from: dateRange?.from ? format(dateRange.from, "yyyy-MM-dd") : undefined,
+    to: dateRange?.to ? format(dateRange.to, "yyyy-MM-dd") : undefined,
+    page: currentPage,
+    pageSize: itemsPerPage,
+  };
+  const filterKey = new URLSearchParams(Object.entries(filters).filter(([, value]) => Boolean(value)) as [string, string][]).toString();
+
+  useEffect(() => {
+    if (loadedKey !== filterKey) loadPaymentHistory(filters).catch(() => undefined);
+  }, [filterKey, loadedKey, loadPaymentHistory]);
+  useEffect(() => {
+    if (!debouncedSearch) {
+      setSearchSuggestions([]);
+      return;
+    }
+    setSearchSuggestions(
+      payments
+        .filter((payment) =>
+          [payment.patientName, payment.patientId, payment.id]
+            .some((value) => value.toLowerCase().includes(debouncedSearch.toLowerCase()))
+        )
+        .map((payment) => payment.id)
+        .slice(0, 5),
+    );
+  }, [debouncedSearch, payments]);
+  const filteredPayments = payments;
+  const currentPayments = payments;
+  const totalPages = Math.ceil(total / itemsPerPage);
 
   // Calculate total for a bill
   const formatCurrency = (amount: number): string => {
     return `₦${amount.toLocaleString()}`;
   };
 
-  // Filter payments based on search term and date range
-  const filteredPayments = getPaidBills().filter((payment) => {
-    const matchesSearch =
-      !searchTerm ||
-      payment.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      payment.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      payment.id.toLowerCase().includes(searchTerm.toLowerCase());
-
-    const paymentDate = new Date(payment.paymentDate || payment.date);
-    const matchesDateRange =
-      !dateRange?.from ||
-      !dateRange?.to ||
-      (paymentDate >= dateRange.from &&
-        paymentDate <= new Date(dateRange.to.getTime() + 86400000)); // Add one day to include the end date
-
-    return matchesSearch && matchesDateRange;
-  });
-
-  // Pagination
-  const indexOfLastPayment = currentPage * itemsPerPage;
-  const indexOfFirstPayment = indexOfLastPayment - itemsPerPage;
-  const currentPayments = filteredPayments.slice(
-    indexOfFirstPayment,
-    indexOfLastPayment
-  );
-  const totalPages = Math.ceil(filteredPayments.length / itemsPerPage);
-
   // Handle search input change
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const term = e.target.value;
     setSearchTerm(term);
     setCurrentPage(1); // Reset to first page on new search
-
-    if (term.length >= 2) {
-      // Find matching payments
-      const suggestions = getPaidBills()
-        .filter(
-          (p) =>
-            p.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            p.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            p.id.toLowerCase().includes(term.toLowerCase())
-        )
-        .map((p) => p.id)
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
-      setSearchSuggestions([]);
-    }
+    setSearchSuggestions([]);
   };
 
   // Handle selecting a suggestion
@@ -116,7 +111,7 @@ export default function PaymentHistoryPage() {
   // Handle date range change
   const handleDateRangeChange = (range: DateRange | undefined) => {
     setDateRange(range);
-    setCurrentPage(1); // Reset to first page on date change
+    setCurrentPage(1);
   };
 
   // Handle print receipt
@@ -214,8 +209,8 @@ export default function PaymentHistoryPage() {
           <CardHeader>
             <CardTitle>Payment Records</CardTitle>
             <CardDescription>
-              {filteredPayments.length} payment
-              {filteredPayments.length !== 1 ? "s" : ""} found
+              {total} payment
+              {total !== 1 ? "s" : ""} found
               {dateRange?.from && dateRange?.to && (
                 <>
                   {" "}
@@ -226,7 +221,14 @@ export default function PaymentHistoryPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {filteredPayments.length === 0 ? (
+            {error && loadedKey !== filterKey ? (
+              <div className="space-y-3 py-8 text-center text-destructive">
+                <p>Unable to load payment history: {error}</p>
+                <Button onClick={() => loadPaymentHistory(filters, true).catch(() => undefined)}>Retry</Button>
+              </div>
+            ) : isLoading && loadedKey !== filterKey ? (
+              <PageLoading label="Loading payment history..." />
+            ) : filteredPayments.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 No payment records found matching your criteria
               </div>
@@ -274,7 +276,7 @@ export default function PaymentHistoryPage() {
                             </Badge>
                           </TableCell>
                           <TableCell className="text-right">
-                            {formatCurrency(calculateTotal(payment.items))}
+                            {formatCurrency(payment.total)}
                           </TableCell>
                           <TableCell className="capitalize">
                             {payment.paymentMethod}

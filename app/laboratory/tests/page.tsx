@@ -45,11 +45,13 @@ import {
 import { useAppStore } from "@/lib/data/store";
 import type { LabTest } from "@/lib/data/lab-tests";
 import { Toaster } from "@/components/ui/toaster";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function ManageLabTestsPage() {
   const router = useRouter();
   const { toast } = useToast();
   const [searchTerm, setSearchTerm] = useState("");
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
@@ -78,8 +80,8 @@ export default function ManageLabTestsPage() {
   } = useAppStore();
 
   // Filter lab tests based on search term
-  const filteredTests = searchTerm
-    ? searchLabTests(searchTerm)
+  const filteredTests = debouncedSearchTerm
+    ? searchLabTests(debouncedSearchTerm)
     : labTests.filter((test) => test.active);
 
   // Pagination

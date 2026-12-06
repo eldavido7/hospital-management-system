@@ -18,7 +18,7 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated && !pathname.includes("/login")) {
-      router.push("/login");
+      router.replace("/login");
     }
   }, [isAuthenticated, isLoading, router, pathname]);
 

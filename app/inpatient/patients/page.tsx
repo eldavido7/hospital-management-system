@@ -10,15 +10,18 @@ import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { Search } from "lucide-react"
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search"
 
 export default function InpatientPatients() {
   const [searchTerm, setSearchTerm] = useState("")
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm)
 
   const filteredPatients = inpatients.filter(
     (patient) =>
-      patient.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      patient.roomNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      patient.diagnosis.toLowerCase().includes(searchTerm.toLowerCase()),
+      !debouncedSearchTerm ||
+      patient.name.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+      patient.roomNumber.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+      patient.diagnosis.toLowerCase().includes(debouncedSearchTerm.toLowerCase()),
   )
 
   // Calculate days since admission for each patient

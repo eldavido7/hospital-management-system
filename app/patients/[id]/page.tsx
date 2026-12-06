@@ -31,6 +31,7 @@ import { useAuth } from "@/context/auth-context";
 import type { ExtendedPatient } from "@/lib/data/storeext";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
 
 export default function PatientDetailsPage() {
   const router = useRouter();
@@ -45,6 +46,10 @@ export default function PatientDetailsPage() {
   const allAppointments = useAppointmentStore((state) => state.appointments);
   const appointments = cachedPatientAppointments ?? allAppointments.filter((item) => item.patientId === patientId);
   const loadAppointments = useAppointmentStore((state) => state.loadPatientAppointments);
+  const billingHistory = useBillingStore((state) => state.patientHistory);
+  const billingLoading = useBillingStore((state) => state.isLoading);
+  const billingError = useBillingStore((state) => state.error);
+  const loadPatientBillingHistory = useBillingStore((state) => state.loadPatientHistory);
 
   const [activeTab, setActiveTab] = useState("overview");
   const [showEditModal, setShowEditModal] = useState(false);
@@ -76,6 +81,12 @@ export default function PatientDetailsPage() {
       });
     return () => { active = false; };
   }, [patientId, loadPatient, loadAppointments]);
+
+  useEffect(() => {
+    if (activeTab === "payments" && billingHistory?.patientNumber !== patientId) {
+      loadPatientBillingHistory(patientId).catch(() => undefined);
+    }
+  }, [activeTab, patientId, billingHistory?.patientNumber, loadPatientBillingHistory]);
 
   const handleUpdatePatient = (updatedPatient: ExtendedPatient) => {
     void updatePatient(updatedPatient).then(() => {
@@ -417,9 +428,9 @@ export default function PatientDetailsPage() {
                     </h3>
                     <p className="text-sm mb-1">
                       <span className="font-medium">Balance:</span>{" "}
-                      <span className="text-muted-foreground">
-                        Billing balance will be available after Phase 3.
-                      </span>
+                      {billingHistory?.patientNumber === patientId
+                        ? formatCurrency(billingHistory.balance)
+                        : <Button variant="link" className="h-auto p-0" onClick={() => setActiveTab("payments")}>View account balance</Button>}
                     </p>
                   </div>
                 )}
@@ -590,10 +601,11 @@ export default function PatientDetailsPage() {
                     )}
                   </div>
 
-                  {/* Payment history is owned by Phase 3 and is not sourced from demo state. */}
                   <div>
                     <h3 className="text-lg font-medium mb-2">Recent Payments</h3>
-                    <p className="text-muted-foreground">Payment history will appear here after the billing backend is implemented.</p>
+                    <Button variant="link" className="h-auto p-0" onClick={() => setActiveTab("payments")}>
+                      View billing history
+                    </Button>
                   </div>
                 </div>
               </CardContent>
@@ -1015,10 +1027,45 @@ export default function PatientDetailsPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Payment History</CardTitle>
-                <CardDescription>Billing data is handled in Phase 3.</CardDescription>
+                <CardDescription>Persisted bill and account balance records.</CardDescription>
               </CardHeader>
-              <CardContent className="text-muted-foreground">
-                Payment history is not available until persisted billing records are implemented. No demo-store records are shown here.
+              <CardContent>
+                {billingError && billingHistory?.patientNumber !== patientId ? (
+                  <div className="space-y-3 text-center">
+                    <p className="text-destructive">Unable to load billing history: {billingError}</p>
+                    <Button onClick={() => loadPatientBillingHistory(patientId, true).catch(() => undefined)}>Retry</Button>
+                  </div>
+                ) : billingHistory?.patientNumber !== patientId && billingLoading ? (
+                  <PageLoading label="Loading patient billing history..." />
+                ) : billingHistory?.patientNumber !== patientId ? (
+                  <div className="space-y-3 text-center text-muted-foreground">
+                    <p>Billing history has not loaded.</p>
+                    <Button variant="outline" onClick={() => loadPatientBillingHistory(patientId).catch(() => undefined)}>Load billing history</Button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <p className="font-medium">Account balance: {formatCurrency(billingHistory.balance)}</p>
+                    {billingHistory.bills.length === 0 ? (
+                      <p className="text-muted-foreground">No bills or payments recorded.</p>
+                    ) : (
+                      <div className="space-y-3">
+                        {billingHistory.bills.map((bill) => (
+                          <div key={bill.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+                            <div>
+                              <p className="font-medium">{bill.id} · {bill.type}</p>
+                              <p className="text-sm text-muted-foreground">{bill.date}{bill.receiptNumber ? ` · Receipt ${bill.receiptNumber}` : ""}</p>
+                              {bill.cancellationReason && <p className="text-sm text-muted-foreground">Cancellation: {bill.cancellationReason}</p>}
+                            </div>
+                            <div className="text-right">
+                              <Badge variant="outline" className="capitalize">{bill.status}</Badge>
+                              <p className="mt-1 font-medium">{formatCurrency(bill.total)}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

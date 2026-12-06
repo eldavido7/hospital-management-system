@@ -26,11 +26,13 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Toaster } from "@/components/ui/toaster"
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search"
 
 export default function ConsumablesPage() {
   const router = useRouter()
   const { toast } = useToast()
   const [searchTerm, setSearchTerm] = useState("")
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm)
   const [currentPage, setCurrentPage] = useState(1)
   const [itemsPerPage] = useState(10)
   const [activeTab, setActiveTab] = useState("all")
@@ -61,7 +63,7 @@ export default function ConsumablesPage() {
 
   // Filter consumables based on search term and active tab
   const filteredConsumables = () => {
-    let filtered = searchTerm ? searchConsumables(searchTerm) : consumables
+    let filtered = debouncedSearchTerm ? searchConsumables(debouncedSearchTerm) : consumables
 
     if (activeTab !== "all") {
       filtered = filtered.filter((c) => c.category === activeTab && c.active)

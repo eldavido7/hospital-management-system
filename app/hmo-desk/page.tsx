@@ -45,6 +45,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useAuth } from "@/context/auth-context";
 import { useAppStore, type HMOClaim, type ClaimItem } from "@/lib/data/store";
 import { useStoreExtension } from "@/lib/data/storeext";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function HMODeskPage() {
   const router = useRouter();
@@ -53,6 +54,7 @@ export default function HMODeskPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [searchSuggestions, setSearchSuggestions] = useState<HMOClaim[]>([]);
+  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(4);
   const [selectedClaim, setSelectedClaim] = useState<HMOClaim | null>(null);
@@ -96,27 +98,25 @@ export default function HMODeskPage() {
     return () => clearInterval(intervalId);
   }, [refreshHMOClaims]);
 
+  useEffect(() => {
+    if (!debouncedSearchTerm) {
+      setSearchSuggestions([]);
+      return;
+    }
+    setSearchSuggestions(
+      hmoClaims
+        .filter((claim) =>
+          [claim.patientName, claim.patientId, claim.id, claim.hmoProvider]
+            .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+        )
+        .slice(0, 5),
+    );
+  }, [debouncedSearchTerm, hmoClaims]);
+
   // Handle search input change
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const term = e.target.value;
-    setSearchTerm(term);
-
-    if (term.length >= 2) {
-      // Find matching claims
-      const suggestions = hmoClaims
-        .filter(
-          (c) =>
-            c.patientName.toLowerCase().includes(term.toLowerCase()) ||
-            c.patientId.toLowerCase().includes(term.toLowerCase()) ||
-            c.id.toLowerCase().includes(term.toLowerCase()) ||
-            c.hmoProvider.toLowerCase().includes(term.toLowerCase())
-        )
-        .slice(0, 5); // Limit to 5 suggestions
-
-      setSearchSuggestions(suggestions);
-    } else {
-      setSearchSuggestions([]);
-    }
+    setSearchTerm(e.target.value);
+    setSearchSuggestions([]);
   };
 
   // Handle selecting a suggestion
@@ -400,14 +400,14 @@ export default function HMODeskPage() {
   };
 
   const filteredClaims = (claimList: HMOClaim[]) => {
-    if (!searchTerm) return claimList;
+    if (!debouncedSearchTerm) return claimList;
 
     return claimList.filter(
       (c) =>
-        c.patientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.patientId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.hmoProvider.toLowerCase().includes(searchTerm.toLowerCase())
+        c.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        c.hmoProvider.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
     );
   };
 

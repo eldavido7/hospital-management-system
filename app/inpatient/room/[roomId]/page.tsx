@@ -45,6 +45,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { format } from "date-fns";
+import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import {
   AlertCircle,
   Activity,
@@ -74,6 +75,7 @@ export default function RoomPage({
   const [showTreatmentForm, setShowTreatmentForm] = useState(false);
   const [showDischargeDialog, setShowDischargeDialog] = useState(false);
   const [medicineSearch, setMedicineSearch] = useState("");
+  const debouncedMedicineSearch = useDebouncedSearch(medicineSearch);
   const [selectedMedicineId, setSelectedMedicineId] = useState<string | null>(
     null
   );
@@ -161,7 +163,8 @@ export default function RoomPage({
 
   // Filter medicines for search
   const filteredMedicines = medicines.filter((medicine) =>
-    medicine.name.toLowerCase().includes(medicineSearch.toLowerCase())
+    !debouncedMedicineSearch ||
+    medicine.name.toLowerCase().includes(debouncedMedicineSearch.toLowerCase())
   );
 
   // Update treatment form when medicine is selected

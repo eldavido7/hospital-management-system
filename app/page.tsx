@@ -1,21 +1,23 @@
-"use client"
+"use client";
 
-import { useEffect } from "react"
-import { useRouter } from "next/navigation"
-import { useAuth } from "@/context/auth-context"
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/context/auth-context";
+import { PageLoading } from "@/components/ui/page-loading";
 
 export default function Home() {
-  const router = useRouter()
-  const { user, isAuthenticated } = useAuth()
+  const router = useRouter();
+  const { isAuthenticated, hasRestoredSession } = useAuth();
 
   useEffect(() => {
-    if (isAuthenticated) {
-      router.push("/dashboard")
-    } else {
-      router.push("/login")
+    if (hasRestoredSession) {
+      router.replace(isAuthenticated ? "/dashboard" : "/login");
     }
-  }, [isAuthenticated, router])
+  }, [hasRestoredSession, isAuthenticated, router]);
 
-  return null
+  return (
+    <div className="flex min-h-screen items-center justify-center">
+      <PageLoading />
+    </div>
+  );
 }
-
