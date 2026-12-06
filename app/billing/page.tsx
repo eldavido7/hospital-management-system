@@ -109,6 +109,11 @@ export default function BillingPage() {
       loadAccount(selectedBillData.patientId).catch(() => undefined);
     }
   }, [selectedBillData?.patientId, selectedBillData?.patientType, loadAccount]);
+  useEffect(() => {
+    if (selectedBillData?.patientType === "hmo" && paymentMethod === "balance") {
+      setPaymentMethod("cash");
+    }
+  }, [paymentMethod, selectedBillData?.patientType]);
   const currentPatient = selectedBillData?.patientType === "cash"
     ? { patientType: "cash", balance: account?.patientNumber === selectedBillData.patientId ? account.balance : 0 }
     : null;
@@ -571,6 +576,13 @@ export default function BillingPage() {
                           </div>
                         </div>
 
+                        {bill.patientPayConsentReason ? (
+                          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                            <p className="font-medium">Patient-pay conversion - consent recorded</p>
+                            <p>Reason: {bill.patientPayConsentReason}</p>
+                          </div>
+                        ) : null}
+
                         <div>
                           <h3 className="text-lg font-semibold mb-3">Items</h3>
                           <Table>
@@ -688,7 +700,7 @@ export default function BillingPage() {
                               Payment Method
                             </h3>
                             <RadioGroup
-                              defaultValue="cash"
+                              value={paymentMethod}
                               onValueChange={(value) =>
                                 setPaymentMethod(
                                   value as

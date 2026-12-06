@@ -137,6 +137,12 @@ export function Sidebar({ open, setOpen }: SidebarProps) {
       roles: ["super_admin", "manager", "hmo_desk"],
     },
     {
+      title: "HMO Authorizations",
+      href: "/hmo",
+      icon: <FileText className="h-5 w-5" />,
+      roles: ["super_admin", "manager", "hmo_desk"],
+    },
+    {
       title: "Reports",
       href: "/reports",
       icon: <BarChart4 className="h-5 w-5" />,

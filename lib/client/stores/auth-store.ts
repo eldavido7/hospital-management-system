@@ -7,6 +7,9 @@ import { useAdminStore } from "@/lib/client/stores/admin-store";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
+import { useClinicalStore } from "@/lib/client/stores/clinical-store";
+import { useHmoStore } from "@/lib/client/stores/hmo-store";
+import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
 
 export const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -45,6 +48,9 @@ function clearUserScopedCaches() {
   usePatientStore.getState().clearCache();
   useAppointmentStore.getState().clearCache();
   useBillingStore.getState().clearCache();
+  useClinicalStore.getState().clearCache();
+  useHmoStore.getState().clearCache();
+  useLaboratoryStore.getState().clearCache();
 }
 
 export const useAuthStore = create<AuthStore>((set, get) => ({

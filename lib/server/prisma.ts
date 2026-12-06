@@ -13,6 +13,7 @@ function createPrismaClient() {
 
   return new PrismaClient({
     adapter: new PrismaPg({ connectionString }),
+    transactionOptions: { timeout: 20_000 },
   });
 }
 

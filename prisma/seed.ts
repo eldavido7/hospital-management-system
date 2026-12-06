@@ -8,110 +8,144 @@ import {
   generateMockHMOProviders,
   generateMockStaff,
 } from "../lib/data/staff.js";
+import { generateMockLabTests } from "../lib/data/lab-tests.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL must be configured before running the seed.");
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 
-// Demo-only credentials for this pre-production installation.
 export const DEMO_ADMIN_USERNAME = "admin";
 export const DEMO_PASSWORD = "Demo123!";
 
-async function seed() {
-  if (process.env.NODE_ENV === "production" && process.env.ALLOW_DEMO_SEED !== "true") {
-    throw new Error("Demo seed is disabled in production. Set ALLOW_DEMO_SEED=true only for an intentional demo deployment.");
-  }
+type DemoBillItem = {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  sourceDepartment?: string;
+  sourceId?: string;
+};
 
+async function resetDatabase() {
+  await prisma.authSession.deleteMany();
+  await prisma.auditEvent.deleteMany();
+  await prisma.patientAccountTransaction.deleteMany();
+  await prisma.labResultAmendment.deleteMany();
+  await prisma.labResultParameter.deleteMany();
+  await prisma.labResult.deleteMany();
+  await prisma.labRequestItem.deleteMany();
+  await prisma.visitPrescriptionItem.deleteMany();
+  await prisma.visitPrescription.deleteMany();
+  await prisma.vitalObservation.deleteMany();
+  await prisma.visitClinicalNote.deleteMany();
+  await prisma.visitAssignmentChange.deleteMany();
+  await prisma.patientAccount.deleteMany();
+  await prisma.billItem.deleteMany();
+  await prisma.labRequest.deleteMany();
+  await prisma.billPayment.deleteMany();
+  await prisma.bill.deleteMany();
+  await prisma.visit.deleteMany();
+  await prisma.appointment.deleteMany();
+  await prisma.patient.deleteMany();
+  await prisma.labTestParameter.deleteMany();
+  await prisma.labTest.deleteMany();
+  await prisma.staffUser.deleteMany();
+  await prisma.department.deleteMany();
+  await prisma.hmoProvider.deleteMany();
+  await prisma.hospitalSettings.deleteMany();
+  await prisma.patientCounter.deleteMany();
+  await prisma.appointmentCounter.deleteMany();
+  await prisma.billCounter.deleteMany();
+  await prisma.receiptCounter.deleteMany();
+}
+
+async function seedMasterData() {
   const passwordHash = await hash(DEMO_PASSWORD, 12);
   const staffRecords = generateMockStaff();
-  const departments = generateMockDepartments();
-  const providers = generateMockHMOProviders();
-
-  // Do not wrap this seed in one long interactive transaction. Neon can pause
-  // its compute, and many sequential writes can exceed Prisma's transaction
-  // startup/timeout window. Every operation below is idempotent and retryable.
-  await Promise.all(
-    departments.map((department) =>
-      prisma.department.upsert({
-        where: { name: department.name },
-        create: { name: department.name, isActive: department.isActive },
-        update: { isActive: department.isActive },
-      }),
-    ),
+  const departmentHeads = new Map([
+    ["Administration", "Manager User"],
+    ["General Medicine", "Dr. Smith"],
+    ["Pediatrics", "Dr. Johnson"],
+    ["Obstetrics & Gynecology", "Dr. Okonkwo"],
+    ["Orthopedics", "Dr. Nwachukwu"],
+    ["Nursing", "Nurse Johnson"],
+    ["Front Desk", "Jane Doe"],
+    ["Finance", "Cash Point User"],
+    ["Laboratory", "Lab Technician"],
+    ["Pharmacy", "Pharmacist User"],
+    ["HMO", "HMO Desk User"],
+    ["Records", "Records Officer"],
+  ]);
+  const departmentsByName = new Map(
+    generateMockDepartments().map((department) => [department.name, department]),
   );
+  for (const staff of staffRecords) {
+    if (staff.department && !departmentsByName.has(staff.department)) {
+      departmentsByName.set(staff.department, {
+        id: `DEMO-${staff.department}`,
+        name: staff.department,
+        head: departmentHeads.get(staff.department) ?? "",
+        isActive: true,
+      });
+    }
+  }
+  const departments = [...departmentsByName.values()].map((department) => ({
+    ...department,
+    head: departmentHeads.get(department.name) ?? department.head,
+  }));
 
+  for (const department of departments) {
+    await prisma.department.create({
+      data: { name: department.name, isActive: department.isActive },
+    });
+  }
   const departmentRows = await prisma.department.findMany({ select: { id: true, name: true } });
   const departmentIdByName = new Map(departmentRows.map((department) => [department.name, department.id]));
 
-  await Promise.all(
-    staffRecords.map((staff) =>
-      prisma.staffUser.upsert({
-        where: { username: staff.username.toLowerCase() },
-        create: {
-          staffCode: staff.id,
-          name: staff.name,
-          username: staff.username.toLowerCase(),
-          passwordHash,
-          role: staff.role,
-          email: staff.email.toLowerCase(),
-          phone: staff.phone || null,
-          status: staff.status,
-          joinDate: new Date(`${staff.joinDate}T00:00:00.000Z`),
-          departmentId: staff.department ? departmentIdByName.get(staff.department) : undefined,
-        },
-        update: {
-          staffCode: staff.id,
-          name: staff.name,
-          passwordHash,
-          role: staff.role,
-          email: staff.email.toLowerCase(),
-          phone: staff.phone || null,
-          status: staff.status,
-          departmentId: staff.department ? departmentIdByName.get(staff.department) : null,
-        },
-      }),
-    ),
-  );
-
+  for (const staff of staffRecords) {
+    await prisma.staffUser.create({
+      data: {
+        staffCode: staff.id,
+        name: staff.name,
+        username: staff.username.toLowerCase(),
+        passwordHash,
+        role: staff.role,
+        email: staff.email.toLowerCase(),
+        phone: staff.phone || null,
+        status: staff.status,
+        joinDate: new Date(`${staff.joinDate}T00:00:00.000Z`),
+        departmentId: staff.department ? departmentIdByName.get(staff.department) : undefined,
+      },
+    });
+  }
   const staffRows = await prisma.staffUser.findMany({
     select: { id: true, username: true, name: true },
   });
   const staffByName = new Map(staffRows.map((staff) => [staff.name, staff]));
+  const staffByUsername = new Map(staffRows.map((staff) => [staff.username, staff]));
 
-  await Promise.all(
-    departments.map((department) => {
-      const head = staffByName.get(department.head);
-      return prisma.department.update({
-        where: { name: department.name },
-        data: { headStaffId: head?.id ?? null },
-      });
-    }),
-  );
+  for (const department of departments) {
+    await prisma.department.update({
+      where: { name: department.name },
+      data: { headStaffId: staffByName.get(department.head)?.id ?? null },
+    });
+  }
 
-  await Promise.all(
-    providers.map((provider) =>
-      prisma.hmoProvider.upsert({
-        where: { name: provider.name },
-        create: {
-          name: provider.name,
-          contactPerson: provider.contactPerson,
-          email: provider.email.toLowerCase(),
-          phone: provider.phone,
-          isActive: provider.isActive,
-        },
-        update: {
-          contactPerson: provider.contactPerson,
-          email: provider.email.toLowerCase(),
-          phone: provider.phone,
-          isActive: provider.isActive,
-        },
-      }),
-    ),
-  );
+  for (const provider of generateMockHMOProviders()) {
+    await prisma.hmoProvider.create({
+      data: {
+        name: provider.name,
+        contactPerson: provider.contactPerson,
+        email: provider.email.toLowerCase(),
+        phone: provider.phone,
+        isActive: provider.isActive,
+      },
+    });
+  }
+  const providerRows = await prisma.hmoProvider.findMany({ select: { id: true, name: true } });
+  const providerIdByName = new Map(providerRows.map((provider) => [provider.name, provider.id]));
 
-  await prisma.hospitalSettings.upsert({
-    where: { id: "default" },
-    create: {
+  await prisma.hospitalSettings.create({
+    data: {
       id: "default",
       hospitalName: defaultHospitalSettings.hospitalName,
       address: defaultHospitalSettings.address,
@@ -130,10 +164,890 @@ async function seed() {
       appointmentTimeSlots: defaultHospitalSettings.appointmentTimeSlots ?? [],
       appointmentTypes: defaultHospitalSettings.appointmentTypes ?? [],
     },
-    update: {},
   });
 
-  console.info("Demo staff, departments, HMO providers, and hospital settings are ready.");
+  for (const test of generateMockLabTests()) {
+    const ranges = test.ranges ?? (test.normalRange ? [{
+      name: test.name,
+      normalRange: test.normalRange,
+      unit: test.unit,
+      category: test.category,
+    }] : []);
+    await prisma.labTest.create({
+      data: {
+        testCode: test.id,
+        name: test.name,
+        description: test.description,
+        category: test.category,
+        price: test.price,
+        active: test.active,
+        parameters: {
+          create: ranges.map((range, sortOrder) => ({
+            name: range.name,
+            normalRange: range.normalRange,
+            unit: range.unit ?? null,
+            category: range.category || test.category,
+            sortOrder,
+          })),
+        },
+      },
+    });
+  }
+
+  return { staffByUsername, providerIdByName };
+}
+
+async function seedDemoRecords(
+  staffByUsername: Map<string, { id: string; username: string; name: string }>,
+  providerIdByName: Map<string, string>,
+) {
+  const requiredStaff = (username: string) => {
+    const staff = staffByUsername.get(username);
+    if (!staff) throw new Error(`Missing seeded demo account: ${username}`);
+    return staff;
+  };
+  const requiredProvider = (name: string) => {
+    const providerId = providerIdByName.get(name);
+    if (!providerId) throw new Error(`Missing seeded HMO provider: ${name}`);
+    return providerId;
+  };
+  const doctor = requiredStaff("doctor");
+  const pediatrician = requiredStaff("drjohnson");
+  const registration = requiredStaff("reception");
+  const cashier = requiredStaff("cashier");
+  const vitalsStaff = requiredStaff("nurse");
+  const labStaff = requiredStaff("lab");
+  const hmoDesk = requiredStaff("hmodesk");
+  const manager = requiredStaff("manager");
+
+  const john = await prisma.patient.create({
+    data: {
+      patientNumber: "P-1001",
+      firstName: "John",
+      lastName: "Demo",
+      dateOfBirth: new Date("1980-03-10T00:00:00.000Z"),
+      gender: "Male",
+      phone: "08010001001",
+      normalizedPhone: "08010001001",
+      email: "john.demo@example.com",
+      address: "12 Demo Crescent, Ikeja, Lagos",
+      patientType: "cash",
+      medicalHistory: ["Hypertension"],
+      allergies: ["Penicillin"],
+      bloodGroup: "O+",
+      nextOfKinName: "Ada Demo",
+      nextOfKinPhone: "08010001011",
+      nextOfKinRelationship: "Spouse",
+      registeredById: registration.id,
+    },
+  });
+  const sarah = await prisma.patient.create({
+    data: {
+      patientNumber: "P-1002",
+      firstName: "Sarah",
+      lastName: "Demo",
+      dateOfBirth: new Date("1993-05-22T00:00:00.000Z"),
+      gender: "Female",
+      phone: "08010002002",
+      normalizedPhone: "08010002002",
+      email: "sarah.demo@example.com",
+      address: "24 Example Road, Yaba, Lagos",
+      patientType: "hmo",
+      hmoProviderId: requiredProvider("AXA Mansard"),
+      hmoPolicyNumber: "DEMO-AXA-1002",
+      medicalHistory: ["Asthma"],
+      allergies: ["Dust"],
+      bloodGroup: "A+",
+      nextOfKinName: "Sam Demo",
+      nextOfKinPhone: "08010002012",
+      nextOfKinRelationship: "Sibling",
+      registeredById: registration.id,
+    },
+  });
+  const michael = await prisma.patient.create({
+    data: {
+      patientNumber: "P-1003",
+      firstName: "Michael",
+      lastName: "Demo",
+      dateOfBirth: new Date("1967-11-01T00:00:00.000Z"),
+      gender: "Male",
+      phone: "08010003003",
+      normalizedPhone: "08010003003",
+      email: "michael.demo@example.com",
+      address: "8 Sample Avenue, Surulere, Lagos",
+      patientType: "hmo",
+      hmoProviderId: requiredProvider("Hygeia HMO"),
+      hmoPolicyNumber: "DEMO-HYG-1003",
+      medicalHistory: ["Hyperlipidemia"],
+      allergies: [],
+      bloodGroup: "B+",
+      nextOfKinName: "Mina Demo",
+      nextOfKinPhone: "08010003013",
+      nextOfKinRelationship: "Spouse",
+      registeredById: registration.id,
+    },
+  });
+  const emma = await prisma.patient.create({
+    data: {
+      patientNumber: "P-1004",
+      firstName: "Emma",
+      lastName: "Demo",
+      dateOfBirth: new Date("1998-08-14T00:00:00.000Z"),
+      gender: "Female",
+      phone: "08010004004",
+      normalizedPhone: "08010004004",
+      email: "emma.demo@example.com",
+      address: "6 Training Street, Ikeja, Lagos",
+      patientType: "cash",
+      medicalHistory: [],
+      allergies: [],
+      bloodGroup: "AB+",
+      nextOfKinName: "Noah Demo",
+      nextOfKinPhone: "08010004014",
+      nextOfKinRelationship: "Parent",
+      registeredById: registration.id,
+    },
+  });
+  const staffPatient = await prisma.patient.create({
+    data: {
+      patientNumber: "P-1005",
+      firstName: "Alex",
+      lastName: "Staffdemo",
+      dateOfBirth: new Date("1990-04-04T00:00:00.000Z"),
+      gender: "Other",
+      phone: "08010005005",
+      normalizedPhone: "08010005005",
+      email: "alex.staffdemo@example.com",
+      address: "Hospital Staff Residence, Lagos",
+      patientType: "cash",
+      isStaff: true,
+      staffUserId: doctor.id,
+      medicalHistory: [],
+      allergies: [],
+      bloodGroup: "O-",
+      nextOfKinName: "Taylor Staffdemo",
+      nextOfKinPhone: "08010005015",
+      nextOfKinRelationship: "Friend",
+      registeredById: registration.id,
+    },
+  });
+
+  const now = new Date();
+  const inDays = (days: number, hour = 9) => {
+    const date = new Date(now);
+    date.setUTCDate(date.getUTCDate() + days);
+    date.setUTCHours(hour, 0, 0, 0);
+    return date;
+  };
+  const johnAppointment = await prisma.appointment.create({
+    data: {
+      appointmentNumber: "APT-2026-001",
+      patientId: john.id,
+      scheduledAt: inDays(0, 9),
+      type: "Consultation",
+      consultationType: "initial",
+      status: "checked_in",
+      doctorId: doctor.id,
+      presentingComplaints: "Headache and dizziness for three days",
+      historyOfComplaints: "Symptoms began after a period of poor sleep.",
+      createdById: registration.id,
+      checkedInAt: now,
+    },
+  });
+  const sarahAppointment = await prisma.appointment.create({
+    data: {
+      appointmentNumber: "APT-2026-002",
+      patientId: sarah.id,
+      scheduledAt: inDays(1, 10),
+      type: "Consultation",
+      consultationType: "follow_up",
+      status: "scheduled",
+      doctorId: doctor.id,
+      presentingComplaints: "Routine asthma follow-up",
+      createdById: registration.id,
+    },
+  });
+  const emmaAppointment = await prisma.appointment.create({
+    data: {
+      appointmentNumber: "APT-2026-003",
+      patientId: emma.id,
+      scheduledAt: inDays(0, 11),
+      type: "Consultation",
+      consultationType: "initial",
+      status: "checked_in",
+      doctorId: pediatrician.id,
+      presentingComplaints: "Fatigue and cold intolerance",
+      createdById: registration.id,
+      checkedInAt: now,
+    },
+  });
+
+  const johnVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-001",
+      patientId: john.id,
+      appointmentId: johnAppointment.id,
+      status: "awaiting_vitals",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: johnAppointment.presentingComplaints,
+      historyOfComplaints: johnAppointment.historyOfComplaints,
+      diagnosis: "Essential hypertension",
+      physicalExamination: "Alert and comfortable. No acute distress.",
+      notes: "Initial demo encounter; review blood pressure and medication history.",
+      doctorReviewRequired: false,
+      checkedInAt: now,
+    },
+  });
+  const emmaVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-002",
+      patientId: emma.id,
+      appointmentId: emmaAppointment.id,
+      status: "awaiting_payment",
+      doctorId: pediatrician.id,
+      type: "consultation",
+      presentingComplaints: emmaAppointment.presentingComplaints,
+      diagnosis: "Fatigue under review",
+      checkedInAt: now,
+    },
+  });
+  const sarahAuthorizationVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-003",
+      patientId: sarah.id,
+      status: "awaiting_hmo_authorization",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: "Intermittent wheezing",
+      historyOfComplaints: "Symptoms recur during seasonal allergy periods.",
+      checkedInAt: inDays(-1),
+    },
+  });
+  const michaelDeniedVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-004",
+      patientId: michael.id,
+      status: "authorization_denied",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: "Persistent cough",
+      authorizationReviewedById: hmoDesk.id,
+      authorizationReviewedAt: inDays(-1, 12),
+      authorizationReason: "Demo denial; request additional clinical information.",
+      authorizationDecisionKey: "demo-visit-denial-001",
+      authorizationDecisionSignature: "demo-visit-denial-signature",
+      checkedInAt: inDays(-1),
+    },
+  });
+  const sarahLabVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-005",
+      patientId: sarah.id,
+      status: "in_progress",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: "Asthma review and routine laboratory follow-up",
+      diagnosis: "Mild intermittent asthma",
+      physicalExamination: "Breathing comfortably at rest.",
+      notes: "Continue monitoring and review laboratory results.",
+      treatmentPlan: "Follow up with the doctor after test results.",
+      checkedInAt: inDays(-2),
+    },
+  });
+  const michaelLabVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-006",
+      patientId: michael.id,
+      status: "in_progress",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: "Routine HMO-covered testing",
+      diagnosis: "Routine follow-up",
+      checkedInAt: now,
+    },
+  });
+  const staffVisit = await prisma.visit.create({
+    data: {
+      visitNumber: "V-2026-007",
+      patientId: staffPatient.id,
+      status: "completed",
+      doctorId: doctor.id,
+      type: "consultation",
+      presentingComplaints: "Annual wellness review",
+      diagnosis: "Wellness visit completed",
+      completedAt: inDays(-5),
+      doctorReviewRequired: false,
+      checkedInAt: inDays(-5),
+    },
+  });
+
+  const johnBill = await createBill({
+    billNumber: "BILL-1001",
+    patientId: john.id,
+    visitId: johnVisit.id,
+    type: "consultation",
+    status: "paid",
+    total: 5000,
+    createdById: registration.id,
+    items: [{ description: "General consultation", quantity: 1, unitPrice: 5000, sourceDepartment: "doctor", sourceId: johnVisit.id }],
+  });
+  await createPayment({
+    paymentNumber: "REC-2001",
+    billId: johnBill.id,
+    amount: 5000,
+    method: "cash",
+    cashierId: cashier.id,
+    idempotencyKey: "demo-payment-consultation-001",
+    externalReference: "DEMO-CASH-2001",
+  });
+  const emmaBill = await createBill({
+    billNumber: "BILL-1002",
+    patientId: emma.id,
+    visitId: emmaVisit.id,
+    type: "consultation",
+    status: "pending",
+    total: 5000,
+    createdById: registration.id,
+    items: [{ description: "General consultation", quantity: 1, unitPrice: 5000, sourceDepartment: "doctor", sourceId: emmaVisit.id }],
+  });
+
+  const depositBill = await createBill({
+    billNumber: "BILL-1003",
+    patientId: john.id,
+    type: "deposit",
+    status: "paid",
+    total: 10000,
+    createdById: cashier.id,
+    items: [{ description: "Demo patient account deposit", quantity: 1, unitPrice: 10000 }],
+  });
+  const depositPayment = await createPayment({
+    paymentNumber: "REC-2002",
+    billId: depositBill.id,
+    amount: 10000,
+    method: "transfer",
+    cashierId: cashier.id,
+    idempotencyKey: "demo-payment-deposit-001",
+    externalReference: "DEMO-TRANSFER-2002",
+  });
+  const patientAccount = await prisma.patientAccount.create({
+    data: { patientId: john.id, balance: 10000 },
+  });
+  await prisma.patientAccountTransaction.create({
+    data: {
+      transactionNumber: "ACT-3001",
+      accountId: patientAccount.id,
+      type: "deposit_credit",
+      amount: 10000,
+      balanceAfter: 10000,
+      billId: depositBill.id,
+      paymentId: depositPayment.id,
+      actorId: cashier.id,
+      reason: "Demo account deposit",
+      idempotencyKey: "demo-ledger-deposit-001",
+    },
+  });
+
+  const balanceBill = await createBill({
+    billNumber: "BILL-1004",
+    patientId: john.id,
+    type: "other",
+    status: "paid",
+    total: 4000,
+    createdById: cashier.id,
+    items: [{ description: "Demo service settled from account balance", quantity: 1, unitPrice: 4000 }],
+  });
+  const balancePayment = await createPayment({
+    paymentNumber: "REC-2003",
+    billId: balanceBill.id,
+    amount: 4000,
+    method: "balance",
+    cashierId: cashier.id,
+    idempotencyKey: "demo-payment-balance-001",
+  });
+  await prisma.patientAccount.update({
+    where: { id: patientAccount.id },
+    data: { balance: 6000 },
+  });
+  await prisma.patientAccountTransaction.create({
+    data: {
+      transactionNumber: "ACT-3002",
+      accountId: patientAccount.id,
+      type: "bill_debit",
+      amount: 4000,
+      balanceAfter: 6000,
+      billId: balanceBill.id,
+      paymentId: balancePayment.id,
+      actorId: cashier.id,
+      reason: "Demo bill paid from account balance",
+      idempotencyKey: "demo-ledger-balance-001",
+    },
+  });
+
+  const cancelledBill = await prisma.bill.create({
+    data: {
+      billNumber: "BILL-1005",
+      patientId: john.id,
+      type: "other",
+      status: "cancelled",
+      subtotal: 2000,
+      total: 2000,
+      createdById: cashier.id,
+      cancelledById: manager.id,
+      cancelledAt: inDays(-1),
+      cancellationReason: "Demo cancellation credit",
+      cancellationKey: "demo-cancellation-001",
+      items: {
+        create: [{ description: "Demo service later cancelled", quantity: 1, unitPrice: 2000, lineTotal: 2000 }],
+      },
+    },
+  });
+  const cancelledPayment = await createPayment({
+    paymentNumber: "REC-2004",
+    billId: cancelledBill.id,
+    amount: 2000,
+    method: "cash",
+    cashierId: cashier.id,
+    idempotencyKey: "demo-payment-cancelled-001",
+    externalReference: "DEMO-CASH-2004",
+  });
+  await prisma.patientAccount.update({
+    where: { id: patientAccount.id },
+    data: { balance: 8000 },
+  });
+  await prisma.patientAccountTransaction.create({
+    data: {
+      transactionNumber: "ACT-3003",
+      accountId: patientAccount.id,
+      type: "cancellation_credit",
+      amount: 2000,
+      balanceAfter: 8000,
+      billId: cancelledBill.id,
+      actorId: manager.id,
+      reason: "Demo cancellation credit",
+      idempotencyKey: "demo-ledger-cancellation-001",
+    },
+  });
+
+  await prisma.vitalObservation.create({
+    data: {
+      visitId: johnVisit.id,
+      bloodPressure: "130/85",
+      temperature: 36.8,
+      heartRate: 72,
+      respiratoryRate: 16,
+      oxygenSaturation: 98,
+      weight: 78,
+      height: 175,
+      bmi: 25.5,
+      bmiInterpretation: "Overweight",
+      recordedById: vitalsStaff.id,
+      idempotencyKey: "demo-vitals-001",
+      requestSignature: "demo-vitals-signature-001",
+    },
+  });
+  await prisma.vitalObservation.create({
+    data: {
+      visitId: sarahLabVisit.id,
+      bloodPressure: "120/80",
+      temperature: 36.6,
+      heartRate: 70,
+      respiratoryRate: 16,
+      oxygenSaturation: 99,
+      weight: 65,
+      height: 165,
+      bmi: 23.9,
+      bmiInterpretation: "Normal",
+      recordedById: vitalsStaff.id,
+      idempotencyKey: "demo-vitals-002",
+      requestSignature: "demo-vitals-signature-002",
+    },
+  });
+  await prisma.visitClinicalNote.create({
+    data: {
+      visitId: johnVisit.id,
+      diagnosis: "Essential hypertension",
+      physicalExamination: "Alert and comfortable. No acute distress.",
+      notes: "Blood pressure elevated; review again after consultation.",
+      treatmentPlan: "Continue monitoring and review prescribed medication.",
+      authoredById: doctor.id,
+      idempotencyKey: "demo-note-001",
+      requestSignature: "demo-note-signature-001",
+    },
+  });
+  await prisma.visitClinicalNote.create({
+    data: {
+      visitId: sarahLabVisit.id,
+      diagnosis: "Mild intermittent asthma",
+      physicalExamination: "Breathing comfortably at rest.",
+      notes: "Symptoms stable. Laboratory results requested for follow-up.",
+      treatmentPlan: "Review results before completing the encounter.",
+      authoredById: doctor.id,
+      idempotencyKey: "demo-note-002",
+      requestSignature: "demo-note-signature-002",
+    },
+  });
+  await prisma.visitAssignmentChange.create({
+    data: {
+      visitId: sarahLabVisit.id,
+      fromDoctorId: pediatrician.id,
+      toDoctorId: doctor.id,
+      actorId: manager.id,
+      reason: "Demo reassignment for continuity of care.",
+    },
+  });
+  await prisma.visitPrescription.create({
+    data: {
+      visitId: johnVisit.id,
+      authoredById: doctor.id,
+      items: {
+        create: [
+          { medication: "Lisinopril 10 mg", instructions: "Take one tablet once daily." },
+          { medication: "Paracetamol 500 mg", instructions: "Take one tablet as needed." },
+        ],
+      },
+    },
+  });
+
+  const labTestRows = await prisma.labTest.findMany({
+    include: { parameters: { orderBy: [{ sortOrder: "asc" }, { name: "asc" }] } },
+  });
+  const labTestByCode = new Map(labTestRows.map((test) => [test.testCode, test]));
+  const requiredLabTest = (testCode: string) => {
+    const test = labTestByCode.get(testCode);
+    if (!test) throw new Error(`Missing seeded laboratory test: ${testCode}`);
+    return test;
+  };
+  const parametersSnapshot = (testCode: string) =>
+    requiredLabTest(testCode).parameters.map((parameter, sortOrder) => ({
+      name: parameter.name,
+      normalRange: parameter.normalRange,
+      unit: parameter.unit,
+      category: parameter.category || requiredLabTest(testCode).category,
+      sortOrder,
+    }));
+
+  const cashLabTest = requiredLabTest("LAB-TEST-006");
+  const cashLabBill = await createBill({
+    billNumber: "BILL-1006",
+    patientId: emma.id,
+    visitId: emmaVisit.id,
+    type: "laboratory",
+    status: "pending",
+    total: Number(cashLabTest.price),
+    createdById: labStaff.id,
+    items: [{
+      description: cashLabTest.name,
+      quantity: 1,
+      unitPrice: Number(cashLabTest.price),
+      sourceDepartment: "laboratory",
+    }],
+  });
+  await prisma.labRequest.create({
+    data: {
+      requestNumber: "LAB-REQ-001",
+      patientId: emma.id,
+      visitId: emmaVisit.id,
+      requestedById: labStaff.id,
+      status: "awaiting_payment",
+      billId: cashLabBill.id,
+      idempotencyKey: "demo-lab-cash-001",
+      notes: "Demo cash laboratory request waiting for payment.",
+      items: {
+        create: [{
+          labTestId: cashLabTest.id,
+          nameSnapshot: cashLabTest.name,
+          priceSnapshot: cashLabTest.price,
+          parametersSnapshot: parametersSnapshot(cashLabTest.testCode),
+          authorizationStatus: "not_required",
+        }],
+      },
+    },
+  });
+
+  const hmoQueueTest = requiredLabTest("LAB-TEST-002");
+  await prisma.labRequest.create({
+    data: {
+      requestNumber: "LAB-REQ-002",
+      patientId: michael.id,
+      visitId: michaelLabVisit.id,
+      requestedById: doctor.id,
+      status: "awaiting_authorization",
+      idempotencyKey: "demo-lab-hmo-pending-001",
+      notes: "Demo HMO laboratory request awaiting pre-service authorization.",
+      items: {
+        create: [{
+          labTestId: hmoQueueTest.id,
+          nameSnapshot: hmoQueueTest.name,
+          priceSnapshot: hmoQueueTest.price,
+          parametersSnapshot: parametersSnapshot(hmoQueueTest.testCode),
+          authorizationStatus: "pending",
+        }],
+      },
+    },
+  });
+
+  const conversionReason = "Patient chose private payment after HMO denial.";
+  const convertedTest = requiredLabTest("LAB-TEST-008");
+  const patientPayBill = await createBill({
+    billNumber: "BILL-1007",
+    patientId: sarah.id,
+    visitId: sarahLabVisit.id,
+    type: "laboratory",
+    status: "pending",
+    total: Number(convertedTest.price),
+    createdById: doctor.id,
+    items: [{
+      description: convertedTest.name,
+      quantity: 1,
+      unitPrice: Number(convertedTest.price),
+      sourceDepartment: "laboratory",
+    }],
+  });
+  const patientPayRequest = await prisma.labRequest.create({
+    data: {
+      requestNumber: "LAB-REQ-004",
+      patientId: sarah.id,
+      visitId: sarahLabVisit.id,
+      requestedById: doctor.id,
+      patientPayConsentAt: inDays(-1, 14),
+      patientPayConsentById: doctor.id,
+      patientPayConsentReason: conversionReason,
+      status: "awaiting_payment",
+      billId: patientPayBill.id,
+      idempotencyKey: "demo-lab-patient-pay-001",
+      notes: "Patient consent recorded. Converted from denied HMO request LAB-REQ-003. " + conversionReason,
+      items: {
+        create: [{
+          labTestId: convertedTest.id,
+          nameSnapshot: convertedTest.name,
+          priceSnapshot: convertedTest.price,
+          parametersSnapshot: parametersSnapshot(convertedTest.testCode),
+          authorizationStatus: "not_required",
+        }],
+      },
+    },
+  });
+
+  const hmoCompletedRequest = await prisma.labRequest.create({
+    data: {
+      requestNumber: "LAB-REQ-003",
+      patientId: sarah.id,
+      visitId: sarahLabVisit.id,
+      requestedById: doctor.id,
+      status: "completed",
+      idempotencyKey: "demo-lab-hmo-completed-001",
+      resultEntryKey: "demo-result-entry-001",
+      resultEntrySignature: "demo-result-signature-001",
+      notes: "Demo completed HMO laboratory request with an amended result.",
+      resultsNotes: "One test completed; a denied test was converted only after recorded patient consent.",
+      startedAt: inDays(-2, 10),
+      completedAt: inDays(-1, 13),
+      completedById: labStaff.id,
+      claimHandoffAt: inDays(-1, 13),
+      items: {
+        create: [
+          {
+            labTestId: requiredLabTest("LAB-TEST-001").id,
+            nameSnapshot: requiredLabTest("LAB-TEST-001").name,
+            priceSnapshot: requiredLabTest("LAB-TEST-001").price,
+            parametersSnapshot: parametersSnapshot("LAB-TEST-001"),
+            authorizationStatus: "approved",
+            authorizationById: hmoDesk.id,
+            authorizedAt: inDays(-2, 9),
+            authorizationReason: "Demo HMO approval.",
+            authorizationDecisionKey: "demo-item-approval-001",
+            authorizationDecisionSignature: "demo-item-approval-signature-001",
+          },
+          {
+            labTestId: convertedTest.id,
+            nameSnapshot: convertedTest.name,
+            priceSnapshot: convertedTest.price,
+            parametersSnapshot: parametersSnapshot(convertedTest.testCode),
+            authorizationStatus: "rejected",
+            authorizationById: hmoDesk.id,
+            authorizedAt: inDays(-2, 9),
+            authorizationReason: "Demo HMO denial; patient elected private payment.",
+            authorizationDecisionKey: "demo-item-denial-001",
+            authorizationDecisionSignature: "demo-item-denial-signature-001",
+            rejectionResolution: "converted_to_patient_pay",
+            resolvedById: doctor.id,
+            resolvedAt: inDays(-1, 14),
+            resolutionReason: conversionReason,
+            resolutionKey: "demo-item-conversion-001",
+            patientPayRequestId: patientPayRequest.id,
+          },
+        ],
+      },
+    },
+    include: { items: true },
+  });
+  const fbcItem = hmoCompletedRequest.items.find((item) => item.nameSnapshot === requiredLabTest("LAB-TEST-001").name);
+  if (!fbcItem) throw new Error("Could not create the demo full blood count item.");
+  const fbcTest = requiredLabTest("LAB-TEST-001");
+  const resultValueByName: Record<string, string> = {
+    "Haemoglobin": "140",
+    "Haematocrit (PCV)": "45",
+    "WBC count": "12,500",
+    "Neutrophils": "60",
+    "Lymphocytes": "30",
+    "Monocytes": "5",
+    "Eosinophils": "3",
+    "Basophils": "0",
+    "Platelet count": "250",
+    "MCH": "29",
+    "MCHC": "33",
+    "ESR": "10",
+  };
+  const labResult = await prisma.labResult.create({
+    data: {
+      labRequestItemId: fbcItem.id,
+      value: "Structured full blood count results",
+      notes: "Demo result includes an amended white-cell count.",
+      revision: 1,
+      enteredById: labStaff.id,
+      finalizedAt: inDays(-1, 13),
+      parameters: {
+        create: fbcTest.parameters.map((parameter, sortOrder) => {
+          const value = resultValueByName[parameter.name] ?? "0";
+          return {
+            name: parameter.name,
+            value,
+            normalRange: parameter.normalRange,
+            unit: parameter.unit,
+            category: parameter.category || fbcTest.category,
+            isAbnormal: parameter.name === "WBC count",
+            sortOrder,
+            revision: parameter.name === "WBC count" ? 1 : 0,
+          };
+        }),
+      },
+    },
+    include: { parameters: true },
+  });
+  const wbcParameter = labResult.parameters.find((parameter) => parameter.name === "WBC count");
+  if (!wbcParameter) throw new Error("Could not create the demo white-cell result parameter.");
+  await prisma.labResultAmendment.create({
+    data: {
+      resultId: labResult.id,
+      parameterId: wbcParameter.id,
+      previousValue: "12,500",
+      correctedValue: "10,500",
+      reason: "Demo correction after analyzer review.",
+      amendedById: labStaff.id,
+      idempotencyKey: "demo-result-amendment-001",
+      requestSignature: "demo-result-amendment-signature-001",
+      createdAt: inDays(-1, 15),
+    },
+  });
+
+  await prisma.visit.update({
+    where: { id: staffVisit.id },
+    data: { claimHandoffAt: inDays(-5, 12) },
+  });
+
+  await prisma.auditEvent.createMany({
+    data: [
+      {
+        actorId: doctor.id,
+        action: "clinical.demo_seeded",
+        entityType: "visit",
+        entityId: johnVisit.id,
+        metadata: { visitNumber: johnVisit.visitNumber },
+      },
+      {
+        actorId: hmoDesk.id,
+        action: "hmo.demo_authorization_denied",
+        entityType: "visit",
+        entityId: michaelDeniedVisit.id,
+        metadata: { visitNumber: michaelDeniedVisit.visitNumber },
+      },
+      {
+        actorId: labStaff.id,
+        action: "laboratory.demo_result_amended",
+        entityType: "lab_request",
+        entityId: hmoCompletedRequest.id,
+        metadata: { requestNumber: hmoCompletedRequest.requestNumber },
+      },
+      {
+        actorId: doctor.id,
+        action: "hmo.demo_patient_pay_consent_recorded",
+        entityType: "lab_request",
+        entityId: patientPayRequest.id,
+        metadata: { requestNumber: patientPayRequest.requestNumber },
+      },
+      {
+        actorId: manager.id,
+        action: "billing.demo_paid_bill_cancelled",
+        entityType: "bill",
+        entityId: cancelledBill.id,
+        metadata: { billNumber: cancelledBill.billNumber },
+      },
+    ],
+  });
+
+  await prisma.patientCounter.create({ data: { id: "patient", value: 1005 } });
+  await prisma.appointmentCounter.create({ data: { id: "appointment", value: 1003 } });
+  await prisma.billCounter.create({ data: { id: "bill", value: 1007 } });
+  await prisma.receiptCounter.create({ data: { id: "receipt", value: 2004 } });
+
+  console.info("Seeded 5 demo patients, appointments, encounters, vitals, notes, assignments, and prescriptions.");
+  console.info("Seeded pending/paid/cancelled bills, payments, patient-account entries, and all current laboratory workflows.");
+  console.info("Auth sessions are intentionally empty; users must sign in with their seeded account.");
+}
+
+async function createBill(input: {
+  billNumber: string;
+  patientId: string;
+  visitId?: string;
+  type: "consultation" | "laboratory" | "deposit" | "other";
+  status: "pending" | "paid" | "cancelled";
+  total: number;
+  createdById: string;
+  items: DemoBillItem[];
+}) {
+  return prisma.bill.create({
+    data: {
+      billNumber: input.billNumber,
+      patientId: input.patientId,
+      visitId: input.visitId,
+      type: input.type,
+      status: input.status,
+      subtotal: input.total,
+      total: input.total,
+      createdById: input.createdById,
+      applyStaffDiscount: false,
+      items: {
+        create: input.items.map((item) => ({
+          ...item,
+          lineTotal: item.quantity * item.unitPrice,
+        })),
+      },
+    },
+  });
+}
+
+async function createPayment(input: {
+  paymentNumber: string;
+  billId: string;
+  amount: number;
+  method: "cash" | "card" | "transfer" | "balance";
+  cashierId: string;
+  idempotencyKey: string;
+  externalReference?: string;
+}) {
+  return prisma.billPayment.create({ data: input });
+}
+
+async function seed() {
+  if (process.env.ALLOW_DEMO_SEED !== "true") {
+    throw new Error("This demo seed clears all existing application data. Set ALLOW_DEMO_SEED=true to confirm the reset.");
+  }
+
+  console.warn("DESTRUCTIVE demo seed: clearing existing application records and replacing them with demo data.");
+  await resetDatabase();
+  const { staffByUsername, providerIdByName } = await seedMasterData();
+  await seedDemoRecords(staffByUsername, providerIdByName);
   console.info(`Demo login: ${DEMO_ADMIN_USERNAME} / ${DEMO_PASSWORD}`);
   console.info("All seeded staff usernames use the same demo password.");
 }

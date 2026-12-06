@@ -5,7 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { lockPatientIdentity, normalizePhone, patientInclude, toPatientDto } from "@/lib/server/patients";
+import { lockPatientIdentity, normalizePhone, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
 
 const updateSchema = z.object({
@@ -50,6 +50,14 @@ export async function GET(_request: Request, context: Context) {
     const user = await requireUser();
     assertFeatureRole(user, "patientSearch");
     const { patientNumber } = await context.params;
+    if (["super_admin", "manager", "doctor", "vitals", "lab"].includes(user.role)) {
+      const clinicalPatient = await prisma.patient.findFirst({
+        where: { patientNumber, archivedAt: null },
+        include: patientClinicalInclude,
+      });
+      if (!clinicalPatient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+      return NextResponse.json({ patient: toPatientClinicalDto(clinicalPatient, user) });
+    }
     const patient = await prisma.patient.findFirst({
       where: { patientNumber, archivedAt: null },
       include: patientInclude,

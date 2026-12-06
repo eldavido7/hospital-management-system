@@ -91,7 +91,7 @@ export interface Visit {
     date: string
   }[]
   notes?: string
-  workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "awaiting_vitals" | "in_progress" | "completed" | "cancelled"
+  workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "completed" | "cancelled"
   injectionData?: {
     id: string
     patientId: string

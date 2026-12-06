@@ -31,6 +31,7 @@ export const featureRoles = {
   doctorQueue: ["super_admin", "manager", "doctor", "vitals"],
   injectionRoom: ["super_admin", "manager", "injection_room"],
   laboratory: ["super_admin", "manager", "lab"],
+  labWorkflow: ["super_admin", "manager", "doctor", "lab"],
   pharmacy: ["super_admin", "manager", "pharmacist"],
   hmoDesk: ["super_admin", "manager", "hmo_desk"],
   reports: ["super_admin", "manager", "records_officer", "hmo_admin"],

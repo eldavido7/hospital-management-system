@@ -1,5 +1,7 @@
 import "server-only";
 import type { Prisma } from "@/lib/generated/prisma/client";
+import type { AuthenticatedUser } from "@/lib/server/auth";
+import { clinicalVisitInclude, toClinicalVisitDto } from "@/lib/server/clinical";
 
 export function normalizePhone(value: string) {
   return value.replace(/\D/g, "") || value.trim().toLowerCase();
@@ -106,6 +108,72 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
   };
 }
 
+export function toPatientClinicalDto(
+  patient: Prisma.PatientGetPayload<{ include: typeof patientClinicalInclude }>,
+  actor: AuthenticatedUser,
+) {
+  const canViewFullHistory = actor.role === "super_admin" || actor.role === "manager" || actor.role === "doctor";
+  const visits = patient.visits
+    .filter((visit) => actor.role !== "doctor" || visit.doctorId === actor.id)
+    .map((visit) => {
+      const clinicalVisit = toClinicalVisitDto(visit);
+      if (canViewFullHistory) return clinicalVisit;
+      if (actor.role === "vitals") {
+        return {
+          ...clinicalVisit,
+          diagnosis: "",
+          physicalExamination: "",
+          prescriptions: [],
+          labTests: [],
+          notes: "",
+          treatmentPlan: "",
+          clinicalNotes: [],
+          labRequests: [],
+        };
+      }
+      if (actor.role === "lab") {
+        return {
+          ...clinicalVisit,
+          diagnosis: "",
+          physicalExamination: "",
+          vitals: {
+            bloodPressure: "",
+            temperature: "",
+            heartRate: "",
+            respiratoryRate: "",
+            oxygenSaturation: "",
+            weight: "",
+            height: "",
+          },
+          prescriptions: [],
+          notes: "",
+          treatmentPlan: "",
+          clinicalNotes: [],
+        };
+      }
+      return {
+        id: visit.visitNumber,
+        date: visit.checkedInAt.toISOString().slice(0, 10),
+        type: visit.type,
+        doctor: visit.doctor?.name ?? "Unassigned",
+        diagnosis: "",
+        vitals: {
+          bloodPressure: "",
+          temperature: "",
+          heartRate: "",
+          respiratoryRate: "",
+          oxygenSaturation: "",
+          weight: "",
+          height: "",
+        },
+        presentingComplaints: visit.presentingComplaints ?? undefined,
+        historyOfComplaints: visit.historyOfComplaints ?? undefined,
+        workflowStatus: visit.status,
+      };
+    });
+  return { ...toPatientDto(patient), visits };
+}
+
 export const patientInclude = {
   hmoProvider: true,
   staffUser: { select: { staffCode: true } },
@@ -113,5 +181,14 @@ export const patientInclude = {
     orderBy: { checkedInAt: "desc" as const },
     take: 50,
     include: { doctor: { select: { name: true } } },
+  },
+} satisfies Prisma.PatientInclude;
+
+export const patientClinicalInclude = {
+  ...patientInclude,
+  visits: {
+    orderBy: { checkedInAt: "desc" as const },
+    take: 50,
+    include: clinicalVisitInclude,
   },
 } satisfies Prisma.PatientInclude;

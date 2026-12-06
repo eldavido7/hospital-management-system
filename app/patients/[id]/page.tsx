@@ -193,6 +193,7 @@ export default function PatientDetailsPage() {
     const statuses = {
         awaiting_payment: { label: "With Cash Point", className: "bg-yellow-50 text-yellow-800" },
         awaiting_hmo_authorization: { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" },
+        authorization_denied: { label: "HMO Authorization Denied", className: "bg-red-50 text-red-800" },
         awaiting_vitals: { label: "With Vitals", className: "bg-teal-50 text-teal-800" },
         in_progress: { label: "With Doctor", className: "bg-blue-50 text-blue-800" },
         completed: { label: "Completed", className: "bg-green-50 text-green-800" },

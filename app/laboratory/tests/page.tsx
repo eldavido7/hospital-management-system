@@ -1,517 +1,283 @@
 "use client";
 
-import type React from "react";
-
-import { useState } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { ArrowLeft, Edit, Plus, Search, Trash } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeft, Plus, Search, Trash, Edit } from "lucide-react";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { useAppStore } from "@/lib/data/store";
-import type { LabTest } from "@/lib/data/lab-tests";
-import { Toaster } from "@/components/ui/toaster";
+import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/context/auth-context";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
+import type { LabCatalogTest } from "@/lib/client/types/laboratory";
+
+type TestForm = {
+  name: string;
+  description: string;
+  category: string;
+  price: string;
+  active: boolean;
+  ranges: string;
+};
+
+const emptyForm: TestForm = { name: "", description: "", category: "", price: "", active: true, ranges: "" };
+
+function formatRanges(test: LabCatalogTest) {
+  return test.ranges.map((range) =>
+    [range.name, range.normalRange, range.unit ?? "", range.category].join(" | "),
+  ).join("\n");
+}
+
+function parseRanges(text: string, defaultCategory: string) {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [name = "", normalRange = "", unit = "", category = ""] = line.split("|").map((part) => part.trim());
+    if (!name || !normalRange) throw new Error("Each parameter range needs a name and a reference range, separated by |.");
+    return { name, normalRange, unit: unit || undefined, category: category || defaultCategory };
+  });
+}
 
 export default function ManageLabTestsPage() {
   const router = useRouter();
+  const { user } = useAuth();
   const { toast } = useToast();
-  const [searchTerm, setSearchTerm] = useState("");
-  const debouncedSearchTerm = useDebouncedSearch(searchTerm);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isDialogOpen, setIsDialogOpen] = useState(false);
-  const [isEditMode, setIsEditMode] = useState(false);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage] = useState(10);
+  const tests = useLaboratoryStore((state) => state.tests);
+  const isLoading = useLaboratoryStore((state) => state.isLoading);
+  const loaded = useLaboratoryStore((state) => state.testsLoaded);
+  const error = useLaboratoryStore((state) => state.error);
+  const loadTests = useLaboratoryStore((state) => state.loadTests);
+  const saveTest = useLaboratoryStore((state) => state.saveTest);
+  const [search, setSearch] = useState("");
+  const debouncedSearch = useDebouncedSearch(search);
+  const [page, setPage] = useState(1);
+  const [editing, setEditing] = useState<LabCatalogTest | null>(null);
+  const [form, setForm] = useState<TestForm>(emptyForm);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const pageSize = 10;
 
-  // Form state
-  const [formData, setFormData] = useState<Partial<LabTest>>({
-    name: "",
-    description: "",
-    price: 0,
-    category: "",
-    normalRange: "",
-    unit: "",
-    active: true,
-  });
+  useEffect(() => {
+    void loadTests().catch(() => undefined);
+  }, [loadTests]);
 
-  // Get lab tests from store
-  const {
-    labTests,
-    searchLabTests,
-    addLabTest,
-    updateLabTest,
-    deleteLabTest,
-    generateLabTestId,
-  } = useAppStore();
+  const filteredTests = useMemo(() => {
+    const query = debouncedSearch.trim().toLowerCase();
+    return tests.filter((test) =>
+      !query || [test.name, test.category, test.id].some((value) => value.toLowerCase().includes(query)),
+    );
+  }, [debouncedSearch, tests]);
+  const pageCount = Math.max(1, Math.ceil(filteredTests.length / pageSize));
+  const currentTests = filteredTests.slice((page - 1) * pageSize, page * pageSize);
+  const canEdit = user?.role === "manager" || user?.role === "super_admin";
 
-  // Filter lab tests based on search term
-  const filteredTests = debouncedSearchTerm
-    ? searchLabTests(debouncedSearchTerm)
-    : labTests.filter((test) => test.active);
+  function openCreate() {
+    setEditing(null);
+    setForm(emptyForm);
+    setDialogOpen(true);
+  }
 
-  // Pagination
-  const indexOfLastItem = currentPage * itemsPerPage;
-  const indexOfFirstItem = indexOfLastItem - itemsPerPage;
-  const currentTests = filteredTests.slice(indexOfFirstItem, indexOfLastItem);
-  const totalPages = Math.ceil(filteredTests.length / itemsPerPage);
-
-  // Categories for dropdown
-  const categories = Array.from(new Set(labTests.map((test) => test.category)));
-
-  // Reset form
-  const resetForm = () => {
-    setFormData({
-      name: "",
-      description: "",
-      price: 0,
-      category: "",
-      normalRange: "",
-      unit: "",
-      active: true,
+  function openEdit(test: LabCatalogTest) {
+    setEditing(test);
+    setForm({
+      name: test.name,
+      description: test.description,
+      category: test.category,
+      price: String(test.price),
+      active: test.active,
+      ranges: formatRanges(test),
     });
-    setIsEditMode(false);
-  };
+    setDialogOpen(true);
+  }
 
-  // Handle form input change
-  const handleInputChange = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
-  ) => {
-    const { name, value } = e.target;
-    setFormData((prev) => ({
-      ...prev,
-      [name]: name === "price" ? Number.parseFloat(value) || 0 : value,
-    }));
-  };
-
-  // Handle category selection
-  const handleCategoryChange = (value: string) => {
-    setFormData((prev) => ({
-      ...prev,
-      category: value,
-    }));
-  };
-
-  // Handle form submission
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
     try {
-      if (!formData.name || !formData.category || (formData.price ?? 0) <= 0) {
-        toast({
-          title: "Missing information",
-          description: "Please fill in all required fields.",
-          variant: "destructive",
-        });
-        setIsSubmitting(false);
-        return;
-      }
-
-      // Simulate API call
-      await new Promise((resolve) => setTimeout(resolve, 800));
-
-      if (isEditMode && formData.id) {
-        // Update existing test
-        updateLabTest({
-          ...(formData as LabTest),
-        });
-        toast({
-          title: "Test updated",
-          description: `${formData.name} has been updated successfully.`,
-        });
-      } else {
-        // Add new test
-        const newTest: LabTest = {
-          ...(formData as LabTest),
-          id: generateLabTestId(),
-          active: true,
-        };
-        addLabTest(newTest);
-        toast({
-          title: "Test added",
-          description: `${formData.name} has been added successfully.`,
-        });
-      }
-
-      // Reset form and close dialog
-      resetForm();
-      setIsDialogOpen(false);
-    } catch (error) {
+      await saveTest({
+        name: form.name.trim(),
+        description: form.description.trim(),
+        category: form.category.trim(),
+        price: Number(form.price),
+        active: form.active,
+        ranges: parseRanges(form.ranges, form.category.trim()),
+      }, editing?.id);
+      setDialogOpen(false);
+      toast({ title: editing ? "Test updated" : "Test added", description: `${form.name} was saved to the laboratory catalog.` });
+    } catch (saveError) {
       toast({
-        title: "Error",
-        description:
-          "There was an error processing your request. Please try again.",
+        title: "Unable to save test",
+        description: saveError instanceof Error ? saveError.message : "Please review the form and try again.",
         variant: "destructive",
       });
     } finally {
-      setIsSubmitting(false);
+      setSaving(false);
     }
-  };
+  }
 
-  // Handle edit test
-  const handleEditTest = (test: LabTest) => {
-    setFormData(test);
-    setIsEditMode(true);
-    setIsDialogOpen(true);
-  };
-
-  // Handle delete test
-  const handleDeleteTest = async (id: string, name: string) => {
-    if (confirm(`Are you sure you want to delete ${name}?`)) {
-      setIsSubmitting(true);
-      try {
-        // Simulate API call
-        await new Promise((resolve) => setTimeout(resolve, 800));
-
-        deleteLabTest(id);
-
-        toast({
-          title: "Test deleted",
-          description: `${name} has been deleted successfully.`,
-        });
-      } catch (error) {
-        toast({
-          title: "Error",
-          description:
-            "There was an error deleting the test. Please try again.",
-          variant: "destructive",
-        });
-      } finally {
-        setIsSubmitting(false);
-      }
+  async function toggleActive(test: LabCatalogTest) {
+    const confirmed = window.confirm(`${test.active ? "Deactivate" : "Reactivate"} ${test.name}?`);
+    if (!confirmed) return;
+    try {
+      await saveTest({
+        name: test.name,
+        description: test.description,
+        category: test.category,
+        price: test.price,
+        active: !test.active,
+        ranges: test.ranges,
+      }, test.id);
+      toast({ title: test.active ? "Test deactivated" : "Test reactivated" });
+    } catch (saveError) {
+      toast({
+        title: "Unable to update test",
+        description: saveError instanceof Error ? saveError.message : "Please try again.",
+        variant: "destructive",
+      });
     }
-  };
+  }
 
   return (
     <MainLayout>
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">
-              Manage Lab Tests
-            </h1>
-            <p className="text-muted-foreground">
-              Add, edit, or delete laboratory tests
-            </p>
+            <h1 className="text-3xl font-bold tracking-tight">Manage Lab Tests</h1>
+            <p className="text-muted-foreground">Maintain the active test catalog, prices, and parameter reference ranges.</p>
           </div>
-          <div className="flex space-x-2">
-            <Button
-              variant="outline"
-              onClick={() => router.push("/laboratory")}
-            >
-              <ArrowLeft className="mr-2 h-4 w-4" />
-              Back to Laboratory
-            </Button>
-            <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-              <DialogTrigger asChild>
-                <Button
-                  onClick={() => {
-                    resetForm();
-                    setIsEditMode(false);
-                  }}
-                >
-                  <Plus className="mr-2 h-4 w-4" />
-                  Add New Test
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-[550px]">
-                <DialogHeader>
-                  <DialogTitle>
-                    {isEditMode ? "Edit Lab Test" : "Add New Lab Test"}
-                  </DialogTitle>
-                  <DialogDescription>
-                    {isEditMode
-                      ? "Update the details of the laboratory test."
-                      : "Fill in the details to add a new laboratory test."}
-                  </DialogDescription>
-                </DialogHeader>
-                <form onSubmit={handleSubmit}>
-                  <div className="grid gap-4 py-4">
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="name" className="text-right">
-                        Name *
-                      </Label>
-                      <Input
-                        id="name"
-                        name="name"
-                        value={formData.name}
-                        onChange={handleInputChange}
-                        className="col-span-3"
-                        required
-                      />
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="description" className="text-right">
-                        Description
-                      </Label>
-                      <Textarea
-                        id="description"
-                        name="description"
-                        value={formData.description}
-                        onChange={handleInputChange}
-                        className="col-span-3"
-                        rows={3}
-                      />
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="price" className="text-right">
-                        Price (₦) *
-                      </Label>
-                      <Input
-                        id="price"
-                        name="price"
-                        type="number"
-                        value={formData.price}
-                        onChange={handleInputChange}
-                        className="col-span-3"
-                        min="0"
-                        step="100"
-                        required
-                      />
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="category" className="text-right">
-                        Category *
-                      </Label>
-                      <div className="col-span-3 flex gap-2">
-                        <Select
-                          value={formData.category}
-                          onValueChange={handleCategoryChange}
-                        >
-                          <SelectTrigger className="flex-1">
-                            <SelectValue placeholder="Select category" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {categories.map((category) => (
-                              <SelectItem key={category} value={category}>
-                                {category}
-                              </SelectItem>
-                            ))}
-                            <SelectItem value="Other">Other</SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {formData.category === "Other" && (
-                          <Input
-                            placeholder="Enter new category"
-                            name="category"
-                            onChange={handleInputChange}
-                            className="flex-1"
-                          />
-                        )}
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="normalRange" className="text-right">
-                        Normal Range
-                      </Label>
-                      <Input
-                        id="normalRange"
-                        name="normalRange"
-                        value={formData.normalRange}
-                        onChange={handleInputChange}
-                        className="col-span-3"
-                      />
-                    </div>
-                    <div className="grid grid-cols-4 items-center gap-4">
-                      <Label htmlFor="unit" className="text-right">
-                        Unit
-                      </Label>
-                      <Input
-                        id="unit"
-                        name="unit"
-                        value={formData.unit}
-                        onChange={handleInputChange}
-                        className="col-span-3"
-                      />
-                    </div>
-                  </div>
-                  <DialogFooter>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setIsDialogOpen(false)}
-                    >
-                      Cancel
-                    </Button>
-                    <Button type="submit" disabled={isSubmitting}>
-                      {isSubmitting
-                        ? "Saving..."
-                        : isEditMode
-                        ? "Update Test"
-                        : "Add Test"}
-                    </Button>
-                  </DialogFooter>
-                </form>
-              </DialogContent>
-            </Dialog>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => router.push("/laboratory")}><ArrowLeft className="mr-2 h-4 w-4" />Back to Laboratory</Button>
+            {canEdit ? <Button onClick={openCreate}><Plus className="mr-2 h-4 w-4" />Add New Test</Button> : null}
           </div>
         </div>
 
-        <div className="flex w-full mb-4">
-          <div className="relative w-full max-w-sm">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              type="search"
-              placeholder="Search by test name or category..."
-              className="pl-8"
-              value={searchTerm}
-              onChange={(e) => {
-                setSearchTerm(e.target.value);
-                setCurrentPage(1); // Reset to first page on search
-              }}
-            />
-          </div>
+        <div className="relative max-w-sm">
+          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Input className="pl-8" type="search" value={search} placeholder="Search tests or categories..." onChange={(event) => {
+            setSearch(event.target.value);
+            setPage(1);
+          }} />
         </div>
 
         <Card>
           <CardHeader>
             <CardTitle>Laboratory Tests</CardTitle>
-            <CardDescription>
-              {filteredTests.length}{" "}
-              {filteredTests.length === 1 ? "test" : "tests"} available
-            </CardDescription>
+            <CardDescription>{filteredTests.length} tests in the persistent catalog</CardDescription>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Category</TableHead>
-                  <TableHead>Normal Range</TableHead>
-                  <TableHead className="text-right">Price (₦)</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {currentTests.length === 0 ? (
-                  <TableRow>
-                    <TableCell
-                      colSpan={5}
-                      className="text-center py-6 text-muted-foreground"
-                    >
-                      {searchTerm
-                        ? "No tests found matching your search."
-                        : "No tests available."}
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  currentTests.map((test) => (
-                    <TableRow key={test.id}>
-                      <TableCell className="font-medium">{test.name}</TableCell>
-                      <TableCell>{test.category}</TableCell>
-                      <TableCell>
-                        {test.normalRange || "Not specified"}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        {test.price.toLocaleString()}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end space-x-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleEditTest(test)}
-                          >
-                            <Edit className="h-4 w-4" />
-                            <span className="sr-only">Edit</span>
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => handleDeleteTest(test.id, test.name)}
-                            disabled={isSubmitting}
-                          >
-                            <Trash className="h-4 w-4" />
-                            <span className="sr-only">Delete</span>
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="flex justify-center mt-4">
-                <div className="flex space-x-1">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      setCurrentPage((prev) => Math.max(prev - 1, 1))
-                    }
-                    disabled={currentPage === 1}
-                  >
-                    Previous
-                  </Button>
-
-                  {Array.from({ length: totalPages }, (_, i) => i + 1).map(
-                    (page) => (
-                      <Button
-                        key={page}
-                        variant={currentPage === page ? "default" : "outline"}
-                        size="sm"
-                        onClick={() => setCurrentPage(page)}
-                      >
-                        {page}
-                      </Button>
-                    )
-                  )}
-
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      setCurrentPage((prev) => Math.min(prev + 1, totalPages))
-                    }
-                    disabled={currentPage === totalPages}
-                  >
-                    Next
-                  </Button>
-                </div>
+            {isLoading && !loaded ? <p className="py-6 text-center text-muted-foreground">Loading catalog…</p> : null}
+            {error ? (
+              <div className="space-y-2 py-4 text-center text-destructive">
+                <p>{error}</p>
+                <Button variant="outline" onClick={() => void loadTests(true).catch(() => undefined)}>Retry</Button>
               </div>
-            )}
+            ) : null}
+            {loaded ? (
+              <>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Reference ranges</TableHead>
+                      <TableHead>Price (₦)</TableHead>
+                      <TableHead>Status</TableHead>
+                      {canEdit ? <TableHead className="text-right">Actions</TableHead> : null}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {currentTests.map((test) => (
+                      <TableRow key={test.id}>
+                        <TableCell>
+                          <div className="font-medium">{test.name}</div>
+                          <div className="text-xs text-muted-foreground">{test.id}</div>
+                        </TableCell>
+                        <TableCell>{test.category}</TableCell>
+                        <TableCell className="max-w-sm text-sm">
+                          {test.ranges.length
+                            ? test.ranges.map((range) => `${range.name}: ${range.normalRange}${range.unit ? ` ${range.unit}` : ""}`).join("; ")
+                            : "Not specified"}
+                        </TableCell>
+                        <TableCell>{test.price.toLocaleString()}</TableCell>
+                        <TableCell><Badge variant={test.active ? "default" : "secondary"}>{test.active ? "Active" : "Inactive"}</Badge></TableCell>
+                        {canEdit ? (
+                          <TableCell className="text-right">
+                            <div className="flex justify-end gap-2">
+                              <Button size="sm" variant="outline" onClick={() => openEdit(test)}><Edit className="h-4 w-4" /><span className="sr-only">Edit</span></Button>
+                              <Button size="sm" variant="outline" disabled={saving} onClick={() => void toggleActive(test)}>
+                                <Trash className="h-4 w-4" /><span className="sr-only">{test.active ? "Deactivate" : "Reactivate"}</span>
+                              </Button>
+                            </div>
+                          </TableCell>
+                        ) : null}
+                      </TableRow>
+                    ))}
+                    {currentTests.length === 0 ? (
+                      <TableRow><TableCell colSpan={canEdit ? 6 : 5} className="py-6 text-center text-muted-foreground">No tests match this search.</TableCell></TableRow>
+                    ) : null}
+                  </TableBody>
+                </Table>
+                {pageCount > 1 ? (
+                  <div className="mt-4 flex items-center justify-center gap-2">
+                    <Button size="sm" variant="outline" disabled={page === 1} onClick={() => setPage((current) => current - 1)}>Previous</Button>
+                    <span className="text-sm">Page {page} of {pageCount}</span>
+                    <Button size="sm" variant="outline" disabled={page === pageCount} onClick={() => setPage((current) => current + 1)}>Next</Button>
+                  </div>
+                ) : null}
+              </>
+            ) : null}
           </CardContent>
         </Card>
+
+        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+          <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{editing ? "Edit laboratory test" : "Add laboratory test"}</DialogTitle>
+              <DialogDescription>Existing orders retain their price and reference-range snapshots.</DialogDescription>
+            </DialogHeader>
+            <form className="space-y-4" onSubmit={(event) => void submit(event)}>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label htmlFor="testName">Test name *</Label>
+                  <Input id="testName" value={form.name} required onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="testCategory">Category *</Label>
+                  <Input id="testCategory" value={form.category} required onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="testPrice">Price (₦) *</Label>
+                  <Input id="testPrice" type="number" min="0.01" step="0.01" value={form.price} required onChange={(event) => setForm((current) => ({ ...current, price: event.target.value }))} />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="testDescription">Description</Label>
+                  <Input id="testDescription" value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="testRanges">Parameter reference ranges</Label>
+                <Textarea id="testRanges" rows={8} value={form.ranges} onChange={(event) => setForm((current) => ({ ...current, ranges: event.target.value }))} placeholder={"Parameter | reference range | unit | category\nHaemoglobin | 130-180 | g/L | Hematology"} />
+                <p className="text-xs text-muted-foreground">Enter one parameter per line. Separate the fields with |. Name and range are required.</p>
+              </div>
+              {editing ? (
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={form.active} onChange={(event) => setForm((current) => ({ ...current, active: event.target.checked }))} />
+                  Available for new laboratory orders
+                </label>
+              ) : null}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+                <Button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create test"}</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       </div>
-      <Toaster />
     </MainLayout>
   );
 }

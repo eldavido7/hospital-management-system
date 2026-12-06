@@ -83,14 +83,16 @@ export function PatientHistoryModal({
   // Helper function to determine patient status from diagnosis
   const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
     if (visit.workflowStatus) {
-      return {
+      const statuses: Record<string, { label: string; className: string }> = {
         awaiting_payment: { label: "With Cash Point", className: "bg-yellow-50 text-yellow-800" },
         awaiting_hmo_authorization: { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" },
+        authorization_denied: { label: "HMO Denied - With Doctor", className: "bg-red-50 text-red-800" },
         awaiting_vitals: { label: "With Vitals", className: "bg-teal-50 text-teal-800" },
         in_progress: { label: "With Doctor", className: "bg-blue-50 text-blue-800" },
         completed: { label: "Completed", className: "bg-green-50 text-green-800" },
         cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
-      }[visit.workflowStatus];
+      };
+      return statuses[visit.workflowStatus] ?? { label: "With Doctor", className: "bg-blue-50 text-blue-800" };
     }
     const diagnosis = visit.diagnosis;
     if (diagnosis === "Pending") {

@@ -38,6 +38,7 @@ export interface BillingBill {
   processedBy?: string;
   receiptNumber?: string;
   notes?: string;
+  patientPayConsentReason?: string;
   cancellationReason?: string;
   cancelledAt?: string;
   createdBy: string;
@@ -103,6 +104,13 @@ type IdempotencyRequest = { signature: string; key: string };
 const consultationChangeKeys = new Map<string, IdempotencyRequest>();
 const billPaymentKeys = new Map<string, IdempotencyRequest>();
 const billCancellationKeys = new Map<string, IdempotencyRequest>();
+
+function invalidateLaboratoryRequests(bill: BillingBill) {
+  if (bill.type !== "laboratory") return;
+  void import("@/lib/client/stores/laboratory-store").then(({ useLaboratoryStore }) => {
+    useLaboratoryStore.getState().invalidateRequests();
+  });
+}
 
 function requestKeyFor(
   requests: Map<string, IdempotencyRequest>,
@@ -400,6 +408,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       paymentHistoryCache.clear();
       accountCache.delete(result.bill.patientId);
       patientHistoryCache.delete(result.bill.patientId);
+      invalidateLaboratoryRequests(result.bill);
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to record payment." });
@@ -435,6 +444,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       paymentHistoryCache.clear();
       accountCache.delete(result.bill.patientId);
       patientHistoryCache.delete(result.bill.patientId);
+      invalidateLaboratoryRequests(result.bill);
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to cancel bill." });

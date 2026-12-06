@@ -25,6 +25,11 @@ export const billInclude = {
     include: { cashier: { select: { name: true, staffCode: true } } },
     orderBy: { paidAt: "desc" as const },
   },
+  labRequest: {
+    select: {
+      patientPayConsentReason: true,
+    },
+  },
   createdBy: { select: { name: true, staffCode: true } },
 } satisfies PrismaTypes.BillInclude;
 
@@ -73,17 +78,18 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
     processedBy: payment?.cashier.name,
     receiptNumber: payment?.paymentNumber,
     notes: bill.notes ?? undefined,
+    patientPayConsentReason: bill.labRequest?.patientPayConsentReason ?? undefined,
     cancellationReason: bill.cancellationReason ?? undefined,
     cancelledAt: bill.cancelledAt?.toISOString(),
     createdBy: bill.createdBy.name,
   };
 }
 
-function money(value: Prisma.Decimal | number | string) {
+export function money(value: Prisma.Decimal | number | string) {
   return new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 }
 
-async function nextBillNumber(tx: DbWriter) {
+export async function nextBillNumber(tx: DbWriter) {
   const counter = await tx.billCounter.upsert({
     where: { id: "bill" },
     create: { id: "bill", value: 1001 },
@@ -354,8 +360,17 @@ export async function payBillInTransaction(
 
   const bill = await tx.bill.findUnique({ where: { billNumber: input.billNumber }, include: billInclude });
   if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
+  const labRequest = bill.type === "laboratory"
+    ? await tx.labRequest.findUnique({
+        where: { billId: bill.id },
+        select: { id: true, status: true, patientPayConsentAt: true },
+      })
+    : null;
   if (bill.status !== "pending") throw new ApiError(409, "Only pending bills can be paid.", "INVALID_BILL_STATE");
-  if (bill.patient.patientType !== "cash") throw new ApiError(409, "HMO billing is handled through HMO authorization.", "HMO_BILLING_UNAVAILABLE");
+  const isConsentedPatientPayBill = bill.type === "laboratory" && !!labRequest?.patientPayConsentAt;
+  if (bill.patient.patientType !== "cash" && !isConsentedPatientPayBill) {
+    throw new ApiError(409, "HMO billing is handled through HMO authorization.", "HMO_BILLING_UNAVAILABLE");
+  }
   if (input.method === "balance" && bill.patient.patientType !== "cash") {
     throw new ApiError(400, "Patient account balance can only be used for cash patients.", "INVALID_BALANCE_PAYMENT");
   }
@@ -418,6 +433,16 @@ export async function payBillInTransaction(
   if (bill.visitId && bill.type === "consultation") {
     await tx.visit.updateMany({ where: { id: bill.visitId, status: "awaiting_payment" }, data: { status: "awaiting_vitals" } });
   }
+  if (bill.type === "laboratory") {
+    if (!labRequest || labRequest.status !== "awaiting_payment") {
+      throw new ApiError(409, "The laboratory request is no longer awaiting payment.", "INVALID_LAB_PAYMENT_STATE");
+    }
+    const authorized = await tx.labRequest.updateMany({
+      where: { id: labRequest.id, status: "awaiting_payment" },
+      data: { status: "authorized" },
+    });
+    if (authorized.count !== 1) throw new ApiError(409, "The laboratory request state changed. Refresh and try again.", "INVALID_LAB_PAYMENT_STATE");
+  }
 
   await writeAudit({
     actorId: input.actorId,
@@ -445,6 +470,15 @@ export async function cancelBillInTransaction(
   if (!(["pending", "paid"] as const).includes(bill.status as "pending" | "paid")) {
     throw new ApiError(409, "This bill cannot be cancelled in its current state.", "INVALID_BILL_STATE");
   }
+  const labRequest = bill.type === "laboratory"
+    ? await tx.labRequest.findUnique({
+        where: { billId: bill.id },
+        select: { id: true, status: true, patientPayConsentAt: true },
+      })
+    : null;
+  if (labRequest && ["in_progress", "completed"].includes(labRequest.status)) {
+    throw new ApiError(409, "Laboratory work has started or completed and this bill cannot be cancelled.", "LAB_WORK_ALREADY_STARTED");
+  }
   const cancelled = await tx.bill.updateMany({
     where: { id: bill.id, status: bill.status },
     data: {
@@ -462,7 +496,10 @@ export async function cancelBillInTransaction(
   }
   if (bill.status === "paid") {
     if (bill.type === "deposit") throw new ApiError(409, "Deposits cannot be cancelled after crediting the patient account.", "DEPOSIT_ALREADY_CREDITED");
-    if (bill.patient.patientType !== "cash") throw new ApiError(409, "HMO bill reversal is handled through HMO claims.", "HMO_REVERSAL_UNAVAILABLE");
+    const isConsentedPatientPayBill = bill.type === "laboratory" && !!labRequest?.patientPayConsentAt;
+    if (bill.patient.patientType !== "cash" && !isConsentedPatientPayBill) {
+      throw new ApiError(409, "HMO bill reversal is handled through HMO claims.", "HMO_REVERSAL_UNAVAILABLE");
+    }
 
     const account = await tx.patientAccount.upsert({
       where: { patientId: bill.patientId },
@@ -487,6 +524,15 @@ export async function cancelBillInTransaction(
 
   const updated = await tx.bill.findUniqueOrThrow({ where: { id: bill.id }, include: billInclude });
   if (bill.visitId) await tx.visit.updateMany({ where: { id: bill.visitId, status: "awaiting_payment" }, data: { status: "cancelled" } });
+  if (labRequest) {
+    const cancelledLabRequest = await tx.labRequest.updateMany({
+      where: { id: labRequest.id, status: { in: ["awaiting_payment", "authorized"] } },
+      data: { status: "cancelled" },
+    });
+    if (cancelledLabRequest.count !== 1) {
+      throw new ApiError(409, "Laboratory work started while the bill was being cancelled. Refresh and review the request.", "LAB_WORK_ALREADY_STARTED");
+    }
+  }
   await writeAudit({
     actorId: input.actorId,
     action: bill.status === "paid" ? "billing.paid_bill_cancelled_and_credited" : "billing.pending_bill_cancelled",

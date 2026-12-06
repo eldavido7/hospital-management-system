@@ -1,0 +1,104 @@
+export type LabParameter = {
+  name: string;
+  normalRange: string;
+  unit?: string;
+  category: string;
+};
+
+export type LabCatalogTest = {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  price: number;
+  active: boolean;
+  ranges: LabParameter[];
+  normalRange?: string;
+  unit?: string;
+};
+
+export type LabRequestDto = {
+  id: string;
+  patientId: string;
+  patientName: string;
+  patientType: "cash" | "hmo";
+  hmoProvider?: string;
+  visitId?: string;
+  doctorId?: string;
+  doctorName: string;
+  requestedBy: string;
+  date: string;
+  status:
+    | "awaiting_payment"
+    | "awaiting_authorization"
+    | "authorization_denied"
+    | "authorized"
+    | "in_progress"
+    | "completed"
+    | "cancelled";
+  patientPayConsent?: {
+    recordedAt: string;
+    recordedBy: string;
+    reason: string;
+  };
+  billId?: string;
+  billStatus?: string;
+  billTotal?: number;
+  notes: string;
+  results: string;
+  completedAt?: string;
+  completedBy?: string;
+  claimHandoffAt?: string;
+  tests: {
+    id: string;
+    testId: string;
+    name: string;
+    price: number;
+    category: string;
+    ranges: LabParameter[];
+    authorizationStatus: "not_required" | "pending" | "approved" | "rejected";
+    authorizationReason?: string;
+    authorizedBy?: string;
+    authorizedAt?: string;
+    rejectionResolution: "unresolved" | "cancelled_by_doctor" | "converted_to_patient_pay";
+    resolutionReason?: string;
+    resolvedBy?: string;
+    resolvedAt?: string;
+    result?: string;
+    resultNotes?: string;
+    resultEnteredBy?: string;
+    resultFinalizedAt?: string;
+    amendments: {
+      id: string;
+      previousValue: string;
+      correctedValue: string;
+      reason: string;
+      amendedBy: string;
+      createdAt: string;
+    }[];
+    parameterResults: {
+      id: string;
+      name: string;
+      result: string;
+      normalRange: string;
+      unit?: string;
+      category: string;
+      isAbnormal: boolean;
+      amendments: {
+        id: string;
+        previousValue: string;
+        correctedValue: string;
+        reason: string;
+        amendedBy: string;
+        createdAt: string;
+      }[];
+    }[];
+  }[];
+};
+
+export type LabRequestPage = {
+  requests: LabRequestDto[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
