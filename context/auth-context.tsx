@@ -6,7 +6,7 @@ import {
   useAuthStore,
   type ClientUser,
 } from "@/lib/client/stores/auth-store";
-import type { StaffRole } from "@/lib/data/staff";
+import type { StaffRole } from "@/lib/client/types/domain";
 
 export type { StaffRole };
 export type UserRole = StaffRole;

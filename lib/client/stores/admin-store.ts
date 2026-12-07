@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import type { HospitalSettings, HMOProvider, Staff, Department } from "@/lib/data/staff";
+import type { HospitalSettings, HMOProvider, Staff, Department } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
 
 export interface ManagedStaff extends Staff {

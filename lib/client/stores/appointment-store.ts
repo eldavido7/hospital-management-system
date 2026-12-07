@@ -1,8 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import type { Appointment } from "@/lib/data/store";
-import type { Staff, HospitalSettings } from "@/lib/data/staff";
+import type { Appointment, Staff, HospitalSettings } from "@/lib/client/types/domain";
+export type { Appointment } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
 
 type AppointmentDraft = Omit<Appointment, "id" | "patientName" | "status"> & { walkIn?: boolean };

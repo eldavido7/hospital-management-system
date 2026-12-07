@@ -1,8 +1,8 @@
 "use client";
 
 import { create } from "zustand";
-import type { Patient } from "@/lib/data/store";
-import type { Staff, HMOProvider } from "@/lib/data/staff";
+import type { Patient, Staff, HMOProvider } from "@/lib/client/types/domain";
+export type { Patient } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 

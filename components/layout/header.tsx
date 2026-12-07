@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { Button } from "@/components/ui/button";
@@ -13,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Bell, Menu, Moon, Sun, User } from "lucide-react";
+import { Menu, Moon, Sun, User } from "lucide-react";
 import { useTheme } from "next-themes";
 
 interface HeaderProps {
@@ -25,7 +24,6 @@ export function Header({ sidebarOpen, setSidebarOpen }: HeaderProps) {
   const { user, logout } = useAuth();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
-  const [notifications] = useState(3); // Mock notification count
 
   const handleLogout = () => {
     logout();

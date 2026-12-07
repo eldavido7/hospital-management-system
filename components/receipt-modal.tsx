@@ -18,7 +18,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatCurrency } from "@/lib/data/billing";
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "./ui/toaster";
 import { useEffect, useState } from "react";
@@ -29,6 +28,10 @@ interface ReceiptModalProps {
   billId: string | null;
   open: boolean;
   onClose: () => void;
+}
+
+function formatCurrency(value: number) {
+  return `₦${value.toLocaleString()}`;
 }
 
 export function ReceiptModal({ billId, open, onClose }: ReceiptModalProps) {

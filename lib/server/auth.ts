@@ -1,7 +1,7 @@
 import "server-only";
 import { createHmac, createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
-import type { StaffRole } from "@/lib/data/staff";
+import type { StaffRole } from "@/lib/client/types/domain";
 import type { Prisma, PrismaClient } from "@/lib/generated/prisma/client";
 import { ApiError } from "@/lib/server/api";
 import { prisma } from "@/lib/server/prisma";

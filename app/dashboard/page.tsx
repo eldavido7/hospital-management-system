@@ -30,116 +30,7 @@ import { PageLoading } from "@/components/ui/page-loading";
 import CashPointDashboard from "../billing/CashPointDashboard";
 import { Toaster } from "@/components/ui/toaster";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
-
-// Simple Bar Chart Component
-const SimpleBarChart = ({
-  data,
-}: {
-  data: { month: string; revenue: number }[];
-}) => {
-  const maxRevenue = Math.max(...data.map((item) => item.revenue));
-
-  return (
-    <div className="w-full h-[300px] mt-6">
-      <div className="flex items-end h-[250px] space-x-2">
-        {data.map((item, index) => (
-          <div key={index} className="flex flex-col items-center flex-1">
-            <div
-              className="w-full bg-primary rounded-t-md transition-all duration-500"
-              style={{ height: `${(item.revenue / maxRevenue) * 220}px` }}
-            ></div>
-            <div className="text-xs mt-2 font-medium">{item.month}</div>
-            <div className="text-xs text-muted-foreground">
-              ₦{(item.revenue / 1000000).toFixed(1)}M
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
-// Simple Line Chart Component
-const SimpleLineChart = ({
-  data,
-}: {
-  data: { month: string; newPatients: number; returnPatients: number }[];
-}) => {
-  const maxPatients = Math.max(
-    ...data.map((item) => Math.max(item.newPatients, item.returnPatients))
-  );
-
-  return (
-    <div className="w-full h-[300px] mt-6">
-      <div className="relative h-[250px]">
-        {/* Y-axis labels */}
-        <div className="absolute left-0 top-0 bottom-0 w-10 flex flex-col justify-between text-xs text-muted-foreground">
-          <span>{maxPatients}</span>
-          <span>{Math.floor(maxPatients / 2)}</span>
-          <span>0</span>
-        </div>
-
-        {/* Chart area */}
-        <div className="absolute left-12 right-0 top-0 bottom-0 border-b border-l border-border">
-          {/* New patients line */}
-          <svg className="absolute inset-0 h-full w-full overflow-visible">
-            <polyline
-              points={data
-                .map(
-                  (item, i) =>
-                    `${(i / (data.length - 1)) * 100}% ${
-                      100 - (item.newPatients / maxPatients) * 100
-                    }%`
-                )
-                .join(" ")}
-              fill="none"
-              stroke="hsl(var(--primary))"
-              strokeWidth="2"
-              vectorEffect="non-scaling-stroke"
-            />
-          </svg>
-
-          {/* Return patients line */}
-          <svg className="absolute inset-0 h-full w-full overflow-visible">
-            <polyline
-              points={data
-                .map(
-                  (item, i) =>
-                    `${(i / (data.length - 1)) * 100}% ${
-                      100 - (item.returnPatients / maxPatients) * 100
-                    }%`
-                )
-                .join(" ")}
-              fill="none"
-              stroke="hsl(var(--secondary))"
-              strokeWidth="2"
-              vectorEffect="non-scaling-stroke"
-            />
-          </svg>
-
-          {/* X-axis labels */}
-          <div className="absolute left-0 right-0 bottom-[-20px] flex justify-between text-xs">
-            {data.map((item, i) => (
-              <span key={i}>{item.month}</span>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Legend */}
-      <div className="flex justify-center mt-6 space-x-4 text-sm">
-        <div className="flex items-center">
-          <div className="w-3 h-3 bg-primary rounded-full mr-1"></div>
-          <span>New Patients</span>
-        </div>
-        <div className="flex items-center">
-          <div className="w-3 h-3 bg-secondary rounded-full mr-1"></div>
-          <span>Return Patients</span>
-        </div>
-      </div>
-    </div>
-  );
-};
+import { useReportStore } from "@/lib/client/stores/report-store";
 
 // Cash Point Dashboard Component
 
@@ -151,6 +42,15 @@ export default function DashboardPage() {
   const dashboardQueueLoaded = useAppointmentStore((state) => state.dashboardQueueLoaded);
   const [queueLoadFinished, setQueueLoadFinished] = useState(() => dashboardQueueLoaded);
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const overview = useReportStore((state) => state.overview);
+  const loadOverview = useReportStore((state) => state.loadOverview);
+
+  useEffect(() => {
+    const now = new Date();
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
+    const to = now.toISOString().slice(0, 10);
+    void loadOverview({ from, to }).catch(() => undefined);
+  }, [loadOverview]);
 
   useEffect(() => {
     if (user?.role === "cash_point") return;
@@ -164,48 +64,28 @@ export default function DashboardPage() {
     return () => { active = false; };
   }, [loadAppointments, user?.role]);
 
-  // Mock data for dashboard charts
-  const revenueData = [
-    { month: "Jan", revenue: 1200000 },
-    { month: "Feb", revenue: 1500000 },
-    { month: "Mar", revenue: 1800000 },
-    { month: "Apr", revenue: 1600000 },
-    { month: "May", revenue: 2100000 },
-    { month: "Jun", revenue: 2400000 },
-  ];
-
-  const patientData = [
-    { month: "Jan", newPatients: 120, returnPatients: 350 },
-    { month: "Feb", newPatients: 150, returnPatients: 390 },
-    { month: "Mar", newPatients: 180, returnPatients: 420 },
-    { month: "Apr", newPatients: 160, returnPatients: 380 },
-    { month: "May", newPatients: 210, returnPatients: 450 },
-    { month: "Jun", newPatients: 240, returnPatients: 480 },
-  ];
-
-  // Mock data for dashboard
   const stats = [
     {
       title: "Total Patients",
-      value: "3,456",
+      value: overview?.operational.patients.toLocaleString() ?? "—",
       icon: <Users className="h-4 w-4 text-muted-foreground" />,
       color: "bg-blue-500",
     },
     {
       title: "Appointments Today",
-      value: "24",
+      value: overview?.operational.appointments.toLocaleString() ?? "—",
       icon: <Calendar className="h-4 w-4 text-muted-foreground" />,
       color: "bg-green-500",
     },
     {
       title: "Revenue (Monthly)",
-      value: "₦2.4M",
+      value: overview ? `₦${overview.revenue.paid.toLocaleString()}` : "—",
       icon: <DollarSign className="h-4 w-4 text-muted-foreground" />,
       color: "bg-purple-500",
     },
     {
       title: "Active Staff",
-      value: "32",
+      value: overview?.operational.staff.toLocaleString() ?? "—",
       icon: <Activity className="h-4 w-4 text-muted-foreground" />,
       color: "bg-orange-500",
     },
@@ -551,23 +431,31 @@ export default function DashboardPage() {
             <div className="grid gap-4 md:grid-cols-2">
               <Card>
                 <CardHeader>
-                  <CardTitle>Revenue Trend</CardTitle>
-                  <CardDescription>
-                    Monthly revenue for the past 6 months
-                  </CardDescription>
+                  <CardTitle>Billing Breakdown</CardTitle>
+                  <CardDescription>Current month billed amounts by service</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <SimpleBarChart data={revenueData} />
+                  {overview?.billBreakdown.map((row) => (
+                    <div key={row.type} className="flex justify-between border-b py-2 text-sm">
+                      <span>{row.type} ({row.count})</span>
+                      <strong>₦{row.billed.toLocaleString()}</strong>
+                    </div>
+                  )) ?? <p className="text-sm text-muted-foreground">Loading billing breakdown...</p>}
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
-                  <CardTitle>Patient Statistics</CardTitle>
-                  <CardDescription>New vs returning patients</CardDescription>
+                  <CardTitle>Operational Claims</CardTitle>
+                  <CardDescription>Current month HMO claim states</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <SimpleLineChart data={patientData} />
+                  {overview?.claimBreakdown.map((row) => (
+                    <div key={row.status} className="flex justify-between border-b py-2 text-sm">
+                      <span>{row.status} ({row.count})</span>
+                      <strong>₦{row.approved.toLocaleString()}</strong>
+                    </div>
+                  )) ?? <p className="text-sm text-muted-foreground">Loading claim breakdown...</p>}
                 </CardContent>
               </Card>
             </div>

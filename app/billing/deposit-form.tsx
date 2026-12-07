@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import type { Patient } from "@/lib/data/store";
+import type { Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { Search, CreditCard, ArrowLeft } from "lucide-react";

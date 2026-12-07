@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import type { StaffRole } from "@/lib/data/staff";
+import type { StaffRole } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
 import { useAdminStore } from "@/lib/client/stores/admin-store";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
@@ -11,6 +11,7 @@ import { useClinicalStore } from "@/lib/client/stores/clinical-store";
 import { useHmoStore } from "@/lib/client/stores/hmo-store";
 import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
 import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
+import { useReportStore } from "@/lib/client/stores/report-store";
 
 export const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -53,6 +54,7 @@ function clearUserScopedCaches() {
   useHmoStore.getState().clearCache();
   useLaboratoryStore.getState().clearCache();
   useInpatientStore.getState().invalidate();
+  useReportStore.getState().invalidate();
 }
 
 export const useAuthStore = create<AuthStore>((set, get) => ({

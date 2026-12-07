@@ -45,11 +45,10 @@ import {
   Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { Appointment, Patient } from "@/lib/data/store";
+import type { Appointment, Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
-import { defaultHospitalSettings } from "@/lib/data/staff";
 import { useAuth } from "@/context/auth-context";
 import { useRouter } from "next/navigation";
 // Add this import for the dialog components
@@ -271,7 +270,7 @@ export default function AppointmentsPage() {
   );
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
 
-  const hospitalSettings = appointmentOptions?.settings ?? defaultHospitalSettings;
+  const hospitalSettings = appointmentOptions?.settings;
   const allDoctors = appointmentOptions?.doctors ?? [];
   const activeDoctors = allDoctors.filter((doctor) => doctor.status === "active");
   const getPatientById = (id: string) => patientRecords.find((patient) => patient.id === id);
@@ -294,42 +293,12 @@ export default function AppointmentsPage() {
   }, [loadAppointments, loadAppointmentOptions]);
 
   // Get time slots from hospital settings or use defaults
-  const timeSlots = hospitalSettings.appointmentTimeSlots || [
-    "08:00 AM",
-    "08:30 AM",
-    "09:00 AM",
-    "09:30 AM",
-    "10:00 AM",
-    "10:30 AM",
-    "11:00 AM",
-    "11:30 AM",
-    "12:00 PM",
-    "12:30 PM",
-    "01:00 PM",
-    "01:30 PM",
-    "02:00 PM",
-    "02:30 PM",
-    "03:00 PM",
-    "03:30 PM",
-    "04:00 PM",
-    "04:30 PM",
-  ];
+  const timeSlots = hospitalSettings?.appointmentTimeSlots ?? [];
 
   // Get consultation types from hospital settings or use defaults
-  const consultationTypes = hospitalSettings.consultationTypes || [
-    { value: "initial", label: "Initial Consultation" },
-    { value: "follow_up", label: "Follow-up Consultation" },
-    { value: "specialist", label: "Specialist Consultation" },
-    { value: "pediatrician", label: "Pediatrician" },
-  ];
+  const consultationTypes = hospitalSettings?.consultationTypes ?? [];
 
-  const configuredAppointmentTypes = hospitalSettings.appointmentTypes || [
-    { value: "initial", label: "Initial Consultation" },
-    { value: "follow-up", label: "Follow-up" },
-    { value: "lab-test", label: "Laboratory Test" },
-    { value: "procedure", label: "Procedure" },
-    { value: "pediatrician", label: "Pediatrician" },
-  ];
+  const configuredAppointmentTypes = hospitalSettings?.appointmentTypes ?? [];
   const appointmentTypes = configuredAppointmentTypes.filter((type) => type.value !== "vaccination");
   const vaccinationBookingDeferred = configuredAppointmentTypes.some((type) => type.value === "vaccination");
 

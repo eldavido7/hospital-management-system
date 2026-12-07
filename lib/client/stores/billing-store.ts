@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { apiRequest } from "@/lib/client/api/request";
-import type { Appointment } from "@/lib/data/store";
+import type { Appointment } from "@/lib/client/types/domain";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 export interface BillingItem {

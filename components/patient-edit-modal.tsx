@@ -23,15 +23,15 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
-import type { ExtendedPatient } from "@/lib/data/storeext";
+import type { Patient } from "@/lib/client/types/domain";
 import { useToast } from "./ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 
 interface PatientEditModalProps {
-  patient: ExtendedPatient;
+  patient: Patient;
   open: boolean;
   onClose: () => void;
-  onSave: (patient: ExtendedPatient) => void;
+  onSave: (patient: Patient) => void;
 }
 
 export function PatientEditModal({
@@ -47,7 +47,7 @@ export function PatientEditModal({
     (provider) => provider.isActive
   );
 
-  const [formData, setFormData] = useState<ExtendedPatient>({
+  const [formData, setFormData] = useState<Patient>({
     ...patient,
     medicalHistoryStr: patient.medicalHistory?.join("\n") || "",
     allergiesStr: patient.allergies?.join(", ") || "",

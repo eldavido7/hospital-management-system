@@ -37,7 +37,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { UserRole } from "@/context/auth-context";
 import { useAdminStore } from "@/lib/client/stores/admin-store";
-import { defaultHospitalSettings } from "@/lib/data/staff";
+import type { HospitalSettings } from "@/lib/client/types/domain";
 import {
   Dialog,
   DialogContent,
@@ -113,9 +113,24 @@ export default function SettingsPage() {
     headId: "",
   });
 
-  const [editedHospitalSettings, setEditedHospitalSettings] = useState(() => ({
-    ...(hospitalSettings ?? defaultHospitalSettings),
-  }));
+  const [editedHospitalSettings, setEditedHospitalSettings] = useState<HospitalSettings>(() => hospitalSettings ?? {
+    hospitalName: "",
+    address: "",
+    phone: "",
+    email: "",
+    taxId: "",
+    consultationFee: 0,
+    generalMedicineFee: 0,
+    pediatricsFee: 0,
+    specialistFee: 0,
+    autoBackup: false,
+    emailNotifications: false,
+    staffDiscount: 0,
+    timezone: "Africa/Lagos",
+    consultationTypes: [],
+    appointmentTimeSlots: [],
+    appointmentTypes: [],
+  });
 
   useEffect(() => {
     loadAdminData()

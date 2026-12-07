@@ -28,7 +28,7 @@ import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialo
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 import { useAuth } from "@/context/auth-context";
-import type { ExtendedPatient } from "@/lib/data/storeext";
+import type { Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
@@ -88,7 +88,7 @@ export default function PatientDetailsPage() {
     }
   }, [activeTab, patientId, billingHistory?.patientNumber, loadPatientBillingHistory]);
 
-  const handleUpdatePatient = (updatedPatient: ExtendedPatient) => {
+  const handleUpdatePatient = (updatedPatient: Patient) => {
     void updatePatient(updatedPatient).then(() => {
       toast({
         title: "Patient updated",
@@ -742,7 +742,11 @@ export default function PatientDetailsPage() {
                               <ul className="list-disc list-inside text-sm">
                                 {visit.prescriptions.map(
                                   (prescription, index) => (
-                                    <li key={index}>{prescription}</li>
+                                    <li key={index}>
+                                      {typeof prescription === "string"
+                                        ? prescription
+                                        : `${prescription.medication}${prescription.instructions ? ` - ${prescription.instructions}` : ""}`}
+                                    </li>
                                   )
                                 )}
                               </ul>
@@ -802,7 +806,7 @@ export default function PatientDetailsPage() {
                                       {change.toDepartment &&
                                         `(${change.toDepartment})`}
                                     </p>
-                                    {change.priceDifference !== 0 && (
+                                    {change.priceDifference !== undefined && change.priceDifference !== 0 && (
                                       <p>
                                         <span className="font-medium">
                                           Price Difference:

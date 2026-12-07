@@ -2,13 +2,6 @@ import "dotenv/config";
 import { hash } from "bcryptjs";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../lib/generated/prisma/client.js";
-import {
-  defaultHospitalSettings,
-  generateMockDepartments,
-  generateMockHMOProviders,
-  generateMockStaff,
-} from "../lib/data/staff.js";
-import { generateMockLabTests } from "../lib/data/lab-tests.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL must be configured before running the seed.");
@@ -16,6 +9,94 @@ const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: data
 
 export const DEMO_ADMIN_USERNAME = "admin";
 export const DEMO_PASSWORD = "Demo123!";
+
+type SeedStaff = {
+  id: string;
+  name: string;
+  username: string;
+  role: "super_admin" | "manager" | "registration" | "cash_point" | "vitals" | "doctor" | "injection_room" | "lab" | "pharmacist" | "hmo_desk" | "hmo_admin" | "records_officer";
+  email: string;
+  phone?: string;
+  department: string;
+  status: "active" | "inactive" | "on_leave";
+  joinDate: string;
+};
+
+const seedStaff: SeedStaff[] = [
+  { id: "STAFF-001", name: "Admin User", username: "admin", role: "super_admin", email: "admin@hospital.com", department: "Administration", status: "active", joinDate: "2020-01-01" },
+  { id: "STAFF-002", name: "Manager User", username: "manager", role: "manager", email: "manager@hospital.com", department: "Administration", status: "active", joinDate: "2020-01-15" },
+  { id: "STAFF-003", name: "Dr. Smith", username: "doctor", role: "doctor", email: "doctor@hospital.com", phone: "08012345678", department: "General Medicine", status: "active", joinDate: "2020-02-01" },
+  { id: "STAFF-004", name: "Dr. Johnson", username: "drjohnson", role: "doctor", email: "johnson@hospital.com", phone: "08023456789", department: "Pediatrics", status: "active", joinDate: "2020-03-15" },
+  { id: "STAFF-005", name: "Dr. Adeyemi", username: "dradeyemi", role: "doctor", email: "adeyemi@hospital.com", phone: "08034567890", department: "Cardiology", status: "inactive", joinDate: "2020-04-10" },
+  { id: "STAFF-006", name: "Dr. Okonkwo", username: "drokonkwo", role: "doctor", email: "okonkwo@hospital.com", phone: "08045678901", department: "Obstetrics & Gynecology", status: "on_leave", joinDate: "2020-05-20" },
+  { id: "STAFF-007", name: "Nurse Johnson", username: "nurse", role: "vitals", email: "nurse@hospital.com", phone: "08056789012", department: "Nursing", status: "active", joinDate: "2020-06-15" },
+  { id: "STAFF-008", name: "Jane Doe", username: "reception", role: "registration", email: "reception@hospital.com", phone: "08067890123", department: "Front Desk", status: "active", joinDate: "2020-07-01" },
+  { id: "STAFF-009", name: "Cash Point User", username: "cashier", role: "cash_point", email: "cashier@hospital.com", phone: "08078901234", department: "Finance", status: "active", joinDate: "2020-08-10" },
+  { id: "STAFF-010", name: "Injection Room User", username: "injection", role: "injection_room", email: "injection@hospital.com", phone: "08089012345", department: "Nursing", status: "active", joinDate: "2020-09-15" },
+  { id: "STAFF-011", name: "Lab Technician", username: "lab", role: "lab", email: "lab@hospital.com", phone: "08090123456", department: "Laboratory", status: "active", joinDate: "2020-10-01" },
+  { id: "STAFF-012", name: "Pharmacist User", username: "pharmacy", role: "pharmacist", email: "pharmacy@hospital.com", phone: "08001234567", department: "Pharmacy", status: "active", joinDate: "2020-11-15" },
+  { id: "STAFF-013", name: "HMO Desk User", username: "hmodesk", role: "hmo_desk", email: "hmodesk@hospital.com", phone: "08012345678", department: "HMO", status: "active", joinDate: "2020-12-01" },
+  { id: "STAFF-014", name: "HMO Admin User", username: "hmoadmin", role: "hmo_admin", email: "hmoadmin@hospital.com", phone: "08023456789", department: "HMO", status: "active", joinDate: "2021-01-15" },
+  { id: "STAFF-015", name: "Records Officer", username: "records", role: "records_officer", email: "records@hospital.com", phone: "08034567890", department: "Records", status: "active", joinDate: "2021-02-01" },
+  { id: "STAFF-016", name: "Dr. Nwachukwu", username: "drnwachukwu", role: "doctor", email: "nwachukwu@hospital.com", phone: "08045678901", department: "Orthopedics", status: "active", joinDate: "2021-03-15" },
+] ;
+
+const seedDepartments = [
+  { id: "DEPT-001", name: "General Medicine", head: "Dr. James Wilson", isActive: true },
+  { id: "DEPT-002", name: "Pediatrics", head: "Dr. Sarah Thompson", isActive: true },
+  { id: "DEPT-003", name: "Obstetrics & Gynecology", head: "Dr. Emily Davis", isActive: true },
+  { id: "DEPT-004", name: "Orthopedics", head: "Dr. Robert Johnson", isActive: true },
+  { id: "DEPT-005", name: "Ophthalmology", head: "Dr. Michael Chen", isActive: false },
+] ;
+
+const seedHmoProviders = [
+  { id: "HMO-001", name: "AXA Mansard", contactPerson: "John Smith", email: "contact@axamansard.com", phone: "08012345678", isActive: true },
+  { id: "HMO-002", name: "Hygeia HMO", contactPerson: "Sarah Johnson", email: "contact@hygeia.com", phone: "08023456789", isActive: true },
+  { id: "HMO-003", name: "Avon HMO", contactPerson: "Michael Brown", email: "contact@avon.com", phone: "08034567890", isActive: true },
+] ;
+
+const seedHospitalSettings = {
+  hospitalName: "eHospital",
+  address: "123 Main St, City",
+  phone: "08012345678",
+  email: "info@ehospital.com",
+  taxId: "1234567890",
+  consultationFee: 5000,
+  generalMedicineFee: 5000,
+  pediatricsFee: 7500,
+  specialistFee: 10000,
+  staffDiscount: 20,
+  autoBackup: true,
+  emailNotifications: true,
+  timezone: "Africa/Lagos",
+  consultationTypes: [
+    { value: "initial", label: "Initial Consultation" },
+    { value: "follow_up", label: "Follow-up Consultation" },
+  ],
+  appointmentTimeSlots: ["08:00 AM", "08:30 AM", "09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM"],
+  appointmentTypes: [
+    { value: "consultation", label: "Consultation" },
+    { value: "follow-up", label: "Follow-up" },
+  ],
+};
+
+const seedLabTests = [
+  { id: "LAB-TEST-001", name: "Full Blood Count", category: "Hematology", price: 3500, active: true, description: "Complete blood count", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-002", name: "Blood Glucose", category: "Biochemistry", price: 1500, active: true, description: "Blood sugar test", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-003", name: "Lipid Profile", category: "Biochemistry", price: 4500, active: true, description: "Cholesterol panel", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-004", name: "Liver Function Test", category: "Biochemistry", price: 5000, active: true, description: "Liver panel", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-005", name: "Electrolytes", category: "Biochemistry", price: 3000, active: true, description: "Electrolyte panel", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-006", name: "Urinalysis", category: "Urine", price: 1200, active: true, description: "Urine examination", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-007", name: "Widal Test", category: "Serology", price: 1800, active: true, description: "Typhoid serology", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-008", name: "HIV Screening", category: "Serology", price: 2000, active: true, description: "HIV screening", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-009", name: "Malaria Parasite Test", category: "Parasitology", price: 1000, active: true, description: "Malaria microscopy", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-010", name: "Pregnancy Test", category: "Serology", price: 1500, active: true, description: "Pregnancy test", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-011", name: "Hepatitis B Surface Antigen", category: "Serology", price: 2500, active: true, description: "HBsAg test", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-012", name: "Stool Examination", category: "Stool", price: 1000, active: true, description: "Stool microscopy", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-013", name: "Thyroid Function Test", category: "Endocrinology", price: 6000, active: true, description: "Thyroid panel", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-014", name: "Erythrocyte Sedimentation Rate", category: "Hematology", price: 1400, active: true, description: "ESR test", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+  { id: "LAB-TEST-015", name: "Blood Culture", category: "Microbiology", price: 8000, active: true, description: "Blood culture", ranges: [] as Array<{ name: string; normalRange: string; unit?: string; category: string }> },
+];
 
 type DemoBillItem = {
   description: string;
@@ -28,6 +109,25 @@ type DemoBillItem = {
 async function resetDatabase() {
   await prisma.authSession.deleteMany();
   await prisma.auditEvent.deleteMany();
+  await prisma.hmoClaimStatusHistory.deleteMany();
+  await prisma.hmoClaimItem.deleteMany();
+  await prisma.hmoClaim.deleteMany();
+  await prisma.inpatientTreatmentAdministration.deleteMany();
+  await prisma.inpatientTreatmentOrder.deleteMany();
+  await prisma.inpatientObservation.deleteMany();
+  await prisma.admissionTransfer.deleteMany();
+  await prisma.admission.deleteMany();
+  await prisma.bed.deleteMany();
+  await prisma.ward.deleteMany();
+  await prisma.vaccinationAdministration.deleteMany();
+  await prisma.vaccinationOrder.deleteMany();
+  await prisma.medicationFulfillment.deleteMany();
+  await prisma.inventoryMovement.deleteMany();
+  await prisma.inventoryReservation.deleteMany();
+  await prisma.medicationOrderItem.deleteMany();
+  await prisma.medicationOrder.deleteMany();
+  await prisma.inventoryBatch.deleteMany();
+  await prisma.inventoryProduct.deleteMany();
   await prisma.patientAccountTransaction.deleteMany();
   await prisma.labResultAmendment.deleteMany();
   await prisma.labResultParameter.deleteMany();
@@ -60,7 +160,7 @@ async function resetDatabase() {
 
 async function seedMasterData() {
   const passwordHash = await hash(DEMO_PASSWORD, 12);
-  const staffRecords = generateMockStaff();
+  const staffRecords = seedStaff;
   const departmentHeads = new Map([
     ["Administration", "Manager User"],
     ["General Medicine", "Dr. Smith"],
@@ -76,7 +176,7 @@ async function seedMasterData() {
     ["Records", "Records Officer"],
   ]);
   const departmentsByName = new Map(
-    generateMockDepartments().map((department) => [department.name, department]),
+    seedDepartments.map((department) => [department.name, department]),
   );
   for (const staff of staffRecords) {
     if (staff.department && !departmentsByName.has(staff.department)) {
@@ -130,7 +230,7 @@ async function seedMasterData() {
     });
   }
 
-  for (const provider of generateMockHMOProviders()) {
+  for (const provider of seedHmoProviders) {
     await prisma.hmoProvider.create({
       data: {
         name: provider.name,
@@ -147,32 +247,27 @@ async function seedMasterData() {
   await prisma.hospitalSettings.create({
     data: {
       id: "default",
-      hospitalName: defaultHospitalSettings.hospitalName,
-      address: defaultHospitalSettings.address,
-      phone: defaultHospitalSettings.phone,
-      email: defaultHospitalSettings.email,
-      taxId: defaultHospitalSettings.taxId,
-      consultationFee: defaultHospitalSettings.consultationFee,
-      generalMedicineFee: defaultHospitalSettings.generalMedicineFee,
-      pediatricsFee: defaultHospitalSettings.pediatricsFee,
-      specialistFee: defaultHospitalSettings.specialistFee,
-      staffDiscount: defaultHospitalSettings.staffDiscount,
-      autoBackup: defaultHospitalSettings.autoBackup,
-      emailNotifications: defaultHospitalSettings.emailNotifications,
-      timezone: process.env.HOSPITAL_TIMEZONE ?? defaultHospitalSettings.timezone ?? "Africa/Lagos",
-      consultationTypes: defaultHospitalSettings.consultationTypes ?? [],
-      appointmentTimeSlots: defaultHospitalSettings.appointmentTimeSlots ?? [],
-      appointmentTypes: defaultHospitalSettings.appointmentTypes ?? [],
+      hospitalName: seedHospitalSettings.hospitalName,
+      address: seedHospitalSettings.address,
+      phone: seedHospitalSettings.phone,
+      email: seedHospitalSettings.email,
+      taxId: seedHospitalSettings.taxId,
+      consultationFee: seedHospitalSettings.consultationFee,
+      generalMedicineFee: seedHospitalSettings.generalMedicineFee,
+      pediatricsFee: seedHospitalSettings.pediatricsFee,
+      specialistFee: seedHospitalSettings.specialistFee,
+      staffDiscount: seedHospitalSettings.staffDiscount,
+      autoBackup: seedHospitalSettings.autoBackup,
+      emailNotifications: seedHospitalSettings.emailNotifications,
+      timezone: process.env.HOSPITAL_TIMEZONE ?? seedHospitalSettings.timezone ?? "Africa/Lagos",
+      consultationTypes: seedHospitalSettings.consultationTypes ?? [],
+      appointmentTimeSlots: seedHospitalSettings.appointmentTimeSlots ?? [],
+      appointmentTypes: seedHospitalSettings.appointmentTypes ?? [],
     },
   });
 
-  for (const test of generateMockLabTests()) {
-    const ranges = test.ranges ?? (test.normalRange ? [{
-      name: test.name,
-      normalRange: test.normalRange,
-      unit: test.unit,
-      category: test.category,
-    }] : []);
+  for (const test of seedLabTests) {
+    const ranges = test.ranges;
     await prisma.labTest.create({
       data: {
         testCode: test.id,
@@ -1039,6 +1134,138 @@ async function createPayment(input: {
   return prisma.billPayment.create({ data: input });
 }
 
+async function seedInventoryAndWards() {
+  const receiver = await prisma.staffUser.findFirst({
+    where: { status: "active", role: { in: ["pharmacist", "manager", "super_admin"] } },
+    orderBy: [{ role: "asc" }, { createdAt: "asc" }],
+  });
+  if (!receiver) throw new Error("An active inventory receiver is required.");
+
+  const medicines = [
+    ["MED-1001", "Paracetamol", "500mg", "tablet", 50, 1000],
+    ["MED-1002", "Amoxicillin", "500mg", "capsule", 150, 500],
+    ["MED-1003", "Ibuprofen", "400mg", "tablet", 80, 800],
+    ["MED-1004", "Metformin", "500mg", "tablet", 120, 600],
+    ["MED-1005", "Amlodipine", "5mg", "tablet", 100, 400],
+    ["MED-1006", "Diclofenac", "75mg", "injection", 200, 300],
+    ["MED-1007", "Dexamethasone", "4mg", "injection", 250, 200],
+    ["MED-1008", "Ceftriaxone", "1g", "injection", 500, 150],
+    ["MED-1009", "Metoclopramide", "10mg", "injection", 180, 250],
+    ["MED-1010", "Salbutamol", "100mcg", "other", 350, 100],
+    ["MED-1011", "Omeprazole", "20mg", "capsule", 120, 400],
+    ["MED-1012", "Loratadine", "10mg", "tablet", 80, 300],
+  ] as const;
+  const consumables = [
+    ["CONS-001", "Syringe 5ml", "syringe", 50, 200],
+    ["CONS-002", "Syringe 10ml", "syringe", 70, 150],
+    ["CONS-003", "IV Bag 500ml", "iv_bag", 200, 100],
+    ["CONS-004", "IV Cannula 18G", "cannula", 150, 120],
+    ["CONS-005", "IV Cannula 22G", "cannula", 150, 120],
+    ["CONS-006", "Disposable Gloves", "gloves", 30, 500],
+    ["CONS-007", "Alcohol Swabs", "swabs", 10, 1000],
+    ["CONS-008", "Adhesive Plaster", "plaster", 20, 300],
+    ["CONS-009", "Needle 21G", "needle", 30, 250],
+    ["CONS-010", "Needle 23G", "needle", 30, 250],
+    ["CONS-011", "Saline Bag 250ml", "saline", 150, 80],
+    ["CONS-012", "IV Giving Set", "iv_set", 100, 150],
+    ["CONS-013", "Cotton Wool", "cotton", 80, 100],
+    ["CONS-014", "Surgical Tape", "tape", 120, 80],
+    ["CONS-015", "Gauze Swabs", "gauze", 50, 200],
+  ] as const;
+  const vaccines = [
+    ["vaccine-001", "COVID-19 Vaccine", "COVID-19", 0, 100, 2, 21, true, null, null],
+    ["vaccine-002", "Influenza Vaccine", "Influenza", 2500, 200, 1, null, false, null, null],
+    ["vaccine-003", "Yellow Fever Vaccine", "Yellow Fever", 5000, 50, 1, null, false, null, null],
+    ["vaccine-004", "HPV Vaccine", "HPV", 15000, 75, 3, 60, false, 9, 45],
+    ["vaccine-005", "Polio Vaccine", "Polio", 0, 150, 4, 30, true, null, 18],
+    ["vaccine-006", "Hepatitis B Vaccine", "Hepatitis B", 3500, 120, 3, 30, false, null, null],
+  ] as const;
+
+  for (const [code, name, dosage, form, price, quantity] of medicines) {
+    const product = await prisma.inventoryProduct.upsert({
+      where: { code },
+      update: { name, dosage, form, price, active: true },
+      create: { code, name, description: `${name} inventory product`, category: "medicine", type: "medicine", dosage, form, price, active: true },
+    });
+    const batch = await prisma.inventoryBatch.upsert({
+      where: { productId_batchNumber: { productId: product.id, batchNumber: `SEED-${code}` } },
+      update: { quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z") },
+      create: { productId: product.id, batchNumber: `SEED-${code}`, quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z"), receivedById: receiver.id },
+    });
+    await prisma.inventoryMovement.upsert({
+      where: { idempotencyKey: `seed-receipt-${code}` },
+      update: {},
+      create: { productId: product.id, batchId: batch.id, actorId: receiver.id, type: "receipt", quantityDelta: quantity, sourceType: "stock_receipt", sourceId: batch.id, idempotencyKey: `seed-receipt-${code}`, reason: "Complete seed inventory receipt" },
+    });
+  }
+
+  for (const [code, name, form, price, quantity] of consumables) {
+    const product = await prisma.inventoryProduct.upsert({
+      where: { code },
+      update: { name, form, price, active: true },
+      create: { code, name, description: `${name} inventory consumable`, category: form, type: "consumable", dosage: "", form, price, active: true, minStockLevel: 10, reorderLevel: 20 },
+    });
+    const batch = await prisma.inventoryBatch.upsert({
+      where: { productId_batchNumber: { productId: product.id, batchNumber: `SEED-${code}` } },
+      update: { quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z") },
+      create: { productId: product.id, batchNumber: `SEED-${code}`, quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z"), receivedById: receiver.id },
+    });
+    await prisma.inventoryMovement.upsert({
+      where: { idempotencyKey: `seed-receipt-${code}` },
+      update: {},
+      create: { productId: product.id, batchId: batch.id, actorId: receiver.id, type: "receipt", quantityDelta: quantity, sourceType: "stock_receipt", sourceId: batch.id, idempotencyKey: `seed-receipt-${code}`, reason: "Complete seed consumable receipt" },
+    });
+  }
+
+  for (const [code, name, category, price, quantity, doses, intervalDays, governmentProvided, minimumAgeYears, maximumAgeYears] of vaccines) {
+    const product = await prisma.inventoryProduct.upsert({
+      where: { code },
+      update: { name, category, price, active: true, governmentProvided, totalRequiredDoses: doses, intervalDays, minimumAgeYears, maximumAgeYears },
+      create: { code, name, description: `${name} vaccine`, category, type: "vaccine", dosage: "", form: "vaccine", price, active: true, governmentProvided, totalRequiredDoses: doses, intervalDays, minimumAgeYears, maximumAgeYears },
+    });
+    const batch = await prisma.inventoryBatch.upsert({
+      where: { productId_batchNumber: { productId: product.id, batchNumber: `SEED-${code}` } },
+      update: { quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z") },
+      create: { productId: product.id, batchNumber: `SEED-${code}`, quantityOnHand: quantity, expiresAt: new Date("2027-12-31T00:00:00.000Z"), receivedById: receiver.id },
+    });
+    await prisma.inventoryMovement.upsert({
+      where: { idempotencyKey: `seed-receipt-${code}` },
+      update: {},
+      create: { productId: product.id, batchId: batch.id, actorId: receiver.id, type: "receipt", quantityDelta: quantity, sourceType: "stock_receipt", sourceId: batch.id, idempotencyKey: `seed-receipt-${code}`, reason: "Complete seed vaccine receipt" },
+    });
+  }
+
+  const wards = [
+    { name: "General Ward", code: "GENERAL", location: "Block A", beds: [
+      { bedNumber: "101", type: "Standard", dailyRate: 5000 },
+      { bedNumber: "102", type: "Standard", dailyRate: 5000 },
+      { bedNumber: "103", type: "Standard", dailyRate: 5000 },
+    ] },
+    { name: "Private Ward", code: "PRIVATE", location: "Block B", beds: [
+      { bedNumber: "104", type: "Private", dailyRate: 8000 },
+      { bedNumber: "105", type: "Private", dailyRate: 8000 },
+    ] },
+    { name: "ICU", code: "ICU", location: "Block C", beds: [
+      { bedNumber: "201", type: "ICU", dailyRate: 15000 },
+      { bedNumber: "202", type: "ICU", dailyRate: 15000 },
+    ] },
+  ];
+  for (const wardSeed of wards) {
+    const ward = await prisma.ward.upsert({
+      where: { code: wardSeed.code },
+      update: { name: wardSeed.name, location: wardSeed.location, active: true },
+      create: { name: wardSeed.name, code: wardSeed.code, location: wardSeed.location, active: true },
+    });
+    for (const bedSeed of wardSeed.beds) {
+      await prisma.bed.upsert({
+        where: { wardId_bedNumber: { wardId: ward.id, bedNumber: bedSeed.bedNumber } },
+        update: { type: bedSeed.type, dailyRate: bedSeed.dailyRate },
+        create: { wardId: ward.id, bedNumber: bedSeed.bedNumber, type: bedSeed.type, dailyRate: bedSeed.dailyRate, status: "available" },
+      });
+    }
+  }
+}
+
 async function seed() {
   if (process.env.ALLOW_DEMO_SEED !== "true") {
     throw new Error("This demo seed clears all existing application data. Set ALLOW_DEMO_SEED=true to confirm the reset.");
@@ -1048,6 +1275,7 @@ async function seed() {
   await resetDatabase();
   const { staffByUsername, providerIdByName } = await seedMasterData();
   await seedDemoRecords(staffByUsername, providerIdByName);
+  await seedInventoryAndWards();
   console.info(`Demo login: ${DEMO_ADMIN_USERNAME} / ${DEMO_PASSWORD}`);
   console.info("All seeded staff usernames use the same demo password.");
 }

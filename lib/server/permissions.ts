@@ -1,5 +1,5 @@
 import "server-only";
-import type { StaffRole } from "@/lib/data/staff";
+import type { StaffRole } from "@/lib/client/types/domain";
 import { ApiError } from "@/lib/server/api";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 
