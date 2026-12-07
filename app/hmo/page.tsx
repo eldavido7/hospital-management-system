@@ -91,7 +91,7 @@ export default function HMOPage() {
       <div className="space-y-6">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">HMO Authorization Desk</h1>
-          <p className="text-muted-foreground">Review pre-service encounter and laboratory authorizations. Claims and settlement are Phase 6.</p>
+          <p className="text-muted-foreground">Review pre-service encounter and laboratory authorizations. Post-service claims are handled on the HMO Claims Desk.</p>
         </div>
 
         <div className="relative max-w-md">

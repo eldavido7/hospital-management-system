@@ -15,6 +15,45 @@ type HmoStore = {
   decideVisit: (visitNumber: string, decision: "approve" | "deny", reason: string) => Promise<void>;
   decideLabItems: (input: { requestNumber: string; decision: "approve" | "reject"; reason: string; itemIds: string[] }) => Promise<void>;
   clearCache: () => void;
+  claims: HmoClaim[];
+  claimsLoaded: boolean;
+  loadClaims: (refresh?: boolean) => Promise<HmoClaim[]>;
+  createClaim: (input: { sourceType: "visit" | "lab" | "pharmacy" | "vaccination" | "inpatient"; sourceId: string }) => Promise<HmoClaim>;
+  decideClaim: (input: { claimNumber: string; decision: "approve" | "reject"; approvalCode?: string; reason?: string; itemIds: string[] }) => Promise<HmoClaim>;
+};
+
+export type HmoClaim = {
+  id: string;
+  providerId: string;
+  providerName: string;
+  patientId: string;
+  patientName: string;
+  policyNumber?: string;
+  sourceType: "visit" | "lab" | "pharmacy" | "vaccination" | "inpatient";
+  sourceId: string;
+  status: "draft" | "submitted" | "approved" | "rejected" | "cancelled";
+  approvalCode?: string;
+  approvalAmount?: number;
+  rejectionReason?: string;
+  notes?: string;
+  submittedBy?: string;
+  submittedAt?: string;
+  processedBy?: string;
+  processedAt?: string;
+  items: Array<{
+    id: string;
+    description: string;
+    quantity: number;
+    unitPrice: number;
+    submittedAmount: number;
+    approvedAmount?: number;
+    status: "submitted" | "approved" | "rejected";
+    rejectionReason?: string;
+    sourceDepartment?: string;
+    sourceId?: string;
+  }>;
+  history: Array<{ status: string; actor?: string; reason?: string; createdAt: string }>;
+  createdAt: string;
 };
 
 let cacheGeneration = 0;
@@ -32,6 +71,8 @@ function requestKey(subject: string, signature: string) {
 export const useHmoStore = create<HmoStore>((set, get) => ({
   visits: [],
   labRequests: [],
+  claims: [],
+  claimsLoaded: false,
   isLoaded: false,
   isLoading: false,
   error: null,
@@ -107,6 +148,38 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     cacheGeneration += 1;
     queueRequest = null;
     decisionKeys.clear();
-    set({ visits: [], labRequests: [], isLoaded: false, isLoading: false, error: null });
+    set({ visits: [], labRequests: [], claims: [], claimsLoaded: false, isLoaded: false, isLoading: false, error: null });
+  },
+  loadClaims: async (refresh = false) => {
+    if (get().claimsLoaded && !refresh) return get().claims;
+    set({ isLoading: true, error: null });
+    try {
+      const result = await apiRequest<{ claims: HmoClaim[] }>("/api/hmo/claims");
+      set({ claims: result.claims, claimsLoaded: true });
+      return result.claims;
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : "Unable to load HMO claims." });
+      throw error;
+    } finally {
+      set({ isLoading: false });
+    }
+  },
+  createClaim: async (input) => {
+    const key = crypto.randomUUID();
+    const { claim } = await apiRequest<{ claim: HmoClaim }>("/api/hmo/claims", {
+      method: "POST",
+      body: JSON.stringify({ ...input, idempotencyKey: key }),
+    });
+    set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)], claimsLoaded: true }));
+    return claim;
+  },
+  decideClaim: async (input) => {
+    const key = crypto.randomUUID();
+    const { claim } = await apiRequest<{ claim: HmoClaim }>(`/api/hmo/claims/${encodeURIComponent(input.claimNumber)}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ ...input, idempotencyKey: key }),
+    });
+    set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)] }));
+    return claim;
   },
 }));

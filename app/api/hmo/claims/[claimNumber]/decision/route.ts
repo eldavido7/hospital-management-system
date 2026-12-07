@@ -1,0 +1,29 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { handleApiError, readJson } from "@/lib/server/api";
+import { requireUser } from "@/lib/server/auth";
+import { assertFeatureRole } from "@/lib/server/permissions";
+import { decideHmoClaim } from "@/lib/server/hmo";
+
+const decisionSchema = z.object({
+  decision: z.enum(["approve", "reject"]),
+  approvalCode: z.string().trim().max(100).optional(),
+  reason: z.string().trim().max(1000).optional(),
+  itemIds: z.array(z.string().trim().min(1)).min(1),
+  idempotencyKey: z.uuid(),
+});
+
+type Context = { params: Promise<{ claimNumber: string }> };
+
+export async function POST(request: Request, context: Context) {
+  try {
+    const actor = await requireUser();
+    assertFeatureRole(actor, "hmoClaims");
+    const { claimNumber } = await context.params;
+    const input = await readJson(request, decisionSchema);
+    const claim = await decideHmoClaim(actor, { ...input, claimNumber });
+    return NextResponse.json({ claim });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}

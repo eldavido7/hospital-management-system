@@ -15,6 +15,7 @@ async function reserveForItem(
   input: {
     itemId?: string;
     vaccinationOrderId?: string;
+    inpatientTreatmentOrderId?: string;
     productId: string;
     quantity: Prisma.Decimal;
   },
@@ -24,6 +25,8 @@ async function reserveForItem(
       status: "reserved",
       ...(input.itemId ? { medicationOrderItemId: input.itemId } : {}),
       ...(input.vaccinationOrderId ? { vaccinationOrderId: input.vaccinationOrderId } : {}),
+      ...(input.inpatientTreatmentOrderId ? { inpatientTreatmentOrderId: input.inpatientTreatmentOrderId } : {}),
+      ...(input.inpatientTreatmentOrderId ? { inpatientTreatmentOrderId: input.inpatientTreatmentOrderId } : {}),
     },
   });
   if (existing) return;
@@ -52,6 +55,7 @@ async function reserveForItem(
         batchId: batch.id,
         medicationOrderItemId: input.itemId,
         vaccinationOrderId: input.vaccinationOrderId,
+        inpatientTreatmentOrderId: input.inpatientTreatmentOrderId,
         quantity: allocated,
       },
     });
@@ -90,9 +94,21 @@ export async function reserveVaccinationStock(
   });
 }
 
+export async function reserveInpatientTreatment(
+  tx: DbWriter,
+  input: { orderId: string; productId: string; quantity: Prisma.Decimal },
+) {
+  await lockProduct(tx, input.productId);
+  await reserveForItem(tx, {
+    inpatientTreatmentOrderId: input.orderId,
+    productId: input.productId,
+    quantity: input.quantity,
+  });
+}
+
 export async function releaseReservations(
   tx: DbWriter,
-  input: { medicationOrderId?: string; vaccinationOrderId?: string },
+  input: { medicationOrderId?: string; vaccinationOrderId?: string; inpatientTreatmentOrderId?: string },
 ) {
   const where: PrismaTypes.InventoryReservationWhereInput = {
     status: "reserved",
@@ -100,6 +116,7 @@ export async function releaseReservations(
       ? { medicationOrderItem: { orderId: input.medicationOrderId } }
       : {}),
     ...(input.vaccinationOrderId ? { vaccinationOrderId: input.vaccinationOrderId } : {}),
+    ...(input.inpatientTreatmentOrderId ? { inpatientTreatmentOrderId: input.inpatientTreatmentOrderId } : {}),
   };
   await tx.inventoryReservation.updateMany({ where, data: { status: "released" } });
 }
@@ -177,6 +194,75 @@ export async function consumeMedicationReservations(
   }
   if (remaining.gt(0)) {
     throw new ApiError(409, "The order does not have enough reserved stock for this fulfillment.", "INSUFFICIENT_RESERVED_STOCK");
+  }
+}
+
+export async function consumeInpatientTreatmentReservations(
+  tx: DbWriter,
+  input: {
+    orderId: string;
+    productId: string;
+    quantity: Prisma.Decimal;
+    actorId: string;
+    orderNumber: string;
+    idempotencyKey: string;
+  },
+) {
+  const prior = await tx.inventoryMovement.findMany({
+    where: { idempotencyKey: { startsWith: `${input.idempotencyKey}:` } },
+    select: { sourceId: true, quantityDelta: true },
+  });
+  if (prior.length) {
+    const priorTotal = prior.reduce((total, movement) => total.add(movement.quantityDelta), new Prisma.Decimal(0));
+    if (prior.some((movement) => movement.sourceId !== input.orderId) || !priorTotal.equals(input.quantity.neg())) {
+      throw new ApiError(409, "This inventory request key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+    }
+    return;
+  }
+  await lockProduct(tx, input.productId);
+  const reservations = await tx.inventoryReservation.findMany({
+    where: { inpatientTreatmentOrderId: input.orderId, status: "reserved" },
+    orderBy: [{ batch: { expiresAt: { sort: "asc", nulls: "last" } } }, { createdAt: "asc" }],
+  });
+  let remaining = input.quantity;
+  for (const reservation of reservations) {
+    if (remaining.lte(0)) break;
+    await tx.$queryRaw`SELECT "id" FROM "inventory_batches" WHERE "id" = ${reservation.batchId} FOR UPDATE`;
+    const currentReservation = await tx.inventoryReservation.findUniqueOrThrow({ where: { id: reservation.id } });
+    const batch = await tx.inventoryBatch.findUniqueOrThrow({ where: { id: reservation.batchId } });
+    if (batch.expiresAt && batch.expiresAt < new Date()) {
+      throw new ApiError(409, "Reserved inpatient inventory has expired.", "RESERVED_STOCK_EXPIRED");
+    }
+    const consumed = Prisma.Decimal.min(currentReservation.quantity, remaining);
+    const updatedBatch = await tx.inventoryBatch.updateMany({
+      where: { id: reservation.batchId, quantityOnHand: { gte: consumed } },
+      data: { quantityOnHand: { decrement: consumed } },
+    });
+    if (updatedBatch.count !== 1) {
+      throw new ApiError(409, "Reserved inpatient inventory changed. Refresh and retry.", "STOCK_RESERVATION_CHANGED");
+    }
+    if (currentReservation.quantity.equals(consumed)) {
+      await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { status: "fulfilled" } });
+    } else {
+      await tx.inventoryReservation.update({ where: { id: reservation.id }, data: { quantity: { decrement: consumed } } });
+    }
+    await tx.inventoryMovement.create({
+      data: {
+        productId: input.productId,
+        batchId: reservation.batchId,
+        actorId: input.actorId,
+        type: "administer",
+        quantityDelta: consumed.neg(),
+        sourceType: "inpatient_treatment_order",
+        sourceId: input.orderId,
+        idempotencyKey: `${input.idempotencyKey}:${reservation.id}`,
+        reason: `Inpatient administration for ${input.orderNumber}`,
+      },
+    });
+    remaining = remaining.sub(consumed);
+  }
+  if (remaining.gt(0)) {
+    throw new ApiError(409, "The inpatient treatment order does not have enough reserved stock.", "INSUFFICIENT_RESERVED_STOCK");
   }
 }
 

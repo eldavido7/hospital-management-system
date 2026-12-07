@@ -1,263 +1,63 @@
 "use client";
-import { MainLayout } from "@/components/layout/main-layout";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import {
-  inpatientStats,
-  rooms,
-  inpatients,
-} from "@/lib/data/inpatient-dummy-data";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-  Legend,
-} from "recharts";
-import {
-  ArrowRight,
-  BedDouble,
-  Users,
-  Calendar,
-  TrendingUp,
-} from "lucide-react";
+import { MainLayout } from "@/components/layout/main-layout";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/use-toast";
+import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
+import { ArrowRight, BedDouble, RefreshCw, Users } from "lucide-react";
 
 export default function InpatientDashboard() {
   const router = useRouter();
+  const { toast } = useToast();
+  const { admissions, beds, stats, isLoaded, isLoading, error, load } = useInpatientStore();
 
-  // Prepare data for room type distribution chart
-  const roomTypeData = [
-    {
-      name: "Standard",
-      value: rooms.filter((room) => room.type === "Standard").length,
-    },
-    {
-      name: "Private",
-      value: rooms.filter((room) => room.type === "Private").length,
-    },
-    { name: "ICU", value: rooms.filter((room) => room.type === "ICU").length },
-  ];
-
-  // Prepare data for occupancy by room type chart
-  const occupancyByTypeData = [
-    {
-      name: "Standard",
-      occupied: rooms.filter(
-        (room) => room.type === "Standard" && room.occupied
-      ).length,
-      available: rooms.filter(
-        (room) => room.type === "Standard" && !room.occupied
-      ).length,
-    },
-    {
-      name: "Private",
-      occupied: rooms.filter((room) => room.type === "Private" && room.occupied)
-        .length,
-      available: rooms.filter(
-        (room) => room.type === "Private" && !room.occupied
-      ).length,
-    },
-    {
-      name: "ICU",
-      occupied: rooms.filter((room) => room.type === "ICU" && room.occupied)
-        .length,
-      available: rooms.filter((room) => room.type === "ICU" && !room.occupied)
-        .length,
-    },
-  ];
-
-  // Prepare data for diagnosis distribution
-  const diagnosisData = inpatients.reduce((acc, patient) => {
-    const existingDiagnosis = acc.find(
-      (item) => item.name === patient.diagnosis
-    );
-    if (existingDiagnosis) {
-      existingDiagnosis.value += 1;
-    } else {
-      acc.push({ name: patient.diagnosis, value: 1 });
-    }
-    return acc;
-  }, [] as { name: string; value: number }[]);
-
-  // Colors for pie charts
-  const COLORS = ["#0088FE", "#00C49F", "#FFBB28", "#FF8042", "#8884D8"];
+  useEffect(() => {
+    void load().catch((loadError) => toast({
+      title: "Unable to load inpatient dashboard",
+      description: loadError instanceof Error ? loadError.message : "Please retry.",
+      variant: "destructive",
+    }));
+  }, [load, toast]);
 
   return (
     <MainLayout>
-      <div className="container mx-auto p-4">
-        <div className="flex justify-between items-center mb-6">
-          <h1 className="text-2xl font-bold">Inpatient Dashboard</h1>
-          <Button onClick={() => router.push("/inpatient/patients")}>
-            View Admitted Patients
-            <ArrowRight className="ml-2 h-4 w-4" />
-          </Button>
+      <div className="space-y-6">
+        <div className="flex items-center justify-between gap-3">
+          <div><h1 className="text-3xl font-bold tracking-tight">Inpatient Dashboard</h1><p className="text-muted-foreground">Persisted admissions, bed occupancy, observations and treatment records.</p></div>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => void load(true)} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button>
+            <Button onClick={() => router.push("/inpatient/patients")}>Admitted Patients <ArrowRight className="ml-2 h-4 w-4" /></Button>
+          </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-sm font-medium text-muted-foreground block">
-                    Total Beds
-                  </span>
-                  <h3 className="text-2xl font-bold">
-                    {inpatientStats.totalBeds}
-                  </h3>
-                </div>
-                <div className="p-2 bg-blue-100 rounded-full">
-                  <BedDouble className="h-6 w-6 text-blue-600" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-sm font-medium text-muted-foreground block">
-                    Occupancy Rate
-                  </span>
-                  <h3 className="text-2xl font-bold">
-                    {inpatientStats.occupancyRate.toFixed(1)}%
-                  </h3>
-                </div>
-                <div className="p-2 bg-green-100 rounded-full">
-                  <TrendingUp className="h-6 w-6 text-green-600" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-sm font-medium text-muted-foreground block">
-                    Current Inpatients
-                  </span>
-                  <h3 className="text-2xl font-bold">{inpatients.length}</h3>
-                </div>
-                <div className="p-2 bg-purple-100 rounded-full">
-                  <Users className="h-6 w-6 text-purple-600" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-sm font-medium text-muted-foreground block">
-                    Avg. Length of Stay
-                  </span>
-                  <h3 className="text-2xl font-bold">
-                    {inpatientStats.averageLengthOfStay} days
-                  </h3>
-                </div>
-                <div className="p-2 bg-amber-100 rounded-full">
-                  <Calendar className="h-6 w-6 text-amber-600" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" onClick={() => void load(true)}>Retry</Button></div>}
+        {isLoading && !isLoaded && <p className="text-sm text-muted-foreground">Loading inpatient data...</p>}
+        <div className="grid gap-4 md:grid-cols-3">
+          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Total beds</CardTitle></CardHeader><CardContent className="flex items-center justify-between text-2xl font-bold"><span>{stats.totalBeds}</span><BedDouble className="h-6 w-6 text-muted-foreground" /></CardContent></Card>
+          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Occupied beds</CardTitle></CardHeader><CardContent className="flex items-center justify-between text-2xl font-bold"><span>{stats.occupiedBeds}</span><Users className="h-6 w-6 text-muted-foreground" /></CardContent></Card>
+          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Occupancy</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{stats.occupancyRate.toFixed(1)}%</CardContent></Card>
         </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-1 gap-6 mb-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Room Occupancy by Type</CardTitle>
-              <CardDescription>
-                Current distribution of occupied and available beds
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="h-80">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={occupancyByTypeData}
-                    margin={{ top: 20, right: 30, left: 20, bottom: 5 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="name" />
-                    <YAxis />
-                    <Tooltip />
-                    <Legend />
-                    <Bar
-                      dataKey="occupied"
-                      stackId="a"
-                      fill="#0088FE"
-                      name="Occupied"
-                    />
-                    <Bar
-                      dataKey="available"
-                      stackId="a"
-                      fill="#00C49F"
-                      name="Available"
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-
-        <div className="grid grid-cols-1 gap-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Recent Admissions</CardTitle>
-              <CardDescription>
-                Patients admitted in the last 7 days
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b">
-                      <th className="text-left py-3 px-4">Patient</th>
-                      <th className="text-left py-3 px-4">Room</th>
-                      <th className="text-left py-3 px-4">Diagnosis</th>
-                      <th className="text-left py-3 px-4">Doctor</th>
-                      <th className="text-left py-3 px-4">Admission Date</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {inpatients.slice(0, 5).map((patient) => (
-                      <tr
-                        key={patient.id}
-                        className="border-b hover:bg-muted/50"
-                      >
-                        <td className="py-3 px-4">{patient.name}</td>
-                        <td className="py-3 px-4">{patient.roomNumber}</td>
-                        <td className="py-3 px-4">{patient.diagnosis}</td>
-                        <td className="py-3 px-4">{patient.doctor}</td>
-                        <td className="py-3 px-4">
-                          {patient.admissionDate.toLocaleDateString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <Card>
+          <CardHeader><CardTitle>Recent admissions</CardTitle><CardDescription>Active admissions with persistent bed assignments.</CardDescription></CardHeader>
+          <CardContent className="space-y-2">
+            {isLoaded && admissions.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No active admissions.</p>}
+            {admissions.slice(0, 10).map((admission) => (
+              <button key={admission.id} type="button" onClick={() => router.push(`/inpatient/room/${admission.id}`)} className="flex w-full items-center justify-between rounded border p-3 text-left hover:bg-muted/50">
+                <div><strong>{admission.patientName}</strong><p className="text-sm text-muted-foreground">{admission.id} · {admission.bed.wardName} {admission.bed.number} · {admission.diagnosis || "No diagnosis"}</p></div>
+                <span className="text-sm text-muted-foreground">{new Date(admission.admittedAt).toLocaleDateString()}</span>
+              </button>
+            ))}
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Bed availability</CardTitle></CardHeader>
+          <CardContent className="grid gap-2 md:grid-cols-3">
+            {beds.map((bed) => <div key={bed.id} className="rounded border p-3"><div className="flex justify-between"><strong>{bed.wardName} · {bed.number}</strong><span className="text-sm capitalize">{bed.status}</span></div><p className="text-sm text-muted-foreground">{bed.type} · ₦{bed.dailyRate.toLocaleString()} / day</p></div>)}
+            {isLoaded && beds.length === 0 && !error && <p className="text-sm text-muted-foreground">No wards or beds have been seeded.</p>}
+          </CardContent>
+        </Card>
       </div>
     </MainLayout>
   );

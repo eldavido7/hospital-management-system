@@ -42,10 +42,13 @@ export const featureRoles = {
   vaccinationAdministration: ["super_admin", "manager", "injection_room"],
   vaccinationHistory: ["super_admin", "manager", "doctor", "vitals", "injection_room", "registration", "records_officer"],
   hmoDesk: ["super_admin", "manager", "hmo_desk"],
+  hmoClaims: ["super_admin", "manager", "hmo_desk", "hmo_admin"],
   reports: ["super_admin", "manager", "records_officer", "hmo_admin"],
   settings: ["super_admin", "manager"],
   vaccinations: ["super_admin", "manager", "registration", "injection_room"],
   inpatient: ["super_admin", "manager", "injection_room", "doctor"],
+  inpatientObservations: ["super_admin", "manager", "vitals", "doctor"],
+  inpatientTreatment: ["super_admin", "manager", "doctor", "pharmacist", "injection_room"],
 } as const satisfies Record<string, readonly StaffRole[]>;
 
 export function assertFeatureRole<K extends keyof typeof featureRoles>(
