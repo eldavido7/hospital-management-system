@@ -21,6 +21,7 @@ import { useToast } from "@/components/ui/use-toast";
 import {
   ArrowLeft,
   CreditCard,
+  Loader2,
   Printer,
   Receipt,
   Search,
@@ -45,16 +46,19 @@ export default function BillingPage() {
   const searchParams = useSearchParams();
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<"payment" | "cancel" | "exit" | null>(null);
   const [selectedBill, setSelectedBill] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [paymentMethod, setPaymentMethod] = useState<
     "cash" | "card" | "transfer" | "balance"
   >("cash");
+  const [dosePaymentMode, setDosePaymentMode] = useState<"all" | "doses">("all");
+  const [dosePayments, setDosePayments] = useState<Record<string, string>>({});
   const [paymentReference, setPaymentReference] = useState("");
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage] = useState(4);
+  const [itemsPerPage] = useState(5);
 
   const bills = useBillingStore((state) => state.bills);
   const pendingBills = useBillingStore((state) => state.pendingBills);
@@ -63,13 +67,16 @@ export default function BillingPage() {
   const dashboardLoaded = useBillingStore((state) => state.dashboardLoaded);
   const billingError = useBillingStore((state) => state.error);
   const account = useBillingStore((state) => state.account);
-  const accountLoadingPatient = useBillingStore((state) => state.accountLoadingPatient);
+  const accountLoadingPatient = useBillingStore(
+    (state) => state.accountLoadingPatient,
+  );
   const getBillById = useBillingStore((state) => state.getBillById);
   const loadDashboard = useBillingStore((state) => state.loadDashboard);
   const loadBill = useBillingStore((state) => state.loadBill);
   const loadAccount = useBillingStore((state) => state.loadAccount);
   const payBill = useBillingStore((state) => state.payBill);
   const cancelBill = useBillingStore((state) => state.cancelBill);
+  const closeVisitForPatientExit = useBillingStore((state) => state.closeVisitForPatientExit);
 
   useEffect(() => {
     if (!debouncedSearchTerm) {
@@ -78,8 +85,9 @@ export default function BillingPage() {
     }
     const suggestions = bills
       .filter((bill) =>
-        [bill.patientName, bill.patientId, bill.id]
-          .some((value) => value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()))
+        [bill.patientName, bill.patientId, bill.id].some((value) =>
+          value.toLowerCase().includes(debouncedSearchTerm.toLowerCase()),
+        ),
       )
       .map((bill) => bill.id)
       .slice(0, 5);
@@ -97,27 +105,56 @@ export default function BillingPage() {
       if (cachedBill) {
         setSelectedBill(billId);
         setPaymentReference("");
+        setDosePayments({});
+        setDosePaymentMode("all");
       } else if (dashboardLoaded) {
-        loadBill(billId).then(() => setSelectedBill(billId)).catch(() => undefined);
+        loadBill(billId)
+          .then(() => setSelectedBill(billId))
+          .catch(() => undefined);
       }
     }
   }, [searchParams, bills, dashboardLoaded, getBillById, loadBill]);
 
   const selectedBillData = selectedBill ? getBillById(selectedBill) : undefined;
   useEffect(() => {
-    if (selectedBillData?.patientType === "cash") {
+    if (selectedBillData?.canUseAccountBalance) {
       loadAccount(selectedBillData.patientId).catch(() => undefined);
     }
-  }, [selectedBillData?.patientId, selectedBillData?.patientType, loadAccount]);
+  }, [selectedBillData?.patientId, selectedBillData?.canUseAccountBalance, loadAccount]);
   useEffect(() => {
-    if (selectedBillData?.patientType === "hmo" && paymentMethod === "balance") {
+    if (!selectedBillData?.canUseAccountBalance && paymentMethod === "balance") {
       setPaymentMethod("cash");
     }
-  }, [paymentMethod, selectedBillData?.patientType]);
-  const currentPatient = selectedBillData?.patientType === "cash"
-    ? { patientType: "cash", balance: account?.patientNumber === selectedBillData.patientId ? account.balance : 0 }
-    : null;
-  const accountReady = !!selectedBillData && account?.patientNumber === selectedBillData.patientId;
+  }, [paymentMethod, selectedBillData?.canUseAccountBalance]);
+  const currentPatient =
+    selectedBillData?.canUseAccountBalance
+      ? {
+          patientType: selectedBillData.patientType,
+          balance:
+            account?.patientNumber === selectedBillData.patientId
+              ? account.balance
+              : 0,
+        }
+      : null;
+  const partialPaymentAmount = selectedBillData?.doseItems.reduce((sum, item) => {
+    const doses = Number(dosePayments[item.id] ?? 0);
+    const itemAmount = Number.isInteger(doses) && doses > 0
+      ? item.additionalDoseAmount * doses + (item.dosesPaid === 0 ? item.firstDoseAmount - item.additionalDoseAmount : 0)
+      : 0;
+    return sum + Math.round((itemAmount + Number.EPSILON) * 100) / 100;
+  }, 0) ?? 0;
+  const invalidDoseAllocation = dosePaymentMode === "doses" && !!selectedBillData?.doseItems.some((item) => {
+    const rawDoses = dosePayments[item.id] ?? "0";
+    const doses = Number(rawDoses);
+    return !Number.isInteger(doses) || doses < 0 || doses > item.dosesOrdered - item.dosesPaid;
+  });
+  const selectedPaymentAmount = dosePaymentMode === "doses"
+    ? partialPaymentAmount
+    : paymentMethod === "balance"
+      ? Math.min(selectedBillData?.balanceDue ?? 0, currentPatient?.balance ?? 0)
+      : (selectedBillData?.balanceDue ?? 0);
+  const accountReady =
+    !!selectedBillData && account?.patientNumber === selectedBillData.patientId;
 
   // Pagination functions
   const paginateBills = (billList: string[]) => {
@@ -178,47 +215,151 @@ export default function BillingPage() {
   const handleViewBill = (billId: string) => {
     setSelectedBill(billId);
     setPaymentReference("");
+    setDosePayments({});
+    setDosePaymentMode("all");
   };
 
   const handleProcessPayment = async () => {
     if (!selectedBill) return;
-    if (paymentMethod !== "cash" && paymentMethod !== "balance" && !paymentReference.trim()) {
-      toast({ title: "Payment reference required", description: "Enter the reference from the external POS or transfer.", variant: "destructive" });
+    if (
+      paymentMethod !== "cash" &&
+      paymentMethod !== "balance" &&
+      !paymentReference.trim()
+    ) {
+      toast({
+        title: "Payment reference required",
+        description: "Enter the reference from the external POS or transfer.",
+        variant: "destructive",
+      });
       return;
     }
     setIsSubmitting(true);
+    setSubmittingAction("payment");
     try {
-      const paid = await payBill(selectedBill, paymentMethod, paymentReference.trim() || undefined);
+      const selectedDoseAllocations = dosePaymentMode === "doses"
+        ? Object.entries(dosePayments).map(([itemId, value]) => ({ itemId, doses: Number(value) })).filter((item) => Number.isInteger(item.doses) && item.doses > 0)
+        : undefined;
+      if (dosePaymentMode === "doses" && !selectedDoseAllocations?.length) {
+        toast({ title: "Select doses to pay for", description: "Choose at least one unpaid dose before processing this payment.", variant: "destructive" });
+        setIsSubmitting(false);
+        return;
+      }
+      if (invalidDoseAllocation || (paymentMethod === "balance" && (!accountReady || selectedPaymentAmount <= 0 || (currentPatient?.balance ?? 0) < selectedPaymentAmount))) {
+        toast({ title: "Payment amount is not available", description: "Review the selected doses and the available patient account balance.", variant: "destructive" });
+        setIsSubmitting(false);
+        return;
+      }
+      const paid = await payBill(
+        selectedBill,
+        paymentMethod,
+        paymentReference.trim() || undefined,
+        selectedDoseAllocations,
+      );
       setPaymentReference("");
-      toast({ title: "Payment recorded", description: `Receipt ${paid.receiptNumber ?? paid.id} generated for ?${paid.total.toLocaleString()}.` });
+      toast({
+        title: paid.status === "paid"
+          ? "Bill fully paid"
+          : paymentMethod === "balance"
+            ? "Account balance applied"
+            : "Dose payment recorded",
+        description: paid.status === "paid"
+          ? `Receipt ${paid.receiptNumber ?? paid.id} generated.`
+          : `₦${paid.lastPaymentAmount.toLocaleString()} recorded; ₦${paid.balanceDue.toLocaleString()} remains on ${paid.id}.`,
+      });
+      if (paid.canUseAccountBalance) {
+        try {
+          await loadAccount(paid.patientId, true);
+        } catch (error) {
+          toast({
+            title: "Payment recorded, but balance could not refresh",
+            description: error instanceof Error ? error.message : "Reload the patient's account before the next payment.",
+            variant: "destructive",
+          });
+        }
+      }
+      setDosePayments({});
+      setDosePaymentMode("all");
     } catch (error) {
-      toast({ title: "Payment processing failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: "Payment processing failed",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handleCancelBill = async () => {
     if (!selectedBill) return;
-    const reason = window.prompt("Enter a reason for cancelling this bill:")?.trim();
+    const reason = window
+      .prompt("Enter a reason for cancelling this bill:")
+      ?.trim();
     if (!reason) return;
     setIsSubmitting(true);
+    setSubmittingAction("cancel");
     try {
       const cancelled = await cancelBill(selectedBill, reason);
-      toast({ title: "Bill cancelled", description: `Bill #${cancelled.id} has been cancelled.` });
+      toast({
+        title: "Bill cancelled",
+        description: `Bill #${cancelled.id} has been cancelled.`,
+      });
     } catch (error) {
-      toast({ title: "Failed to cancel bill", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+      toast({
+        title: "Failed to cancel bill",
+        description:
+          error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
     } finally {
       setIsSubmitting(false);
+      setSubmittingAction(null);
+    }
+  };
+
+  const handlePatientLeft = async () => {
+    if (!selectedBillData?.visitNumber) return;
+    const reason = window.prompt(
+      "Reason for closing this visit after the patient left:",
+      "Patient left before completion - unused paid items credited to balance",
+    )?.trim();
+    if (!reason) return;
+    setIsSubmitting(true);
+    setSubmittingAction("exit");
+    try {
+      const result = await closeVisitForPatientExit(selectedBillData.visitNumber, reason);
+      setSelectedBill(null);
+      toast({
+        title: result.status === "completed" ? "Visit closed" : "Visit cancelled",
+        description: result.creditedAmount > 0
+          ? `₦${result.creditedAmount.toLocaleString()} was credited to ${result.patientNumber}'s balance.`
+          : `No unused paid items were eligible for balance credit.`,
+      });
+      try {
+        await loadDashboard(true);
+      } catch (error) {
+        toast({
+          title: "Visit closed, but billing could not refresh",
+          description: error instanceof Error ? error.message : "Refresh the page to see the updated bill status.",
+          variant: "destructive",
+        });
+      }
+    } catch (error) {
+      toast({
+        title: "Unable to close visit",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handlePrintReceipt = () => {
-    // In a real app, this would trigger a print function
-    toast({
-      title: "Printing receipt",
-      description: "The receipt is being sent to the printer.",
-    });
+    window.print();
   };
 
   // Get bill IDs for each category
@@ -234,8 +375,12 @@ export default function BillingPage() {
       if (!bill) return false;
 
       return (
-        bill.patientName.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
-        bill.patientId.toLowerCase().includes(debouncedSearchTerm.toLowerCase()) ||
+        bill.patientName
+          .toLowerCase()
+          .includes(debouncedSearchTerm.toLowerCase()) ||
+        bill.patientId
+          .toLowerCase()
+          .includes(debouncedSearchTerm.toLowerCase()) ||
         bill.id.toLowerCase().includes(debouncedSearchTerm.toLowerCase())
       );
     });
@@ -250,6 +395,7 @@ export default function BillingPage() {
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(e.target.value);
     setSearchSuggestions([]);
+    setCurrentPage(1);
   };
 
   // Handle selecting a suggestion
@@ -369,12 +515,8 @@ export default function BillingPage() {
                               </Badge>
                             </div>
                             <p className="text-sm mb-1">Date: {bill.date}</p>
-                            <p className="text-sm mb-3">
-                              Amount: ₦
-                              {(() => {
-                                return bill.total.toLocaleString();
-                              })()}
-                            </p>
+                            <p className="text-sm mb-1">Balance due: ₦{bill.balanceDue.toLocaleString()}</p>
+                            {bill.paidAmount > 0 && <p className="text-sm mb-3">Paid so far: ₦{bill.paidAmount.toLocaleString()}</p>}
                             <Button
                               className="w-full"
                               onClick={() => handleViewBill(billId)}
@@ -425,8 +567,7 @@ export default function BillingPage() {
                               Date: {bill.paymentDate}
                             </p>
                             <p className="text-sm mb-1">
-                              Amount: ₦
-                              {bill.total.toLocaleString()}
+                              Amount: ₦{bill.total.toLocaleString()}
                             </p>
                             <p className="text-sm mb-1 capitalize">
                               Method: {bill.paymentMethod}
@@ -483,8 +624,7 @@ export default function BillingPage() {
                             </div>
                             <p className="text-sm mb-1">Date: {bill.date}</p>
                             <p className="text-sm mb-3">
-                              Amount: ₦
-                              {bill.total.toLocaleString()}
+                              Amount: ₦{bill.total.toLocaleString()}
                             </p>
                             <Button
                               className="w-full"
@@ -506,7 +646,7 @@ export default function BillingPage() {
 
           <div className="lg:col-span-2">
             {selectedBill ? (
-              <Card>
+              <Card className="printable-receipt">
                 <CardHeader>
                   <div className="flex justify-between items-center">
                     <div>
@@ -523,6 +663,7 @@ export default function BillingPage() {
                     </div>
                     <div className="flex items-center space-x-2">
                       <Button
+                        data-print-hidden="true"
                         variant="outline"
                         size="sm"
                         onClick={() => setSelectedBill(null)}
@@ -566,8 +707,8 @@ export default function BillingPage() {
                                 bill.status === "paid"
                                   ? "bg-green-50 text-green-800"
                                   : bill.status === "cancelled"
-                                  ? "bg-red-50 text-red-800"
-                                  : "bg-blue-50 text-blue-800"
+                                    ? "bg-red-50 text-red-800"
+                                    : "bg-blue-50 text-blue-800"
                               }
                             >
                               {bill.status.charAt(0).toUpperCase() +
@@ -578,7 +719,9 @@ export default function BillingPage() {
 
                         {bill.patientPayConsentReason ? (
                           <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-                            <p className="font-medium">Patient-pay conversion - consent recorded</p>
+                            <p className="font-medium">
+                              Patient-pay conversion - consent recorded
+                            </p>
                             <p>Reason: {bill.patientPayConsentReason}</p>
                           </div>
                         ) : null}
@@ -599,6 +742,10 @@ export default function BillingPage() {
                                   Total (₦)
                                 </TableHead>
                               </TableRow>
+                              {bill.paidAmount > 0 && <>
+                                <TableRow><TableCell colSpan={3} className="text-right">Paid to date</TableCell><TableCell className="text-right">₦{bill.paidAmount.toLocaleString()}</TableCell></TableRow>
+                                {bill.balanceDue > 0 && <TableRow><TableCell colSpan={3} className="text-right font-semibold">Balance due</TableCell><TableCell className="text-right font-semibold">₦{bill.balanceDue.toLocaleString()}</TableCell></TableRow>}
+                              </>}
                             </TableHeader>
                             <TableBody>
                               {bill.items.map((item) => (
@@ -621,12 +768,27 @@ export default function BillingPage() {
                               {bill.discountAmount > 0 && (
                                 <>
                                   <TableRow>
-                                    <TableCell colSpan={3} className="text-right font-medium">Subtotal</TableCell>
-                                    <TableCell className="text-right font-medium">NGN {bill.subtotal.toLocaleString()}</TableCell>
+                                    <TableCell
+                                      colSpan={3}
+                                      className="text-right font-medium"
+                                    >
+                                      Subtotal
+                                    </TableCell>
+                                    <TableCell className="text-right font-medium">
+                                      NGN {bill.subtotal.toLocaleString()}
+                                    </TableCell>
                                   </TableRow>
                                   <TableRow>
-                                    <TableCell colSpan={3} className="text-right text-green-600">Staff Discount ({bill.discount}%)</TableCell>
-                                    <TableCell className="text-right text-green-600">-NGN {bill.discountAmount.toLocaleString()}</TableCell>
+                                    <TableCell
+                                      colSpan={3}
+                                      className="text-right text-green-600"
+                                    >
+                                      Staff Discount ({bill.discount}%)
+                                    </TableCell>
+                                    <TableCell className="text-right text-green-600">
+                                      -NGN{" "}
+                                      {bill.discountAmount.toLocaleString()}
+                                    </TableCell>
                                   </TableRow>
                                 </>
                               )}
@@ -639,15 +801,14 @@ export default function BillingPage() {
                                   Total
                                 </TableCell>
                                 <TableCell className="text-right font-semibold">
-                                  ₦
-                                  {bill.total.toLocaleString()}
+                                  ₦{bill.total.toLocaleString()}
                                 </TableCell>
                               </TableRow>
                             </TableBody>
                           </Table>
                         </div>
 
-                        {bill.status === "paid" && (
+                        {bill.paidAmount > 0 && (
                           <div className="p-4 bg-white rounded-md">
                             <h3 className="text-lg font-semibold mb-2">
                               Payment Information
@@ -669,6 +830,12 @@ export default function BillingPage() {
                               </div>
                               <div>
                                 <p className="text-sm text-muted-foreground">
+                                  Receipt Number
+                                </p>
+                                <p>{bill.receiptNumber ?? bill.id}</p>
+                              </div>
+                              <div>
+                                <p className="text-sm text-muted-foreground">
                                   Payment Date
                                 </p>
                                 <p>{bill.paymentDate}</p>
@@ -677,10 +844,7 @@ export default function BillingPage() {
                                 <p className="text-sm text-muted-foreground">
                                   Amount Paid
                                 </p>
-                                <p>
-                                  ₦
-                                  {bill.total.toLocaleString()}
-                                </p>
+                                <p>₦{bill.paidAmount.toLocaleString()}</p>
                               </div>
                               {bill.processedBy && (
                                 <div>
@@ -696,10 +860,30 @@ export default function BillingPage() {
 
                         {bill.status === "pending" && (
                           <div className="space-y-4 p-4 bg-gray-800 text-gray-100 rounded-md">
+                            {bill.canUseAccountBalance && bill.doseItems.length > 0 && (
+                              <div className="space-y-3 rounded-md border border-gray-600 p-3">
+                                <h3 className="font-semibold">Pharmacy payment choice</h3>
+                                <RadioGroup disabled={isSubmitting} value={dosePaymentMode} onValueChange={(value) => setDosePaymentMode(value as "all" | "doses")} className="flex flex-col gap-2">
+                                  <label className="flex items-center gap-2"><RadioGroupItem value="all" id="pay-all-doses" /><span>Pay full remaining balance (all items and doses)</span></label>
+                                  <label className="flex items-center gap-2"><RadioGroupItem value="doses" id="pay-selected-doses" /><span>Pay for selected injection doses only</span></label>
+                                </RadioGroup>
+                                {dosePaymentMode === "doses" && <div className="space-y-2">
+                                  {bill.doseItems.map((item) => {
+                                    const unpaid = item.dosesOrdered - item.dosesPaid;
+                                    return <label key={item.id} className="grid grid-cols-[1fr_100px] items-center gap-3 text-sm">
+                                      <span>{item.name} · {item.dosesPaid}/{item.dosesOrdered} paid · First dose ₦{item.firstDoseAmount.toLocaleString()} / additional ₦{item.additionalDoseAmount.toLocaleString()}</span>
+                                      <Input aria-label={`Doses to pay for ${item.name}`} type="number" min="0" max={unpaid} step="1" value={dosePayments[item.id] ?? "0"} disabled={isSubmitting || unpaid <= 0} onChange={(event) => setDosePayments((current) => ({ ...current, [item.id]: event.target.value }))} />
+                                    </label>;
+                                  })}
+                                  <p className="text-sm font-semibold">This payment: ₦{partialPaymentAmount.toLocaleString()} · Remaining balance: ₦{Math.max(0, bill.balanceDue - partialPaymentAmount).toLocaleString()}</p>
+                                </div>}
+                              </div>
+                            )}
                             <h3 className="text-lg font-semibold mb-2">
                               Payment Method
                             </h3>
                             <RadioGroup
+                              disabled={isSubmitting}
                               value={paymentMethod}
                               onValueChange={(value) =>
                                 setPaymentMethod(
@@ -707,7 +891,7 @@ export default function BillingPage() {
                                     | "cash"
                                     | "card"
                                     | "transfer"
-                                    | "balance"
+                                    | "balance",
                                 )
                               }
                               className="flex flex-col space-y-3"
@@ -736,34 +920,42 @@ export default function BillingPage() {
                                   Bank Transfer
                                 </Label>
                               </div>
-                              {currentPatient &&
-                                currentPatient.patientType === "cash" && (
+                              {currentPatient && (
                                   <div className="flex items-center space-x-2">
                                     <RadioGroupItem
                                       value="balance"
                                       id="balance"
                                       disabled={
-                                        !accountReady || currentPatient.balance <
-                                        (bill ? bill.total : 0)
+                                        !accountReady ||
+                                        currentPatient.balance <= 0 ||
+                                        (dosePaymentMode === "doses" && currentPatient.balance < partialPaymentAmount)
                                       }
                                     />
                                     <Label
                                       htmlFor="balance"
                                       className="font-normal"
                                     >
-                                      Account Balance (NGN {accountLoadingPatient === selectedBillData?.patientId ? "Loading..." : currentPatient.balance.toLocaleString()})
-                                      {currentPatient.balance <
-                                        (bill
-                                          ? bill.total
-                                          : 0) && (
+                                      Account Balance (NGN{" "}
+                                      {accountLoadingPatient ===
+                                      selectedBillData?.patientId
+                                        ? "Loading..."
+                                        : currentPatient.balance.toLocaleString()}
+                                      )
+                              {(currentPatient.balance <= 0 ||
+                                (dosePaymentMode === "doses" && currentPatient.balance < partialPaymentAmount)) && (
                                         <span className="ml-2 text-xs text-red-500">
                                           Insufficient balance
                                         </span>
-                                      )}
+                              )}
                                     </Label>
                                   </div>
                                 )}
                             </RadioGroup>
+                            {paymentMethod === "balance" && dosePaymentMode === "all" && currentPatient && (
+                              <p className="text-sm text-muted-foreground">
+                                ₦{selectedPaymentAmount.toLocaleString()} will be applied from the account; the remaining bill balance can be paid separately.
+                              </p>
+                            )}
 
                             {paymentMethod !== "cash" &&
                               paymentMethod !== "balance" && (
@@ -773,6 +965,7 @@ export default function BillingPage() {
                                   </Label>
                                   <Input
                                     id="reference"
+                                    disabled={isSubmitting}
                                     value={paymentReference}
                                     onChange={(e) =>
                                       setPaymentReference(e.target.value)
@@ -790,19 +983,17 @@ export default function BillingPage() {
                               <h3 className="text-lg font-semibold mb-2">
                                 Pharmacy Payment
                               </h3>
-                              <p>
-                                This payment will complete the patient's
-                                consultation.
-                              </p>
+                              <p>{dosePaymentMode === "doses" ? "Only the selected injection doses and their linked consumables will be released. The balance remains due at Cash Point." : `Collect the remaining ₦${bill.balanceDue.toLocaleString()} to release all pharmacy items.`}</p>
                             </div>
                           )}
                       </>
                     );
                   })()}
                 </CardContent>
-                <CardFooter className="flex justify-between">
+                <CardFooter className="flex justify-between" data-print-hidden="true">
                   <Button
                     variant="outline"
+                    disabled={isSubmitting}
                     onClick={() => setSelectedBill(null)}
                   >
                     Back
@@ -815,18 +1006,31 @@ export default function BillingPage() {
                         onClick={handleCancelBill}
                         disabled={isSubmitting}
                       >
-                        <X className="mr-2 h-4 w-4" />
-                        Cancel Bill
+                        {submittingAction === "cancel" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}
+                        {submittingAction === "cancel" ? "Cancelling..." : "Cancel Bill"}
                       </Button>
                       <Button
                         onClick={handleProcessPayment}
-                        disabled={isSubmitting}
+                        disabled={isSubmitting || invalidDoseAllocation || (dosePaymentMode === "doses" && partialPaymentAmount <= 0) || (paymentMethod === "balance" && (!accountReady || selectedPaymentAmount <= 0 || (currentPatient?.balance ?? 0) < selectedPaymentAmount))}
                       >
-                        <CreditCard className="mr-2 h-4 w-4" />
+                        {submittingAction === "payment" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}
                         {isSubmitting ? "Processing..." : "Process Payment"}
                       </Button>
                     </div>
                   )}
+
+                  {selectedBillData?.visitNumber &&
+                    selectedBillData.visitStatus &&
+                    !["completed", "cancelled"].includes(selectedBillData.visitStatus) && (
+                      <Button
+                        variant="outline"
+                        disabled={isSubmitting}
+                        onClick={handlePatientLeft}
+                      >
+                        {submittingAction === "exit" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {submittingAction === "exit" ? "Closing visit..." : "Patient Left / Settle Visit"}
+                      </Button>
+                    )}
 
                   {getBillById(selectedBill)?.status === "paid" && (
                     <Button onClick={handlePrintReceipt}>

@@ -5,7 +5,16 @@ import type { Prisma } from "@/lib/generated/prisma/client";
 export const appointmentInclude = {
   patient: { select: { patientNumber: true, firstName: true, lastName: true, patientType: true } },
   doctor: { select: { staffCode: true, name: true } },
-  visit: { include: { bills: { where: { type: "consultation", status: { in: ["pending", "paid"] } }, select: { billNumber: true }, orderBy: { createdAt: "desc" }, take: 1 } } },
+  visit: {
+    include: {
+      bills: { where: { type: "consultation", status: { in: ["pending", "paid"] } }, select: { billNumber: true }, orderBy: { createdAt: "desc" }, take: 1 },
+      labRequests: { select: { status: true } },
+      prescriptions: {
+        where: { status: "active" },
+        select: { medicationOrders: { select: { status: true } } },
+      },
+    },
+  },
 } satisfies Prisma.AppointmentInclude;
 
 type AppointmentRecord = Prisma.AppointmentGetPayload<{ include: typeof appointmentInclude }>;
@@ -64,6 +73,13 @@ export function toAppointmentDto(appointment: AppointmentRecord, timezone: strin
     visitId: appointment.visit?.visitNumber,
     billId: appointment.visit?.bills[0]?.billNumber,
     visitStatus: appointment.visit?.status,
+    visitLabRequestStatuses: appointment.visit?.labRequests.map((request) => request.status),
+    visitPharmacyOrderStatuses: appointment.visit?.prescriptions.flatMap((prescription) =>
+      prescription.medicationOrders.map((order) => order.status),
+    ),
+    visitPrescriptionWaitingForPharmacy: appointment.visit?.prescriptions.some(
+      (prescription) => prescription.medicationOrders.length === 0,
+    ),
     vaccinationDetails: appointment.vaccinationDetails ?? undefined,
   };
 }

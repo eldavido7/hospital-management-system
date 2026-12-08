@@ -52,6 +52,7 @@ export async function PATCH(request: Request, context: Context) {
             visitNumber: newVisitNumber(),
             patientId: existing.patientId,
             appointmentId: existing.id,
+            paymentMode: existing.patient.patientType,
             status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
             doctorId: existing.doctorId,
             type: existing.consultationType || existing.type,

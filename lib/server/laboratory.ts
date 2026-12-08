@@ -8,7 +8,10 @@ import { ApiError } from "@/lib/server/api";
 import { nextBillNumber, money } from "@/lib/server/billing";
 import { writeAudit } from "@/lib/server/audit";
 import type { AuthenticatedUser } from "@/lib/server/auth";
+import { canonicalLabResult, getLabResultOptions, isLabResultAbnormal } from "@/lib/lab-result-options";
 import { prisma } from "@/lib/server/prisma";
+import { effectiveVisitPaymentMode } from "@/lib/server/visit-payment";
+import { completeVisitAfterPharmacyClearance } from "@/lib/server/visit-workflow";
 
 type DbWriter = PrismaTypes.TransactionClient;
 
@@ -33,6 +36,7 @@ export const labRequestInclude = {
       doctor: { select: { staffCode: true, name: true } },
     },
   },
+  originalHmoRequest: { select: { requestNumber: true } },
   requestedBy: { select: { staffCode: true, name: true } },
   patientPayConsentBy: { select: { staffCode: true, name: true } },
   completedBy: { select: { staffCode: true, name: true } },
@@ -43,6 +47,7 @@ export const labRequestInclude = {
       labTest: { include: labTestInclude },
       authorizationBy: { select: { staffCode: true, name: true } },
       resolvedBy: { select: { staffCode: true, name: true } },
+      patientPayConsentBy: { select: { staffCode: true, name: true } },
       result: {
         include: {
           enteredBy: { select: { staffCode: true, name: true } },
@@ -147,22 +152,14 @@ function effectiveValue(original: string, amendments: { correctedValue: string }
   return amendments.length ? amendments[amendments.length - 1].correctedValue : original;
 }
 
-function valueIsAbnormal(value: string, range: string) {
-  const normalizedRange = range.trim();
-  const normalizedValue = value.trim().toLowerCase();
-  if (!normalizedRange || !normalizedValue) return false;
-  if (/negative|non-reactive/i.test(normalizedRange)) {
-    return /positive|reactive/i.test(normalizedValue);
+function validateLabResultValue(value: string, options: readonly string[] | undefined, label: string) {
+  const trimmedValue = value.trim();
+  if (!options) return trimmedValue;
+  const canonicalValue = canonicalLabResult(trimmedValue, options);
+  if (!canonicalValue) {
+    throw new ApiError(400, `Result for ${label} must be one of: ${options.join(", ")}.`, "INVALID_LAB_RESULT_OPTION");
   }
-  if (normalizedRange.includes(",")) return false;
-  const numericValue = Number.parseFloat(normalizedValue.replace(/,/g, ""));
-  if (!Number.isFinite(numericValue)) return false;
-  const compact = normalizedRange.replace(/,/g, "");
-  const between = /^(-?\d+(?:\.\d+)?)\s*-\s*(-?\d+(?:\.\d+)?)/.exec(compact);
-  if (between) return numericValue < Number(between[1]) || numericValue > Number(between[2]);
-  const bound = /^([<>])\s*(-?\d+(?:\.\d+)?)/.exec(compact);
-  if (!bound) return false;
-  return bound[1] === "<" ? numericValue >= Number(bound[2]) : numericValue <= Number(bound[2]);
+  return canonicalValue;
 }
 
 export function toLabRequestDto(request: LabRequestRecord) {
@@ -173,6 +170,7 @@ export function toLabRequestDto(request: LabRequestRecord) {
     patientType: request.patient.patientType,
     hmoProvider: request.patient.hmoProvider?.name ?? request.patient.hmoProviderLabel ?? undefined,
     visitId: request.visit?.visitNumber,
+    originalHmoRequestId: request.originalHmoRequest?.requestNumber,
     doctorId: request.visit?.doctor?.staffCode,
     doctorName: request.visit?.doctor?.name ?? request.requestedBy.name,
     requestedBy: request.requestedBy.name,
@@ -213,6 +211,13 @@ export function toLabRequestDto(request: LabRequestRecord) {
       resolutionReason: item.resolutionReason ?? undefined,
       resolvedBy: item.resolvedBy?.name,
       resolvedAt: item.resolvedAt?.toISOString(),
+      patientPayConsent: item.patientPayConsentAt
+        ? {
+            recordedAt: item.patientPayConsentAt.toISOString(),
+            recordedBy: item.patientPayConsentBy?.name ?? "",
+            reason: item.patientPayConsentReason ?? "",
+          }
+        : undefined,
       result: item.result
         ? effectiveValue(
             item.result.value,
@@ -240,7 +245,7 @@ export function toLabRequestDto(request: LabRequestRecord) {
         normalRange: parameter.normalRange,
         unit: parameter.unit ?? undefined,
         category: parameter.category,
-        isAbnormal: valueIsAbnormal(
+        isAbnormal: isLabResultAbnormal(
           effectiveValue(
             parameter.value,
             parameter.amendments.map((amendment) => ({ correctedValue: amendment.correctedValue })),
@@ -421,6 +426,7 @@ export async function authorizeLabRequest(
         id: true,
         requestNumber: true,
         status: true,
+        visitId: true,
         items: {
           select: {
             id: true,
@@ -475,6 +481,12 @@ export async function authorizeLabRequest(
       await tx.labRequest.updateMany({
         where: { id: request.id },
         data: { status: approved > 0 ? "authorized" : "authorization_denied" },
+      });
+    }
+    if (input.decision === "reject" && request.visitId) {
+      await tx.visit.updateMany({
+        where: { id: request.visitId, status: "in_progress" },
+        data: { doctorReviewRequired: true },
       });
     }
     await writeAudit({
@@ -569,6 +581,7 @@ export async function resolveRejectedLabItems(
             patientPayConsentAt: true,
             patientPayConsentById: true,
             patientPayConsentReason: true,
+            originalHmoRequest: { select: { requestNumber: true } },
             items: { include: { labTest: { select: { testCode: true } } } },
           },
         });
@@ -610,6 +623,7 @@ export async function resolveRejectedLabItems(
         idempotencyKey: input.idempotencyKey,
         hmoPatientPayConsent: true,
         patientPayConsentReason: input.reason,
+        originalHmoRequestId: request.id,
       });
       patientPayRequestId = converted.id;
     }
@@ -634,19 +648,18 @@ export async function resolveRejectedLabItems(
       throw new ApiError(409, "One or more denied tests were resolved by another user.", "LAB_ITEMS_ALREADY_RESOLVED");
     }
 
-    const [approved, pending, unresolvedRejected] = await Promise.all([
-      tx.labRequestItem.count({ where: { labRequestId: request.id, authorizationStatus: "approved" } }),
-      tx.labRequestItem.count({ where: { labRequestId: request.id, authorizationStatus: "pending" } }),
-      tx.labRequestItem.count({
-        where: {
-          labRequestId: request.id,
-          authorizationStatus: "rejected",
-          rejectionResolution: "unresolved",
-        },
-      }),
-    ]);
-    if (request.status === "authorization_denied" && approved === 0 && pending === 0 && unresolvedRejected === 0) {
-      await tx.labRequest.update({ where: { id: request.id }, data: { status: "cancelled" } });
+    const unresolvedRejected = await tx.labRequestItem.count({
+      where: {
+        labRequestId: request.id,
+        authorizationStatus: "rejected",
+        rejectionResolution: "unresolved",
+      },
+    });
+    if (request.visitId) {
+      await tx.visit.updateMany({
+        where: { id: request.visitId, status: "in_progress" },
+        data: { doctorReviewRequired: unresolvedRejected > 0 },
+      });
     }
     await writeAudit({
       actorId: actor.id,
@@ -663,6 +676,9 @@ export async function resolveRejectedLabItems(
         patientConsent: input.patientConsent,
       },
     }, tx);
+    if (request.visitId && unresolvedRejected === 0) {
+      await completeVisitAfterPharmacyClearance(tx, request.visitId, actor.id);
+    }
     return request.id;
   });
   return toLabRequestDto(await prisma.labRequest.findUniqueOrThrow({
@@ -761,10 +777,15 @@ export async function enterLabResults(
         throw new ApiError(409, "A result has already been finalized for this test.", "LAB_RESULT_ALREADY_FINALIZED");
       }
       const configuredParameters = itemParameters(item);
+      const overallResult = validateLabResultValue(
+        result.value,
+        configuredParameters.length === 0 ? getLabResultOptions(item.nameSnapshot) : undefined,
+        item.nameSnapshot,
+      );
       if (result.parameters.length !== configuredParameters.length) {
         throw new ApiError(400, `Enter a value for every ${item.nameSnapshot} parameter.`, "LAB_PARAMETERS_INCOMPLETE");
       }
-      if (configuredParameters.length === 0 && !result.value.trim()) {
+      if (configuredParameters.length === 0 && !overallResult) {
         throw new ApiError(400, `A result is required for ${item.nameSnapshot}.`, "LAB_RESULT_REQUIRED");
       }
       const names = new Set(result.parameters.map((parameter) => parameter.name));
@@ -774,12 +795,16 @@ export async function enterLabResults(
       await tx.labResult.create({
         data: {
           labRequestItemId: item.id,
-          value: result.value.trim(),
+          value: overallResult,
           notes: result.notes?.trim() ?? "",
           enteredById: actor.id,
           parameters: {
             create: configuredParameters.map((parameter, sortOrder) => {
-              const value = result.parameters.find((candidate) => candidate.name === parameter.name)!.value.trim();
+              const value = validateLabResultValue(
+                result.parameters.find((candidate) => candidate.name === parameter.name)!.value,
+                getLabResultOptions(item.nameSnapshot, parameter.name, parameter.normalRange),
+                `${item.nameSnapshot} — ${parameter.name}`,
+              );
               if (!value) {
                 throw new ApiError(400, `Result for ${parameter.name} cannot be blank.`, "LAB_RESULT_REQUIRED");
               }
@@ -789,7 +814,7 @@ export async function enterLabResults(
                 normalRange: parameter.normalRange,
                 unit: parameter.unit,
                 category: parameter.category,
-                isAbnormal: valueIsAbnormal(value, parameter.normalRange),
+                isAbnormal: isLabResultAbnormal(value, parameter.normalRange),
                 sortOrder,
               };
             }),
@@ -882,9 +907,13 @@ export async function amendLabResult(
     });
     if (!item?.result) throw new ApiError(404, "Finalized result not found.", "LAB_RESULT_NOT_FOUND");
     let previousValue: string;
+    let resultOptions: readonly string[] | undefined;
+    let resultLabel = item.nameSnapshot;
     if (input.parameterId) {
       const parameter = item.result.parameters.find((entry) => entry.id === input.parameterId);
       if (!parameter) throw new ApiError(404, "Result parameter not found.", "LAB_PARAMETER_NOT_FOUND");
+      resultOptions = getLabResultOptions(item.nameSnapshot, parameter.name, parameter.normalRange);
+      resultLabel = `${item.nameSnapshot} — ${parameter.name}`;
       previousValue = effectiveValue(
         parameter.value,
         parameter.amendments.map((amendment) => ({ correctedValue: amendment.correctedValue })),
@@ -897,6 +926,9 @@ export async function amendLabResult(
         throw new ApiError(409, "Another user amended this result. Refresh before making another correction.", "LAB_RESULT_CHANGED");
       }
     } else {
+      resultOptions = item.result.parameters.length === 0
+        ? getLabResultOptions(item.nameSnapshot)
+        : undefined;
       previousValue = effectiveValue(
         item.result.value,
         item.result.amendments.map((amendment) => ({ correctedValue: amendment.correctedValue })),
@@ -909,7 +941,8 @@ export async function amendLabResult(
         throw new ApiError(409, "Another user amended this result. Refresh before making another correction.", "LAB_RESULT_CHANGED");
       }
     }
-    if (input.correctedValue.trim() === previousValue) {
+    const correctedValue = validateLabResultValue(input.correctedValue, resultOptions, resultLabel);
+    if (correctedValue === previousValue) {
       throw new ApiError(400, "Corrected value must differ from the current result.", "UNCHANGED_LAB_RESULT");
     }
     await tx.labResultAmendment.create({
@@ -917,7 +950,7 @@ export async function amendLabResult(
         resultId: item.result.id,
         parameterId: input.parameterId ?? null,
         previousValue,
-        correctedValue: input.correctedValue.trim(),
+        correctedValue,
         reason: input.reason.trim(),
         amendedById: actor.id,
         idempotencyKey: input.idempotencyKey,
@@ -954,6 +987,7 @@ export async function createLabRequestInTransaction(
     idempotencyKey?: string;
     hmoPatientPayConsent?: boolean;
     patientPayConsentReason?: string;
+    originalHmoRequestId?: string;
   },
 ) {
   const testIds = input.testIds;
@@ -966,6 +1000,7 @@ export async function createLabRequestInTransaction(
     visitNumber: input.visitNumber ?? null,
     testIds: [...testIds].sort(),
     notes: input.notes?.trim() ?? "",
+    originalHmoRequestId: input.originalHmoRequestId ?? null,
   });
   if (input.idempotencyKey) {
     const previous = await tx.labRequest.findUnique({
@@ -978,6 +1013,7 @@ export async function createLabRequestInTransaction(
         visitNumber: previous.visit?.visitNumber ?? null,
         testIds: previous.items.map((item) => item.labTest.testCode).sort(),
         notes: previous.notes,
+        originalHmoRequestId: previous.originalHmoRequest?.requestNumber ?? null,
       });
       if (previousSignature !== signature) {
         throw new ApiError(409, "This lab order key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
@@ -995,7 +1031,14 @@ export async function createLabRequestInTransaction(
   const visit = input.visitNumber
     ? await tx.visit.findFirst({
         where: { visitNumber: input.visitNumber, patientId: patient.id },
-        select: { id: true, status: true },
+        select: {
+          id: true,
+          status: true,
+          paymentMode: true,
+          patientPayConsentAt: true,
+          patientPayConsentById: true,
+          patientPayConsentReason: true,
+        },
       })
     : null;
   if (input.visitNumber && !visit) throw new ApiError(404, "Encounter not found for this patient.", "VISIT_NOT_FOUND");
@@ -1012,23 +1055,30 @@ export async function createLabRequestInTransaction(
   const missingTest = testIds.find((testId) => !testsByCode.has(testId));
   if (missingTest) throw new ApiError(400, `Laboratory test ${missingTest} is inactive or unavailable.`, "INVALID_LAB_TEST");
 
+  const paymentMode = visit
+    ? effectiveVisitPaymentMode({ paymentMode: visit.paymentMode, patient: { patientType: patient.patientType } })
+    : patient.patientType;
   const isHmoPatient = patient.patientType === "hmo";
   if (input.hmoPatientPayConsent && (!isHmoPatient || !patientPayConsentReason)) {
     throw new ApiError(400, "HMO patient-pay conversion requires documented consent and a reason.", "HMO_PATIENT_PAY_CONSENT_REQUIRED");
   }
-  const hmo = isHmoPatient && !input.hmoPatientPayConsent;
+  const hmo = paymentMode === "hmo" && !input.hmoPatientPayConsent;
+  const consentAt = input.hmoPatientPayConsent ? new Date() : visit?.patientPayConsentAt;
+  const consentById = input.hmoPatientPayConsent ? input.actorId : visit?.patientPayConsentById;
+  const consentReason = input.hmoPatientPayConsent ? patientPayConsentReason : visit?.patientPayConsentReason;
   const request = await tx.labRequest.create({
     data: {
       requestNumber: newLabRequestNumber(),
       patientId: patient.id,
       visitId: visit?.id,
+      originalHmoRequestId: input.originalHmoRequestId,
       requestedById: input.actorId,
       status: hmo ? "awaiting_authorization" : "awaiting_payment",
-      ...(input.hmoPatientPayConsent
+      ...(consentAt
         ? {
-            patientPayConsentAt: new Date(),
-            patientPayConsentById: input.actorId,
-            patientPayConsentReason,
+            patientPayConsentAt: consentAt,
+            patientPayConsentById: consentById,
+            patientPayConsentReason: consentReason,
           }
         : {}),
       notes: input.notes?.trim() ?? "",
@@ -1069,6 +1119,9 @@ export async function createLabRequestInTransaction(
         visitId: visit?.id,
         type: "laboratory",
         status: "pending",
+        patientPayConsentAt: consentAt,
+        patientPayConsentById: consentById,
+        patientPayConsentReason: consentReason,
         subtotal,
         total: subtotal,
         createdById: input.actorId,

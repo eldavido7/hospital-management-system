@@ -13,6 +13,7 @@ import {
   FileText,
   CreditCard,
   History,
+  Loader2,
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,14 +24,17 @@ import { Badge } from "@/components/ui/badge";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { PageLoading } from "@/components/ui/page-loading";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import { useToast } from "@/components/ui/use-toast";
 
 const CashPointDashboard = () => {
   const router = useRouter();
+  const { toast } = useToast();
   const [searchTerm, setSearchTerm] = useState("");
   const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(5);
+  const [isRetrying, setIsRetrying] = useState(false);
 
   const pendingBills = useBillingStore((state) => state.pendingBills);
   const todaysPaidBills = useBillingStore((state) => state.paidTodayBills);
@@ -40,8 +44,27 @@ const CashPointDashboard = () => {
   const loadDashboard = useBillingStore((state) => state.loadDashboard);
 
   useEffect(() => {
-    if (!dashboardLoaded) loadDashboard().catch(() => undefined);
-  }, [dashboardLoaded, loadDashboard]);
+    if (!dashboardLoaded) loadDashboard().catch((loadError) => toast({
+      title: "Unable to load cashier dashboard",
+      description: loadError instanceof Error ? loadError.message : "Please retry.",
+      variant: "destructive",
+    }));
+  }, [dashboardLoaded, loadDashboard, toast]);
+
+  async function retryDashboard() {
+    setIsRetrying(true);
+    try {
+      await loadDashboard(true);
+    } catch (loadError) {
+      toast({
+        title: "Unable to load cashier dashboard",
+        description: loadError instanceof Error ? loadError.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsRetrying(false);
+    }
+  }
 
   useEffect(() => {
     if (!debouncedSearchTerm) {
@@ -100,6 +123,7 @@ const CashPointDashboard = () => {
   const handleSearchInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchTerm(e.target.value);
     setSearchSuggestions([]);
+    setCurrentPage(1);
   };
 
   // Handle selecting a suggestion
@@ -115,7 +139,7 @@ const CashPointDashboard = () => {
     return error ? (
       <div className="space-y-4 p-8 text-center">
         <p className="text-destructive">Unable to load cashier dashboard: {error}</p>
-        <Button onClick={() => loadDashboard(true).catch(() => undefined)}>Retry</Button>
+        <Button disabled={isRetrying} onClick={() => void retryDashboard()}>{isRetrying && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetrying ? "Retrying..." : "Retry"}</Button>
       </div>
     ) : <PageLoading label="Preparing cashier dashboard..." />;
   }
@@ -166,7 +190,7 @@ const CashPointDashboard = () => {
         </div>
       </div>
 
-      <Tabs defaultValue="pending" className="space-y-4">
+      <Tabs defaultValue="pending" onValueChange={() => setCurrentPage(1)} className="space-y-4">
         <TabsList>
           <TabsTrigger value="pending">Pending Payments</TabsTrigger>
           <TabsTrigger value="paid">Today's Processed Payments</TabsTrigger>
@@ -203,9 +227,8 @@ const CashPointDashboard = () => {
                       </Badge>
                     </div>
                     <p className="text-sm mb-1">Date: {bill.date}</p>
-                    <p className="text-sm mb-3">
-                      Amount: ₦{bill.total.toLocaleString()}
-                    </p>
+                    <p className="text-sm mb-1">Balance due: ₦{bill.balanceDue.toLocaleString()}</p>
+                    {bill.paidAmount > 0 && <p className="text-sm mb-3">Paid so far: ₦{bill.paidAmount.toLocaleString()}</p>}
                     <Button
                       className="w-full"
                       onClick={() => router.push(`/billing?billId=${bill.id}`)}

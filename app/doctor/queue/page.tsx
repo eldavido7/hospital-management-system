@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { ClipboardList, Stethoscope } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ClipboardList, Loader2, Stethoscope } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +27,7 @@ export default function DoctorQueuePage() {
   const saveConsultation = useClinicalStore((state) => state.saveConsultation);
   const assignVisit = useClinicalStore((state) => state.assignVisit);
   const resubmitVisitAuthorization = useClinicalStore((state) => state.resubmitVisitAuthorization);
+  const resolveDeniedVisit = useClinicalStore((state) => state.resolveDeniedVisit);
   const resolveRejectedLabItems = useClinicalStore((state) => state.resolveRejectedLabItems);
   const labTests = useLaboratoryStore((state) => state.tests);
   const labTestsLoaded = useLaboratoryStore((state) => state.testsLoaded);
@@ -39,10 +41,28 @@ export default function DoctorQueuePage() {
   const [prescriptions, setPrescriptions] = useState("");
   const [selectedTests, setSelectedTests] = useState<string[]>([]);
   const [assignmentCode, setAssignmentCode] = useState("");
-  const [resolutionReason, setResolutionReason] = useState("");
+  const [authorizationReason, setAuthorizationReason] = useState("");
+  const [patientPayReason, setPatientPayReason] = useState("Patient chose private payment after HMO denial");
+  const [cancellationReason, setCancellationReason] = useState("HMO denied - patient declined cash payment");
   const [patientConsent, setPatientConsent] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [selectedLabItemIds, setSelectedLabItemIds] = useState<string[]>([]);
+  const [submittingAction, setSubmittingAction] = useState<string | null>(null);
+  const isSubmitting = submittingAction !== null;
+  const [isRetryingCatalog, setIsRetryingCatalog] = useState(false);
+  const [page, setPage] = useState(1);
+  const pageSize = 5;
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
+  const visibleVisits = visits.slice((page - 1) * pageSize, page * pageSize);
+  const canEditConsultation = activeVisit?.workflowStatus === "in_progress" && activeVisit.doctorReviewRequired;
+  const prescriptionItems = useMemo(() => prescriptions.split("\n").map((line) => {
+    const [medication, ...instruction] = line.split(" - ");
+    return { medication: medication.trim(), instructions: instruction.join(" - ").trim() };
+  }).filter((item) => item.medication), [prescriptions]);
+  const consultationAction = selectedTests.length
+    ? "send_to_lab"
+    : prescriptionItems.length
+      ? "send_to_pharmacy"
+      : "complete";
 
   useEffect(() => {
     void loadQueue("doctor").catch(() => undefined);
@@ -60,43 +80,66 @@ export default function DoctorQueuePage() {
     setTreatmentPlan(activeVisit.treatmentPlan);
     setPrescriptions(activeVisit.prescriptions.join("\n"));
     setSelectedTests([]);
-    setResolutionReason("");
+    setAuthorizationReason("");
+    setPatientPayReason("Patient chose private payment after HMO denial");
+    setCancellationReason("HMO denied - patient declined cash payment");
     setPatientConsent(false);
+    setSelectedLabItemIds([]);
   }, [activeVisit?.id]);
 
   const activeTests = useMemo(() => labTests.filter((test) => test.active), [labTests]);
-  const unresolvedHmoItems = activeVisit?.labRequests.flatMap((request) =>
-    request.tests
-      .filter((test) => test.authorizationStatus === "rejected" && test.rejectionResolution === "unresolved")
-      .map((test) => ({ ...test, requestNumber: request.id })),
-  ) ?? [];
+  const unresolvedLabGroups = activeVisit?.labRequests.map((request) => ({
+    requestNumber: request.id,
+    tests: request.tests.filter((test) =>
+      test.authorizationStatus === "rejected" && test.rejectionResolution === "unresolved",
+    ),
+  })).filter((group) => group.tests.length > 0) ?? [];
 
-  async function submitConsultation(action: "save" | "send_to_lab" | "complete", event?: FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
+  async function retryLabCatalog() {
+    setIsRetryingCatalog(true);
+    try {
+      await loadLabTests(true);
+    } catch (catalogError) {
+      toast({
+        title: "Unable to load laboratory catalog",
+        description: catalogError instanceof Error ? catalogError.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsRetryingCatalog(false);
+    }
+  }
+
+  async function submitConsultation(action: "send_to_lab" | "send_to_pharmacy" | "complete") {
     if (!activeVisit) return;
     if (!diagnosis.trim()) {
       toast({ title: "Diagnosis required", description: "Enter a diagnosis before saving or completing the encounter.", variant: "destructive" });
       return;
     }
-    setIsSubmitting(true);
+    setSubmittingAction("consultation");
     try {
       await saveConsultation(activeVisit.id, {
         diagnosis,
         physicalExamination,
         notes,
         treatmentPlan,
-        prescriptions: prescriptions.split("\n").map((line) => {
-          const [medication, ...instruction] = line.split(" - ");
-          return { medication: medication.trim(), instructions: instruction.join(" - ").trim() };
-        }).filter((item) => item.medication),
+        prescriptions: action === "send_to_lab" ? [] : prescriptionItems,
         labTestIds: action === "send_to_lab" ? selectedTests : [],
         action,
       });
       toast({
-        title: action === "complete" ? "Encounter completed" : action === "send_to_lab" ? "Laboratory request submitted" : "Consultation saved",
-        description: action === "complete" ? "The encounter has been closed." : "Changes were saved to the clinical record.",
+        title: action === "complete"
+          ? "Encounter completed"
+          : action === "send_to_lab"
+            ? "Laboratory request submitted"
+            : "Prescription sent to Pharmacy",
+        description: action === "complete"
+          ? "The encounter has been closed and saved to the clinical record."
+          : action === "send_to_lab"
+            ? "The consultation notes and laboratory request were saved."
+            : "The consultation and prescription were saved for Pharmacy.",
       });
-      if (action === "complete") setActiveVisitId(null);
+      setActiveVisitId(null);
     } catch (submitError) {
       toast({
         title: "Unable to save consultation",
@@ -104,13 +147,13 @@ export default function DoctorQueuePage() {
         variant: "destructive",
       });
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   }
 
   async function submitAssignment() {
     if (!activeVisit || !assignmentCode.trim()) return;
-    setIsSubmitting(true);
+    setSubmittingAction("assignment");
     try {
       await assignVisit(activeVisit.id, assignmentCode.trim());
       toast({ title: "Encounter assigned", description: `Assigned to ${assignmentCode.trim()}.` });
@@ -122,17 +165,17 @@ export default function DoctorQueuePage() {
         variant: "destructive",
       });
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   }
 
   async function submitAuthorizationResubmission() {
-    if (!activeVisit || !resolutionReason.trim()) return;
-    setIsSubmitting(true);
+    if (!activeVisit || !authorizationReason.trim()) return;
+    setSubmittingAction("authorization");
     try {
-      await resubmitVisitAuthorization(activeVisit.id, resolutionReason);
+      await resubmitVisitAuthorization(activeVisit.id, authorizationReason);
       toast({ title: "Authorization resubmitted", description: "The encounter was returned to the HMO desk." });
-      setResolutionReason("");
+      setAuthorizationReason("");
     } catch (resubmitError) {
       toast({
         title: "Unable to resubmit authorization",
@@ -140,12 +183,56 @@ export default function DoctorQueuePage() {
         variant: "destructive",
       });
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   }
 
-  async function resolveDeniedItems(resolution: "cancel" | "patient_pay") {
-    if (!activeVisit || !unresolvedHmoItems.length || !resolutionReason.trim()) return;
+  async function resolveDeniedVisitSession(resolution: "cancel" | "patient_pay") {
+    if (!activeVisit) return;
+    const reason = resolution === "patient_pay" ? patientPayReason : cancellationReason;
+    if (!reason.trim()) return;
+    if (resolution === "patient_pay" && !patientConsent) {
+      toast({
+        title: "Patient consent required",
+        description: "Record the patient's consent before converting this visit to patient-pay.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setSubmittingAction(resolution === "cancel" ? "visit_cancel" : "visit_patient_pay");
+    try {
+      await resolveDeniedVisit(activeVisit.id, {
+        resolution,
+        reason,
+        patientConsent: resolution === "patient_pay" && patientConsent,
+      });
+      toast({
+        title: resolution === "cancel" ? "Denied visit cancelled" : "Visit converted to patient-pay",
+        description: resolution === "cancel"
+          ? "The visit was cancelled with the HMO denial reason recorded."
+          : "The consultation bill is ready at Cash Point; the patient's HMO profile remains unchanged.",
+      });
+      setPatientPayReason("Patient chose private payment after HMO denial");
+      setCancellationReason("HMO denied - patient declined cash payment");
+      setPatientConsent(false);
+    } catch (resolutionError) {
+      toast({
+        title: "Unable to resolve denied visit",
+        description: resolutionError instanceof Error ? resolutionError.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setSubmittingAction(null);
+    }
+  }
+
+  async function resolveDeniedItems(
+    requestNumber: string,
+    itemIds: string[],
+    resolution: "cancel" | "patient_pay",
+  ) {
+    const reason = resolution === "patient_pay" ? patientPayReason : cancellationReason;
+    if (!activeVisit || !itemIds.length || !reason.trim()) return;
     if (resolution === "patient_pay" && !patientConsent) {
       toast({
         title: "Patient consent required",
@@ -154,24 +241,24 @@ export default function DoctorQueuePage() {
       });
       return;
     }
-    const requestNumber = unresolvedHmoItems[0].requestNumber;
-    const itemIds = unresolvedHmoItems.filter((item) => item.requestNumber === requestNumber).map((item) => item.id);
-    setIsSubmitting(true);
+    setSubmittingAction(resolution === "cancel" ? "resolve_cancel" : "resolve_patient_pay");
     try {
       await resolveRejectedLabItems({
         requestNumber,
         itemIds,
         resolution,
-        reason: resolutionReason,
+        reason,
         patientConsent: resolution === "patient_pay" && patientConsent,
       });
+      setSelectedLabItemIds((current) => current.filter((id) => !itemIds.includes(id)));
       toast({
         title: resolution === "cancel" ? "Denied tests cancelled" : "Patient-pay request created",
         description: resolution === "cancel"
           ? "The rejected HMO tests were cancelled with an audit record."
-          : "A separate cash bill was created for the tests with recorded consent.",
+          : "A separate cash bill was created for the selected tests with recorded consent.",
       });
-      setResolutionReason("");
+      setPatientPayReason("Patient chose private payment after HMO denial");
+      setCancellationReason("HMO denied - patient declined cash payment");
       setPatientConsent(false);
     } catch (resolutionError) {
       toast({
@@ -180,7 +267,7 @@ export default function DoctorQueuePage() {
         variant: "destructive",
       });
     } finally {
-      setIsSubmitting(false);
+      setSubmittingAction(null);
     }
   }
 
@@ -203,7 +290,7 @@ export default function DoctorQueuePage() {
               {error ? (
                 <div className="space-y-2 text-sm text-destructive">
                   <p>{error}</p>
-                  <Button variant="outline" size="sm" onClick={() => void loadQueue("doctor", true).catch(() => undefined)}>Retry</Button>
+                  <Button variant="outline" size="sm" disabled={isLoading} onClick={() => void loadQueue("doctor", true).catch((retryError) => toast({ title: "Unable to refresh queue", description: retryError instanceof Error ? retryError.message : "Please retry.", variant: "destructive" }))}>{isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isLoading ? "Retrying..." : "Retry"}</Button>
                 </div>
               ) : null}
               {queueLoaded && visits.length === 0 && !error ? (
@@ -212,7 +299,7 @@ export default function DoctorQueuePage() {
                   <p>No encounters require review.</p>
                 </div>
               ) : null}
-              {visits.map((visit) => (
+              {visibleVisits.map((visit) => (
                 <button
                   type="button"
                   key={visit.id}
@@ -233,6 +320,7 @@ export default function DoctorQueuePage() {
                   <p className="mt-1 line-clamp-2 text-sm">{visit.presentingComplaints || "Consultation"}</p>
                 </button>
               ))}
+              <PaginationControls page={page} pageSize={pageSize} totalItems={visits.length} onPageChange={setPage} />
             </CardContent>
           </Card>
 
@@ -262,10 +350,11 @@ export default function DoctorQueuePage() {
                     <section className="flex flex-wrap items-end gap-2 rounded-md border p-4">
                       <div className="min-w-52 flex-1 space-y-2">
                         <Label htmlFor="doctorStaffCode">Assign to doctor (staff code)</Label>
-                        <Input id="doctorStaffCode" value={assignmentCode} onChange={(event) => setAssignmentCode(event.target.value)} placeholder="e.g. DOC-001" />
+                        <Input id="doctorStaffCode" disabled={isSubmitting} value={assignmentCode} onChange={(event) => setAssignmentCode(event.target.value)} placeholder="e.g. DOC-001" />
                       </div>
-                      <Button type="button" variant="outline" disabled={isSubmitting || !assignmentCode.trim()} onClick={() => void submitAssignment()}>
-                        Assign
+                      <Button type="button" variant="outline" disabled={isSubmitting || !assignmentCode.trim() || !["awaiting_vitals", "in_progress"].includes(activeVisit.workflowStatus)} onClick={() => void submitAssignment()}>
+                        {submittingAction === "assignment" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {submittingAction === "assignment" ? "Assigning..." : "Assign"}
                       </Button>
                     </section>
                   ) : null}
@@ -273,55 +362,106 @@ export default function DoctorQueuePage() {
                   {activeVisit.workflowStatus === "authorization_denied" ? (
                     <section className="space-y-3 rounded-md border border-destructive/40 p-4">
                       <h2 className="font-semibold">Resubmit HMO authorization</h2>
-                      <Textarea value={resolutionReason} onChange={(event) => setResolutionReason(event.target.value)} placeholder="Explain why authorization should be reconsidered." />
-                      <Button type="button" disabled={isSubmitting || !resolutionReason.trim()} onClick={() => void submitAuthorizationResubmission()}>
-                        Resubmit to HMO Desk
+                      <Textarea disabled={isSubmitting} value={authorizationReason} onChange={(event) => setAuthorizationReason(event.target.value)} placeholder="Explain why authorization should be reconsidered." />
+                      <Button type="button" disabled={isSubmitting || !authorizationReason.trim()} onClick={() => void submitAuthorizationResubmission()}>
+                        {submittingAction === "authorization" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                        {submittingAction === "authorization" ? "Resubmitting..." : "Resubmit to HMO Desk"}
                       </Button>
-                    </section>
-                  ) : null}
-
-                  {unresolvedHmoItems.length > 0 ? (
-                    <section className="space-y-3 rounded-md border border-amber-500/40 p-4">
-                      <h2 className="font-semibold">Denied HMO laboratory tests</h2>
-                      <ul className="list-inside list-disc text-sm">
-                        {unresolvedHmoItems.map((item) => <li key={item.id}>{item.name}</li>)}
-                      </ul>
-                      <Textarea value={resolutionReason} onChange={(event) => setResolutionReason(event.target.value)} placeholder="Document the clinical decision." />
-                      <label className="flex items-center gap-2 text-sm">
-                        <Checkbox checked={patientConsent} onCheckedChange={(checked) => setPatientConsent(checked === true)} />
-                        Patient explicitly consents to a separate patient-pay bill.
-                      </label>
-                      <div className="flex flex-wrap gap-2">
-                        <Button type="button" variant="outline" disabled={isSubmitting || !resolutionReason.trim()} onClick={() => void resolveDeniedItems("cancel")}>
-                          Cancel denied tests
-                        </Button>
-                        <Button type="button" disabled={isSubmitting || !resolutionReason.trim() || !patientConsent} onClick={() => void resolveDeniedItems("patient_pay")}>
-                          Create separate patient-pay bill
-                        </Button>
+                      <div className="space-y-3 border-t pt-3">
+                        <h3 className="font-medium">Resolve HMO denial</h3>
+                        <Label htmlFor="visitPatientPayReason">Reason for private payment</Label>
+                        <Textarea id="visitPatientPayReason" disabled={isSubmitting} value={patientPayReason} onChange={(event) => setPatientPayReason(event.target.value)} />
+                        <label className="flex items-center gap-2 text-sm">
+                          <Checkbox disabled={isSubmitting} checked={patientConsent} onCheckedChange={(checked) => setPatientConsent(checked === true)} />
+                          Patient/representative consented to private cash payment
+                        </label>
+                        <div className="space-y-2">
+                          <Label htmlFor="visitCancellationReason">Cancellation reason</Label>
+                          <Textarea id="visitCancellationReason" disabled={isSubmitting} value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" disabled={isSubmitting || !patientPayReason.trim() || !patientConsent} onClick={() => void resolveDeniedVisitSession("patient_pay")}>
+                            {submittingAction === "visit_patient_pay" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                            {submittingAction === "visit_patient_pay" ? "Converting..." : "Convert visit to cash"}
+                          </Button>
+                          <Button type="button" variant="outline" disabled={isSubmitting || !cancellationReason.trim()} onClick={() => void resolveDeniedVisitSession("cancel")}>
+                            {submittingAction === "visit_cancel" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                            {submittingAction === "visit_cancel" ? "Cancelling..." : "Decline cash and cancel visit"}
+                          </Button>
+                        </div>
                       </div>
                     </section>
                   ) : null}
 
-                  <form className="space-y-4" onSubmit={(event) => void submitConsultation("save", event)}>
+                  {unresolvedLabGroups.length > 0 ? (
+                    <section className="space-y-3 rounded-md border border-amber-500/40 p-4">
+                      <h2 className="font-semibold">Denied HMO laboratory tests</h2>
+                      {unresolvedLabGroups.map((group) => {
+                        const selectedItemIds = group.tests
+                          .filter((test) => selectedLabItemIds.includes(test.id))
+                          .map((test) => test.id);
+                        return (
+                          <div key={group.requestNumber} className="space-y-2 rounded-md border p-3">
+                            {group.tests.map((item) => (
+                              <label key={item.id} className="flex items-center gap-2 text-sm">
+                                <Checkbox
+                                  disabled={isSubmitting}
+                                  checked={selectedLabItemIds.includes(item.id)}
+                                  onCheckedChange={(checked) => setSelectedLabItemIds((current) =>
+                                    checked === true
+                                      ? [...current, item.id]
+                                      : current.filter((id) => id !== item.id),
+                                  )}
+                                />
+                                {item.name}
+                              </label>
+                            ))}
+                            <div className="space-y-2">
+                              <Label htmlFor={`labPatientPayReason-${group.requestNumber}`}>Reason for private payment</Label>
+                              <Textarea id={`labPatientPayReason-${group.requestNumber}`} disabled={isSubmitting} value={patientPayReason} onChange={(event) => setPatientPayReason(event.target.value)} />
+                              <Label htmlFor={`labCancellationReason-${group.requestNumber}`}>Cancellation reason</Label>
+                              <Textarea id={`labCancellationReason-${group.requestNumber}`} disabled={isSubmitting} value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} />
+                            </div>
+                            <label className="flex items-center gap-2 text-sm">
+                              <Checkbox disabled={isSubmitting} checked={patientConsent} onCheckedChange={(checked) => setPatientConsent(checked === true)} />
+                              Patient/representative consented to private cash payment
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                              <Button type="button" variant="outline" disabled={isSubmitting || selectedItemIds.length === 0 || !cancellationReason.trim()} onClick={() => void resolveDeniedItems(group.requestNumber, selectedItemIds, "cancel")}>
+                                {submittingAction === "resolve_cancel" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                {submittingAction === "resolve_cancel" ? "Cancelling..." : "Cancel selected tests"}
+                              </Button>
+                              <Button type="button" disabled={isSubmitting || selectedItemIds.length === 0 || !patientPayReason.trim() || !patientConsent} onClick={() => void resolveDeniedItems(group.requestNumber, selectedItemIds, "patient_pay")}>
+                                {submittingAction === "resolve_patient_pay" && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                {submittingAction === "resolve_patient_pay" ? "Creating bill..." : "Convert selected to patient-pay"}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </section>
+                  ) : null}
+
+                  <div className="space-y-4">
                     <div className="space-y-2">
                       <Label htmlFor="diagnosis">Diagnosis *</Label>
-                      <Textarea id="diagnosis" required value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} />
+                      <Textarea id="diagnosis" required disabled={!canEditConsultation || isSubmitting} value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="physicalExamination">Physical examination</Label>
-                      <Textarea id="physicalExamination" value={physicalExamination} onChange={(event) => setPhysicalExamination(event.target.value)} />
+                      <Textarea id="physicalExamination" disabled={!canEditConsultation || isSubmitting} value={physicalExamination} onChange={(event) => setPhysicalExamination(event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="treatmentPlan">Treatment plan</Label>
-                      <Textarea id="treatmentPlan" value={treatmentPlan} onChange={(event) => setTreatmentPlan(event.target.value)} />
+                      <Textarea id="treatmentPlan" disabled={!canEditConsultation || isSubmitting} value={treatmentPlan} onChange={(event) => setTreatmentPlan(event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="prescriptions">Prescriptions (one per line; optional instructions after “ - ”)</Label>
-                      <Textarea id="prescriptions" value={prescriptions} onChange={(event) => setPrescriptions(event.target.value)} placeholder="Medicine name - dose and schedule" />
+                      <Textarea id="prescriptions" disabled={!canEditConsultation || isSubmitting || selectedTests.length > 0} value={prescriptions} onChange={(event) => setPrescriptions(event.target.value)} placeholder="Medicine name - dose and schedule" />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="clinicalNotes">Consultation notes</Label>
-                      <Textarea id="clinicalNotes" value={notes} onChange={(event) => setNotes(event.target.value)} />
+                      <Textarea id="clinicalNotes" disabled={!canEditConsultation || isSubmitting} value={notes} onChange={(event) => setNotes(event.target.value)} />
                     </div>
 
                     <section className="space-y-3 rounded-md border p-4">
@@ -332,7 +472,7 @@ export default function DoctorQueuePage() {
                       {!labTestsLoaded ? (
                         <div className="space-y-2 text-sm text-destructive">
                           <p>{labError || "Laboratory catalog is loading or unavailable."}</p>
-                          <Button type="button" variant="outline" size="sm" onClick={() => void loadLabTests(true).catch(() => undefined)}>Retry catalog</Button>
+                          <Button type="button" variant="outline" size="sm" disabled={isRetryingCatalog} onClick={() => void retryLabCatalog()}>{isRetryingCatalog && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetryingCatalog ? "Retrying..." : "Retry catalog"}</Button>
                         </div>
                       ) : (
                         <div className="grid gap-2 sm:grid-cols-2">
@@ -340,11 +480,20 @@ export default function DoctorQueuePage() {
                             <label key={test.id} className="flex items-start gap-2 rounded border p-2 text-sm">
                               <Checkbox
                                 checked={selectedTests.includes(test.id)}
-                                onCheckedChange={(checked) => setSelectedTests((current) =>
-                                  checked === true
+                                disabled={!canEditConsultation || isSubmitting}
+                                onCheckedChange={(checked) => {
+                                  if (checked === true && prescriptionItems.length > 0) {
+                                    toast({
+                                      title: "Choose one handoff",
+                                      description: "Clear the prescription before selecting laboratory tests.",
+                                      variant: "destructive",
+                                    });
+                                    return;
+                                  }
+                                  setSelectedTests((current) => checked === true
                                     ? [...current, test.id]
-                                    : current.filter((testId) => testId !== test.id),
-                                )}
+                                    : current.filter((testId) => testId !== test.id));
+                                }}
                               />
                               <span>{test.name} · {test.price.toLocaleString()}</span>
                             </label>
@@ -376,17 +525,22 @@ export default function DoctorQueuePage() {
                     ) : null}
 
                     <div className="flex flex-wrap justify-end gap-2">
-                      <Button type="submit" variant="outline" disabled={isSubmitting || activeVisit.workflowStatus !== "in_progress"}>
-                        Save consultation
-                      </Button>
-                      <Button type="button" variant="secondary" disabled={isSubmitting || !selectedTests.length || activeVisit.workflowStatus !== "in_progress"} onClick={() => void submitConsultation("send_to_lab")}>
-                        Send selected tests
-                      </Button>
-                      <Button type="button" disabled={isSubmitting || activeVisit.workflowStatus !== "in_progress"} onClick={() => void submitConsultation("complete")}>
-                        Complete encounter
+                      <Button type="button" disabled={isSubmitting || !canEditConsultation} onClick={() => void submitConsultation(consultationAction)}>
+                        {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+                        {isSubmitting
+                          ? consultationAction === "complete"
+                            ? "Completing encounter…"
+                            : consultationAction === "send_to_lab"
+                              ? "Sending to Lab…"
+                              : "Sending to Pharmacy…"
+                          : consultationAction === "complete"
+                            ? "Complete encounter"
+                            : consultationAction === "send_to_lab"
+                              ? "Send selected tests to Lab"
+                              : "Send prescription to Pharmacy"}
                       </Button>
                     </div>
-                  </form>
+                  </div>
 
                   {activeVisit.clinicalNotes.length ? (
                     <section className="space-y-2 border-t pt-4">

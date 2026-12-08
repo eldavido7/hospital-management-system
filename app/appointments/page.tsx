@@ -4,6 +4,7 @@ import type React from "react";
 
 import { useState, useCallback, useEffect, memo } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
@@ -43,12 +44,14 @@ import {
   Stethoscope,
   CalendarIcon,
   Clock,
+  Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { Appointment, Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { useAuth } from "@/context/auth-context";
 import { useRouter } from "next/navigation";
 // Add this import for the dialog components
@@ -71,6 +74,8 @@ interface PatientSelectionCardProps {
   handleSearch: () => void;
   searchSuggestions: Array<Patient>;
   isLoadingPatientSuggestions: boolean;
+  isSearchingPatients: boolean;
+  disabled?: boolean;
   handleSuggestionSelect: (patient: Patient) => void;
   selectedPatient: string | null;
   getPatientById: (id: string) =>
@@ -99,6 +104,8 @@ const PatientSelectionCard = memo(
     handleSearch,
     searchSuggestions,
     isLoadingPatientSuggestions,
+    isSearchingPatients,
+    disabled,
     handleSuggestionSelect,
     selectedPatient,
     getPatientById,
@@ -113,7 +120,7 @@ const PatientSelectionCard = memo(
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex space-x-2">
-          <Select defaultValue={searchBy} onValueChange={setSearchBy}>
+          <Select defaultValue={searchBy} onValueChange={setSearchBy} disabled={disabled}>
             <SelectTrigger className="w-[120px]">
               <SelectValue placeholder="Search by" />
             </SelectTrigger>
@@ -131,6 +138,7 @@ const PatientSelectionCard = memo(
               value={searchTerm}
               onChange={handleSearchInputChange}
               onKeyDown={(e) => e.key === "Enter" && handleSearch()}
+              disabled={disabled}
             />
             <Button
               type="button"
@@ -138,8 +146,9 @@ const PatientSelectionCard = memo(
               variant="ghost"
               className="absolute right-0 top-0 h-full"
               onClick={handleSearch}
+              disabled={disabled || isSearchingPatients || isLoadingPatientSuggestions}
             >
-              <Search className="h-4 w-4" />
+              {isSearchingPatients || isLoadingPatientSuggestions ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
             </Button>
 
             {/* Search suggestions dropdown */}
@@ -153,8 +162,8 @@ const PatientSelectionCard = memo(
                 {searchSuggestions.map((patient) => (
                   <div
                     key={patient.id}
-                    className="px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                    onClick={() => handleSuggestionSelect(patient)}
+                    className={`px-4 py-2 hover:bg-gray-100 ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+                    onClick={() => { if (!disabled) handleSuggestionSelect(patient); }}
                   >
                     <div className="font-medium">{patient.name}</div>
                     <div className="text-sm text-muted-foreground">
@@ -190,6 +199,7 @@ const PatientSelectionCard = memo(
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={disabled}
                 onClick={() => {
                   setSelectedPatient(null);
                   setSearchTerm("");
@@ -217,6 +227,9 @@ export default function AppointmentsPage() {
   const { user } = useAuth();
   const router = useRouter();
   const [date, setDate] = useState<Date | undefined>(new Date());
+  const [todayPage, setTodayPage] = useState(1);
+  const [selectedDatePage, setSelectedDatePage] = useState(1);
+  const appointmentPageSize = 5;
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [appointmentType, setAppointmentType] =
     useState<string>("consultation");
@@ -240,6 +253,8 @@ export default function AppointmentsPage() {
     Patient[]
   >([]);
   const [isLoadingPatientSuggestions, setIsLoadingPatientSuggestions] = useState(false);
+  const [isSearchingPatients, setIsSearchingPatients] = useState(false);
+  const [pendingAppointmentActions, setPendingAppointmentActions] = useState<Record<string, boolean>>({});
   // const [searchInputValue, setSearchInputValue] = useState<string>("");
   // Add these state variables after the other state declarations (around line 40)
   const [showCancelDialog, setShowCancelDialog] = useState<boolean>(false);
@@ -265,10 +280,13 @@ export default function AppointmentsPage() {
   const saveAppointment = useAppointmentStore((state) => state.updateAppointment);
   const checkInAppointment = useAppointmentStore((state) => state.checkInAppointment);
   const cancelAppointment = useAppointmentStore((state) => state.cancelAppointment);
+  const closeVisitForPatientExit = useBillingStore((state) => state.closeVisitForPatientExit);
+  const canClosePatientExit = ["super_admin", "manager", "cash_point", "registration"].includes(user?.role ?? "");
   const [initialLoadFinished, setInitialLoadFinished] = useState(
     () => appointmentsLoaded && !!appointmentOptions
   );
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
+  const [isRetryingInitialLoad, setIsRetryingInitialLoad] = useState(false);
 
   const hospitalSettings = appointmentOptions?.settings;
   const allDoctors = appointmentOptions?.doctors ?? [];
@@ -313,6 +331,14 @@ export default function AppointmentsPage() {
         (appointment) => appointment.date === format(date, "yyyy-MM-dd")
       )
     : [];
+  const visibleTodayAppointments = todaysAppointments.slice(
+    (todayPage - 1) * appointmentPageSize,
+    todayPage * appointmentPageSize,
+  );
+  const visibleSelectedDateAppointments = selectedDateAppointments.slice(
+    (selectedDatePage - 1) * appointmentPageSize,
+    selectedDatePage * appointmentPageSize,
+  );
 
   useEffect(() => {
     let active = true;
@@ -373,6 +399,7 @@ export default function AppointmentsPage() {
     }
     if (!debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()) return;
 
+    setIsSearchingPatients(true);
     try {
       const results = await searchPatients(debouncedSearchTerm, searchBy);
       if (results.length === 0) {
@@ -386,6 +413,8 @@ export default function AppointmentsPage() {
       }
     } catch (error) {
       toast({ title: "Search failed", description: error instanceof Error ? error.message : "Unable to search patients.", variant: "destructive" });
+    } finally {
+      setIsSearchingPatients(false);
     }
   }, [searchTerm, debouncedSearchTerm, searchBy, searchPatients, toast]);
 
@@ -587,28 +616,37 @@ export default function AppointmentsPage() {
   const handleOpenCancelDialog = async (appointmentId: string) => {
     const appointment = getAppointmentById(appointmentId);
     if (!appointment) return;
-
-    let patient = getPatientById(appointment.patientId);
-    if (!patient) {
-      try { patient = await loadPatient(appointment.patientId); }
-      catch { return; }
+    const key = `cancel-dialog:${appointmentId}`;
+    setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
+    try {
+      let patient = getPatientById(appointment.patientId);
+      if (!patient) patient = await loadPatient(appointment.patientId);
+      setCancellingAppointmentId(appointmentId);
+      setCancellingAppointmentInfo({
+        patientName: appointment.patientName,
+        isPaid: false,
+        patientType: patient.patientType,
+      });
+      setShowCancelDialog(true);
+    } catch (error) {
+      toast({
+        title: "Unable to load patient before cancellation",
+        description: error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingAppointmentActions((current) => ({ ...current, [key]: false }));
     }
-
-    setCancellingAppointmentId(appointmentId);
-    setCancellingAppointmentInfo({
-      patientName: appointment.patientName,
-      isPaid: false,
-      patientType: patient.patientType,
-    });
-    setShowCancelDialog(true);
   };
 
   // Add this function to handle the actual cancellation (after the other handler functions)
   const handleConfirmCancelConsultation = async () => {
     if (!cancellingAppointmentId) return;
-
+    const appointmentId = cancellingAppointmentId;
+    const key = `cancel-consultation:${appointmentId}`;
+    setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
     try {
-      const appointment = await cancelAppointment(cancellingAppointmentId, `Cancelled by ${user?.name || "Reception"}`);
+      const appointment = await cancelAppointment(appointmentId, `Cancelled by ${user?.name || "Reception"}`);
       toast({ title: "Consultation cancelled", description: `${appointment.patientName}'s visit has been cancelled.` });
     } catch (error) {
       toast({ title: "Failed to cancel consultation", description: error instanceof Error ? error.message : "An unexpected error occurred while cancelling the consultation.", variant: "destructive" });
@@ -616,11 +654,14 @@ export default function AppointmentsPage() {
       setShowCancelDialog(false);
       setCancellingAppointmentId(null);
       setCancellingAppointmentInfo(null);
+      setPendingAppointmentActions((current) => ({ ...current, [key]: false }));
     }
   };
 
   // Handle appointment cancellation
   const handleCancelAppointment = async (appointmentId: string) => {
+    const key = `cancel:${appointmentId}`;
+    setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
     try {
       const appointment = getAppointmentById(appointmentId);
       if (!appointment) return;
@@ -637,11 +678,15 @@ export default function AppointmentsPage() {
         description: error instanceof Error ? error.message : "There was an error cancelling the appointment. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingAppointmentActions((current) => ({ ...current, [key]: false }));
     }
   };
 
   // Handle check-in for scheduled appointments
   const handleCheckInAppointment = async (appointmentId: string) => {
+    const key = `check-in:${appointmentId}`;
+    setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
     try {
       const appointment = getAppointmentById(appointmentId);
       if (!appointment) return;
@@ -655,6 +700,45 @@ export default function AppointmentsPage() {
         description: error instanceof Error ? error.message : "There was an error checking in the patient. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingAppointmentActions((current) => ({ ...current, [key]: false }));
+    }
+  };
+
+  const handlePatientLeft = async (appointment: Appointment) => {
+    if (!appointment.visitId || !canClosePatientExit) return;
+    const reason = window.prompt(
+      "Reason for closing this visit after the patient left:",
+      "Patient left before completion - unused paid items credited to balance",
+    )?.trim();
+    if (!reason) return;
+    const key = `patient-exit:${appointment.id}`;
+    setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
+    try {
+      const result = await closeVisitForPatientExit(appointment.visitId, reason);
+      toast({
+        title: result.status === "completed" ? "Visit closed" : "Visit cancelled",
+        description: result.creditedAmount > 0
+          ? `₦${result.creditedAmount.toLocaleString()} was credited to ${result.patientNumber}'s balance.`
+          : "No unused paid items were eligible for balance credit.",
+      });
+      try {
+        await loadAppointments(true);
+      } catch (error) {
+        toast({
+          title: "Visit closed, but appointments could not refresh",
+          description: error instanceof Error ? error.message : "Refresh the page to see the updated status.",
+          variant: "destructive",
+        });
+      }
+    } catch (error) {
+      toast({
+        title: "Unable to close visit",
+        description: error instanceof Error ? error.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingAppointmentActions((current) => ({ ...current, [key]: false }));
     }
   };
 
@@ -832,7 +916,7 @@ export default function AppointmentsPage() {
     }
   };
 
-  if (!initialLoadFinished) {
+  if (!initialLoadFinished && !initialLoadError) {
     return <MainLayout><PageLoading label="Loading appointments..." /></MainLayout>;
   }
 
@@ -842,18 +926,21 @@ export default function AppointmentsPage() {
         <div className="space-y-4">
           <h1 className="text-3xl font-bold tracking-tight">Appointments</h1>
           <p role="alert" className="text-sm text-destructive">{initialLoadError || appointmentLoadError}</p>
-          <Button onClick={() => {
-            setInitialLoadFinished(false);
-            setInitialLoadError(null);
+          <Button disabled={isRetryingInitialLoad} onClick={() => {
+            setIsRetryingInitialLoad(true);
             void Promise.allSettled([loadAppointments(true), loadAppointmentOptions(true)])
               .then((results) => {
                 const failed = results.find((result) => result.status === "rejected");
                 const current = useAppointmentStore.getState();
                 if (failed?.status === "rejected") setInitialLoadError(failed.reason instanceof Error ? failed.reason.message : "Unable to load appointments.");
                 else if (!current.isLoaded || !current.options) setInitialLoadError("Appointment data did not finish loading. Please retry.");
+                else {
+                  setInitialLoadError(null);
+                  setInitialLoadFinished(true);
+                }
               })
-              .finally(() => setInitialLoadFinished(true));
-          }}>Retry</Button>
+              .finally(() => setIsRetryingInitialLoad(false));
+          }}>{isRetryingInitialLoad && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetryingInitialLoad ? "Retrying..." : "Retry"}</Button>
         </div>
       </MainLayout>
     );
@@ -892,6 +979,8 @@ export default function AppointmentsPage() {
                 handleSearch={handleSearch}
                 searchSuggestions={searchSuggestions}
                 isLoadingPatientSuggestions={isLoadingPatientSuggestions}
+                isSearchingPatients={isSearchingPatients}
+                disabled={isSubmitting}
                 handleSuggestionSelect={handleSuggestionSelect}
                 selectedPatient={selectedPatient}
                 getPatientById={getPatientById}
@@ -913,7 +1002,8 @@ export default function AppointmentsPage() {
                       : "Create an immediate consultation for a walk-in patient"}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent>
+                  <fieldset disabled={isSubmitting} className="space-y-4 border-0 p-0">
                   <div className="space-y-2">
                     <Label htmlFor="consultationType">Consultation Type</Label>
                     <Select
@@ -1016,7 +1106,7 @@ export default function AppointmentsPage() {
                           !selectedDoctor
                         }
                       >
-                        <Edit className="mr-2 h-4 w-4" />
+                        {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Edit className="mr-2 h-4 w-4" />}
                         {isSubmitting ? "Saving..." : "Save Changes"}
                       </Button>
                     ) : (
@@ -1030,7 +1120,7 @@ export default function AppointmentsPage() {
                           !selectedDoctor
                         }
                       >
-                        <Stethoscope className="mr-2 h-4 w-4" />
+                        {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Stethoscope className="mr-2 h-4 w-4" />}
                         {isSubmitting ? "Creating..." : "Create Consultation"}
                       </Button>
                     )}
@@ -1064,6 +1154,7 @@ export default function AppointmentsPage() {
                       </div>
                     )}
                   </div>
+                  </fieldset>
                 </CardContent>
               </Card>
             </div>
@@ -1079,6 +1170,8 @@ export default function AppointmentsPage() {
                 handleSearch={handleSearch}
                 searchSuggestions={searchSuggestions}
                 isLoadingPatientSuggestions={isLoadingPatientSuggestions}
+                isSearchingPatients={isSearchingPatients}
+                disabled={isSubmitting}
                 handleSuggestionSelect={handleSuggestionSelect}
                 selectedPatient={selectedPatient}
                 getPatientById={getPatientById}
@@ -1100,7 +1193,8 @@ export default function AppointmentsPage() {
                       : "Schedule a future appointment"}
                   </CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent>
+                  <fieldset disabled={isSubmitting} className="space-y-4 border-0 p-0">
                   <div className="space-y-2">
                     <Label htmlFor="date">Date</Label>
                     <Popover>
@@ -1333,10 +1427,11 @@ export default function AppointmentsPage() {
                           (!consultationType || !selectedDoctor))
                       }
                     >
-                      <CalendarIcon className="mr-2 h-4 w-4" />
+                      {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarIcon className="mr-2 h-4 w-4" />}
                       {isSubmitting ? "Scheduling..." : "Schedule Appointment"}
                     </Button>
                   )}
+                  </fieldset>
                 </CardContent>
               </Card>
             </div>
@@ -1358,7 +1453,7 @@ export default function AppointmentsPage() {
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {todaysAppointments.map((appointment) => (
+                    {visibleTodayAppointments.map((appointment) => (
                       <div
                         key={appointment.id}
                         className="p-4 border rounded-md flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -1408,12 +1503,13 @@ export default function AppointmentsPage() {
                             <>
                               <Button
                                 size="sm"
+                                disabled={pendingAppointmentActions[`check-in:${appointment.id}`]}
                                 onClick={() =>
                                   handleCheckInAppointment(appointment.id)
                                 }
                               >
-                                <CheckSquare className="mr-2 h-4 w-4" />
-                                Check In
+                                {pendingAppointmentActions[`check-in:${appointment.id}`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckSquare className="mr-2 h-4 w-4" />}
+                                {pendingAppointmentActions[`check-in:${appointment.id}`] ? "Checking in..." : "Check In"}
                               </Button>
                               <Button
                                 variant="outline"
@@ -1428,11 +1524,13 @@ export default function AppointmentsPage() {
                               <Button
                                 variant="outline"
                                 size="sm"
+                                disabled={pendingAppointmentActions[`cancel:${appointment.id}`]}
                                 onClick={() =>
                                   handleCancelAppointment(appointment.id)
                                 }
                               >
-                                Cancel
+                                {pendingAppointmentActions[`cancel:${appointment.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                {pendingAppointmentActions[`cancel:${appointment.id}`] ? "Cancelling..." : "Cancel"}
                               </Button>
                             </>
                           )}
@@ -1476,16 +1574,31 @@ export default function AppointmentsPage() {
                                   variant="outline"
                                   size="sm"
                                   className="text-red-600 hover:bg-red-50"
+                                  disabled={pendingAppointmentActions[`cancel-dialog:${appointment.id}`]}
                                   onClick={() =>
                                     handleOpenCancelDialog(appointment.id)
                                   }
                                   title="Cancel Consultation"
                                 >
-                                  <X className="h-4 w-4" />
+                                  {pendingAppointmentActions[`cancel-dialog:${appointment.id}`] ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
                                 </Button>
                               )}
                             </>
                           )}
+                          {canClosePatientExit &&
+                            appointment.visitId &&
+                            appointment.visitStatus &&
+                            !["completed", "cancelled"].includes(appointment.visitStatus) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={pendingAppointmentActions[`patient-exit:${appointment.id}`]}
+                                onClick={() => handlePatientLeft(appointment)}
+                              >
+                                {pendingAppointmentActions[`patient-exit:${appointment.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                {pendingAppointmentActions[`patient-exit:${appointment.id}`] ? "Closing visit..." : "Patient Left"}
+                              </Button>
+                            )}
                           {appointment.status === "cancelled" && (
                             <Button
                               variant="outline"
@@ -1503,6 +1616,7 @@ export default function AppointmentsPage() {
                     ))}
                   </div>
                 )}
+                <PaginationControls page={todayPage} pageSize={appointmentPageSize} totalItems={todaysAppointments.length} onPageChange={setTodayPage} />
               </CardContent>
             </Card>
           </TabsContent>
@@ -1527,7 +1641,10 @@ export default function AppointmentsPage() {
                     <Calendar
                       mode="single"
                       selected={date}
-                      onSelect={(selected) => setDate(selected instanceof Date ? selected : undefined)}
+                      onSelect={(selected) => {
+                        setDate(selected instanceof Date ? selected : undefined);
+                        setSelectedDatePage(1);
+                      }}
                     />
                   </PopoverContent>
                 </Popover>
@@ -1540,7 +1657,7 @@ export default function AppointmentsPage() {
                         Appointments for {format(date, "PPP")} (
                         {selectedDateAppointments.length})
                       </h3>
-                      {selectedDateAppointments.map((appointment) => (
+                      {visibleSelectedDateAppointments.map((appointment) => (
                         <div
                           key={appointment.id}
                           className="p-4 border rounded-md flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -1596,12 +1713,13 @@ export default function AppointmentsPage() {
                                 ) === format(new Date(), "yyyy-MM-dd") && (
                                   <Button
                                     size="sm"
+                                    disabled={pendingAppointmentActions[`check-in:${appointment.id}`]}
                                     onClick={() =>
                                       handleCheckInAppointment(appointment.id)
                                     }
                                   >
-                                    <CheckSquare className="mr-2 h-4 w-4" />
-                                    Check In
+                                    {pendingAppointmentActions[`check-in:${appointment.id}`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckSquare className="mr-2 h-4 w-4" />}
+                                    {pendingAppointmentActions[`check-in:${appointment.id}`] ? "Checking in..." : "Check In"}
                                   </Button>
                                 )}
                                 <Button
@@ -1617,11 +1735,13 @@ export default function AppointmentsPage() {
                                 <Button
                                   variant="outline"
                                   size="sm"
+                                  disabled={pendingAppointmentActions[`cancel:${appointment.id}`]}
                                   onClick={() =>
                                     handleCancelAppointment(appointment.id)
                                   }
                                 >
-                                  Cancel
+                                  {pendingAppointmentActions[`cancel:${appointment.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                  {pendingAppointmentActions[`cancel:${appointment.id}`] ? "Cancelling..." : "Cancel"}
                                 </Button>
                               </>
                             )}
@@ -1679,16 +1799,31 @@ export default function AppointmentsPage() {
                                     variant="outline"
                                     size="sm"
                                     className="text-red-600 hover:bg-red-50"
+                                    disabled={pendingAppointmentActions[`cancel-dialog:${appointment.id}`]}
                                     onClick={() =>
                                       handleOpenCancelDialog(appointment.id)
                                     }
                                     title="Cancel Consultation"
                                   >
-                                    <X className="h-4 w-4" />
+                                    {pendingAppointmentActions[`cancel-dialog:${appointment.id}`] ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
                                   </Button>
                                 )}
                               </>
                             )}
+                            {canClosePatientExit &&
+                              appointment.visitId &&
+                              appointment.visitStatus &&
+                              !["completed", "cancelled"].includes(appointment.visitStatus) && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={pendingAppointmentActions[`patient-exit:${appointment.id}`]}
+                                  onClick={() => handlePatientLeft(appointment)}
+                                >
+                                  {pendingAppointmentActions[`patient-exit:${appointment.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                  {pendingAppointmentActions[`patient-exit:${appointment.id}`] ? "Closing visit..." : "Patient Left"}
+                                </Button>
+                              )}
                           </div>
                         </div>
                       ))}
@@ -1703,6 +1838,7 @@ export default function AppointmentsPage() {
                     Select a date to view appointments
                   </div>
                 )}
+                <PaginationControls page={selectedDatePage} pageSize={appointmentPageSize} totalItems={selectedDateAppointments.length} onPageChange={setSelectedDatePage} />
               </CardContent>
             </Card>
           </TabsContent>
@@ -1727,6 +1863,7 @@ export default function AppointmentsPage() {
           <DialogFooter>
             <Button
               variant="outline"
+              disabled={pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`]}
               onClick={() => {
                 setShowCancelDialog(false);
                 setCancellingAppointmentId(null);
@@ -1737,9 +1874,11 @@ export default function AppointmentsPage() {
             </Button>
             <Button
               variant="destructive"
+              disabled={pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`]}
               onClick={handleConfirmCancelConsultation}
             >
-              Yes, Cancel Consultation
+              {pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`] ? "Cancelling..." : "Yes, Cancel Consultation"}
             </Button>
           </DialogFooter>
         </DialogContent>

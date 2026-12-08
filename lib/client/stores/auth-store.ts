@@ -72,7 +72,8 @@ export const useAuthStore = create<AuthStore>((set, get) => ({
       try {
         const result = await apiRequest<{ user: ClientUser | null }>("/api/auth/me");
         if (generation === authGeneration) {
-          if (get().user?.id !== result.user?.id) clearUserScopedCaches();
+          const currentUser = get().user;
+          if (currentUser && currentUser.id !== result.user?.id) clearUserScopedCaches();
           set({ user: result.user, hasRestoredSession: true });
           lastSessionRefreshAt = Date.now();
         }

@@ -21,6 +21,7 @@ import {
   Syringe,
   CreditCard,
   History,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
@@ -42,6 +43,7 @@ export default function DashboardPage() {
   const dashboardQueueLoaded = useAppointmentStore((state) => state.dashboardQueueLoaded);
   const [queueLoadFinished, setQueueLoadFinished] = useState(() => dashboardQueueLoaded);
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const [isRetryingQueue, setIsRetryingQueue] = useState(false);
   const overview = useReportStore((state) => state.overview);
   const loadOverview = useReportStore((state) => state.loadOverview);
 
@@ -95,18 +97,39 @@ export default function DashboardPage() {
     .slice()
     .sort((left, right) => `${left.date} ${left.time}`.localeCompare(`${right.date} ${right.time}`))
     .slice(0, 5)
-    .map((appointment) => ({
-      id: appointment.patientId,
-      name: appointment.patientName,
-      time: appointment.time,
-      status:
-        appointment.visitStatus === "in_progress"
-          ? "With Doctor"
-          : appointment.visitStatus === "completed" || appointment.status === "completed"
-            ? "Completed"
-            : "Waiting",
-      doctor: appointment.doctor || "Unassigned",
-    }));
+    .map((appointment) => {
+      const labStatuses = appointment.visitLabRequestStatuses ?? [];
+      const pharmacyStatuses = appointment.visitPharmacyOrderStatuses ?? [];
+      return {
+        id: appointment.patientId,
+        name: appointment.patientName,
+        time: appointment.time,
+        status: labStatuses.includes("awaiting_payment")
+          ? "With Cash Point"
+          : labStatuses.includes("awaiting_authorization")
+            ? "With HMO Desk"
+            : labStatuses.some((status) => status === "authorized" || status === "in_progress")
+              ? "Lab Tests"
+              : pharmacyStatuses.includes("awaiting_payment")
+                ? "With Cash Point"
+                : pharmacyStatuses.includes("awaiting_authorization")
+                  ? "With HMO Desk"
+                  : pharmacyStatuses.includes("authorization_denied")
+                    ? "HMO Authorization Denied"
+                    : appointment.visitPrescriptionWaitingForPharmacy && appointment.visitStatus === "in_progress"
+                      ? "With Pharmacy"
+                      : appointment.visitStatus === "completed" || appointment.status === "completed"
+                        ? "Completed"
+                        : pharmacyStatuses.some((status) =>
+                          ["authorized", "in_progress", "partially_fulfilled"].includes(status),
+                        )
+                          ? "With Pharmacy"
+                          : appointment.visitStatus === "in_progress"
+                            ? "With Doctor"
+                            : "Waiting",
+        doctor: appointment.doctor || "Unassigned",
+      };
+    });
 
   // Quick actions based on user role
   const getQuickActions = () => {
@@ -355,16 +378,19 @@ export default function DashboardPage() {
                     ) : queueLoadError ? (
                       <div className="space-y-3 py-4">
                         <p role="alert" className="text-sm text-destructive">{queueLoadError}</p>
-                        <Button size="sm" variant="outline" onClick={() => {
-                          setQueueLoadFinished(false);
-                          setQueueLoadError(null);
+                        <Button size="sm" variant="outline" disabled={isRetryingQueue} onClick={() => {
+                          setIsRetryingQueue(true);
                           void loadAppointments(true)
                             .then(() => {
                               if (!useAppointmentStore.getState().dashboardQueueLoaded) setQueueLoadError("Today's queue did not finish loading. Please retry.");
+                              else {
+                                setQueueLoadError(null);
+                                setQueueLoadFinished(true);
+                              }
                             })
                             .catch((error) => setQueueLoadError(error instanceof Error ? error.message : "Unable to load today's queue."))
-                            .finally(() => setQueueLoadFinished(true));
-                        }}>Retry</Button>
+                            .finally(() => setIsRetryingQueue(false));
+                        }}>{isRetryingQueue && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetryingQueue ? "Retrying..." : "Retry"}</Button>
                       </div>
                     ) : recentPatients.length === 0 ? (
                       <p className="py-4 text-sm text-muted-foreground">No appointments scheduled for today.</p>
@@ -382,11 +408,15 @@ export default function DashboardPage() {
                         <div className="flex items-center">
                           <span
                             className={`px-2 py-1 rounded text-xs font-medium ${
-                              patient.status === "Waiting"
+                              patient.status === "Waiting" || patient.status === "With Cash Point"
                                 ? "bg-yellow-100 text-yellow-800"
+                                : patient.status === "With HMO Desk"
+                                  ? "bg-blue-100 text-blue-800"
                                 : patient.status === "With Doctor"
                                 ? "bg-blue-100 text-blue-800"
                                 : patient.status === "Lab Tests"
+                                ? "bg-purple-100 text-purple-800"
+                                : patient.status === "With Pharmacy"
                                 ? "bg-purple-100 text-purple-800"
                                 : "bg-green-100 text-green-800"
                             }`}

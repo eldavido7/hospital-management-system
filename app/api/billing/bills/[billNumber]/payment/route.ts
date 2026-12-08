@@ -10,6 +10,10 @@ import { billInclude, payBillInTransaction, toBillDto } from "@/lib/server/billi
 const paymentSchema = z.object({
   method: z.enum(["cash", "card", "transfer", "balance"]),
   reference: z.string().trim().max(100).optional(),
+  doseAllocations: z.array(z.object({
+    itemId: z.string().trim().min(1).max(100),
+    doses: z.number().int().positive(),
+  })).min(1).max(100).optional(),
   idempotencyKey: z.uuid(),
 }).superRefine((value, context) => {
   if ((value.method === "card" || value.method === "transfer") && !value.reference) {
@@ -32,19 +36,21 @@ export async function POST(request: Request, context: Context) {
         reference: input.reference,
         idempotencyKey: input.idempotencyKey,
         actorId: actor.id,
+        doseAllocations: input.doseAllocations,
       }));
       return NextResponse.json({ bill: toBillDto(bill) });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         const previous = await prisma.billPayment.findUnique({
           where: { idempotencyKey: input.idempotencyKey },
-          include: { bill: true },
+          include: { bill: true, medicationDoseAllocations: true },
         });
         if (previous?.billId) {
           if (
             previous.bill.billNumber !== billNumber ||
             previous.method !== input.method ||
             previous.externalReference !== (input.reference?.trim() || null)
+            || JSON.stringify(previous.medicationDoseAllocations.map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId))) !== JSON.stringify((input.doseAllocations ?? []).map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId)))
           ) {
             throw new ApiError(409, "This payment request key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
           }

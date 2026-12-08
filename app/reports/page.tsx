@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { useReportStore } from "@/lib/client/stores/report-store";
-import { RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 
 function isoDate(offsetDays = 0) {
   const date = new Date();
@@ -49,14 +49,14 @@ export default function ReportsPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h1 className="text-3xl font-bold tracking-tight">Reports</h1><p className="text-muted-foreground">Server-derived financial and operational reporting for the selected date range.</p></div>
-          <Button variant="outline" onClick={() => void refresh()} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button>
+          <Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
         </div>
         <Card><CardHeader><CardTitle>Report range</CardTitle></CardHeader><CardContent className="grid gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
-          <div className="space-y-2"><Label>From</Label><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></div>
-          <div className="space-y-2"><Label>To</Label><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></div>
-          <Button onClick={() => void refresh()} disabled={!from || !to || isLoading}>Apply range</Button>
+          <div className="space-y-2"><Label>From</Label><Input disabled={isLoading} type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></div>
+          <div className="space-y-2"><Label>To</Label><Input disabled={isLoading} type="date" value={to} onChange={(event) => setTo(event.target.value)} /></div>
+          <Button onClick={() => void refresh()} disabled={!from || !to || isLoading}>{isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isLoading ? "Applying..." : "Apply range"}</Button>
         </CardContent></Card>
-        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
+        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" disabled={isLoading} onClick={() => void refresh()}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button></div>}
         {isLoading && !overview && <p className="text-sm text-muted-foreground">Loading reports...</p>}
         {overview && (
           <>

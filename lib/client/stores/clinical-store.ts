@@ -12,12 +12,17 @@ type ConsultationInput = {
   treatmentPlan: string;
   prescriptions: { medication: string; instructions: string }[];
   labTestIds: string[];
-  action: "save" | "send_to_lab" | "complete";
+  action: "send_to_lab" | "send_to_pharmacy" | "complete";
 };
 type RejectedLabResolution = {
   requestNumber: string;
   itemIds: string[];
   resolution: "cancel" | "patient_pay";
+  reason: string;
+  patientConsent: boolean;
+};
+type DeniedVisitResolution = {
+  resolution: "patient_pay" | "cancel";
   reason: string;
   patientConsent: boolean;
 };
@@ -36,6 +41,7 @@ type ClinicalStore = {
   saveConsultation: (visitNumber: string, input: ConsultationInput) => Promise<ClinicalVisit>;
   authorizeVisit: (visitNumber: string, decision: "approve" | "deny", reason: string) => Promise<ClinicalVisit>;
   resubmitVisitAuthorization: (visitNumber: string, reason: string) => Promise<ClinicalVisit>;
+  resolveDeniedVisit: (visitNumber: string, input: DeniedVisitResolution) => Promise<ClinicalVisit>;
   resolveRejectedLabItems: (input: RejectedLabResolution) => Promise<void>;
   invalidateQueue: (type?: QueueType) => void;
   clearCache: () => void;
@@ -49,6 +55,7 @@ const consultationKeys = new Map<string, { signature: string; key: string }>();
 const vitalsKeys = new Map<string, { signature: string; key: string }>();
 const resubmitKeys = new Map<string, { signature: string; key: string }>();
 const resolutionKeys = new Map<string, { signature: string; key: string }>();
+const visitResolutionKeys = new Map<string, { signature: string; key: string }>();
 
 function setVisit(set: (updater: (state: ClinicalStore) => Partial<ClinicalStore>) => void, visit: ClinicalVisit) {
   visitCache.set(visit.id, visit);
@@ -223,6 +230,18 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
       body: JSON.stringify({ reason, idempotencyKey }),
     });
     resubmitKeys.delete(visitNumber);
+    setVisit(set, visit);
+    return visit;
+  },
+
+  resolveDeniedVisit: async (visitNumber, input) => {
+    const signature = JSON.stringify(input);
+    const idempotencyKey = keyForConsultation(visitResolutionKeys, visitNumber, signature);
+    const { visit } = await apiRequest<{ visit: ClinicalVisit }>(`/api/clinical/visits/${encodeURIComponent(visitNumber)}/resolution`, {
+      method: "POST",
+      body: JSON.stringify({ ...input, idempotencyKey }),
+    });
+    visitResolutionKeys.delete(visitNumber);
     setVisit(set, visit);
     return visit;
   },

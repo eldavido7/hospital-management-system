@@ -79,6 +79,14 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
       historyOfComplaints: visit.historyOfComplaints ?? undefined,
       notes: visit.notes ?? undefined,
       workflowStatus: visit.status,
+      doctorReviewRequired: visit.doctorReviewRequired,
+      labRequestStatuses: visit.labRequests.map((request) => request.status),
+      pharmacyOrderStatuses: visit.prescriptions.flatMap((prescription) =>
+        prescription.medicationOrders.map((order) => order.status),
+      ),
+      prescriptionWaitingForPharmacy: visit.prescriptions.some(
+        (prescription) => prescription.medicationOrders.length === 0,
+      ),
     })),
     bills: [],
     balance: 0,
@@ -117,10 +125,22 @@ export function toPatientClinicalDto(
     .filter((visit) => actor.role !== "doctor" || visit.doctorId === actor.id)
     .map((visit) => {
       const clinicalVisit = toClinicalVisitDto(visit);
-      if (canViewFullHistory) return clinicalVisit;
+      const labRequestStatuses = clinicalVisit.labRequests.map((request) => request.status);
+      const pharmacyOrderStatuses = visit.prescriptions.flatMap((prescription) =>
+        prescription.medicationOrders.map((order) => order.status),
+      );
+      const prescriptionWaitingForPharmacy = visit.prescriptions.some(
+        (prescription) => prescription.items.length > 0 && prescription.medicationOrders.length === 0,
+      );
+      if (canViewFullHistory) {
+        return { ...clinicalVisit, labRequestStatuses, pharmacyOrderStatuses, prescriptionWaitingForPharmacy };
+      }
       if (actor.role === "vitals") {
         return {
           ...clinicalVisit,
+          labRequestStatuses,
+          pharmacyOrderStatuses,
+          prescriptionWaitingForPharmacy,
           diagnosis: "",
           physicalExamination: "",
           prescriptions: [],
@@ -134,6 +154,9 @@ export function toPatientClinicalDto(
       if (actor.role === "lab") {
         return {
           ...clinicalVisit,
+          labRequestStatuses,
+          pharmacyOrderStatuses,
+          prescriptionWaitingForPharmacy,
           diagnosis: "",
           physicalExamination: "",
           vitals: {
@@ -169,6 +192,9 @@ export function toPatientClinicalDto(
         presentingComplaints: visit.presentingComplaints ?? undefined,
         historyOfComplaints: visit.historyOfComplaints ?? undefined,
         workflowStatus: visit.status,
+        labRequestStatuses,
+        pharmacyOrderStatuses,
+        prescriptionWaitingForPharmacy,
       };
     });
   return { ...toPatientDto(patient), visits };
@@ -180,7 +206,14 @@ export const patientInclude = {
   visits: {
     orderBy: { checkedInAt: "desc" as const },
     take: 50,
-    include: { doctor: { select: { name: true } } },
+    include: {
+      doctor: { select: { name: true } },
+      labRequests: { select: { status: true } },
+      prescriptions: {
+        where: { status: "active" },
+        select: { medicationOrders: { select: { status: true } } },
+      },
+    },
   },
 } satisfies Prisma.PatientInclude;
 

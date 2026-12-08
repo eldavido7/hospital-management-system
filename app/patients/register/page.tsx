@@ -24,7 +24,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { ArrowLeft, Save } from "lucide-react";
+import { ArrowLeft, Loader2, Save } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { format } from "date-fns";
@@ -41,6 +41,7 @@ export default function PatientRegisterPage() {
   } = usePatientStore();
   const staff = registrationOptions?.staff ?? [];
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isRetryingOptions, setIsRetryingOptions] = useState(false);
   const [optionsLoadError, setOptionsLoadError] = useState<string | null>(null);
 
   // Form state
@@ -264,14 +265,16 @@ export default function PatientRegisterPage() {
         {optionsLoadError ? (
           <div className="space-y-4">
             <p role="alert" className="text-sm text-destructive">{optionsLoadError}</p>
-            <Button onClick={() => {
+            <Button disabled={isRetryingOptions} onClick={() => {
+              setIsRetryingOptions(true);
               setOptionsLoadError(null);
               void loadRegistrationOptions(true)
                 .then(() => {
                   if (!usePatientStore.getState().registrationOptions) throw new Error("Registration options did not finish loading. Please retry.");
                 })
-                .catch((error) => setOptionsLoadError(error instanceof Error ? error.message : "Unable to load registration options."));
-            }}>Retry</Button>
+                .catch((error) => setOptionsLoadError(error instanceof Error ? error.message : "Unable to load registration options."))
+                .finally(() => setIsRetryingOptions(false));
+            }}>{isRetryingOptions && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetryingOptions ? "Retrying..." : "Retry"}</Button>
           </div>
         ) : <PageLoading label="Loading registration options..." />}
       </MainLayout>
@@ -300,6 +303,7 @@ export default function PatientRegisterPage() {
         </div>
 
         <form onSubmit={handleSubmit}>
+          <fieldset disabled={isSubmitting} className="border-0 p-0">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <Card>
               <CardHeader>
@@ -889,10 +893,11 @@ export default function PatientRegisterPage() {
 
           <div className="mt-6 flex justify-end">
             <Button type="submit" disabled={isSubmitting}>
-              <Save className="mr-2 h-4 w-4" />
+              {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
               {isSubmitting ? "Registering..." : "Register Patient"}
             </Button>
           </div>
+          </fieldset>
         </form>
       </div>
     </MainLayout>

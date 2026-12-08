@@ -20,6 +20,7 @@ type HmoStore = {
   loadClaims: (refresh?: boolean) => Promise<HmoClaim[]>;
   createClaim: (input: { sourceType: "visit" | "lab" | "pharmacy" | "vaccination" | "inpatient"; sourceId: string }) => Promise<HmoClaim>;
   decideClaim: (input: { claimNumber: string; decision: "approve" | "reject"; approvalCode?: string; reason?: string; itemIds: string[] }) => Promise<HmoClaim>;
+  resolveClaimItems: (input: { claimNumber: string; itemIds: string[]; resolution: "cancel" | "patient_pay"; reason: string; patientConsent: boolean }) => Promise<HmoClaim>;
 };
 
 export type HmoClaim = {
@@ -51,6 +52,9 @@ export type HmoClaim = {
     rejectionReason?: string;
     sourceDepartment?: string;
     sourceId?: string;
+    resolution: "unresolved" | "cancelled" | "converted_to_patient_pay";
+    resolutionReason?: string;
+    patientPayBillId?: string;
   }>;
   history: Array<{ status: string; actor?: string; reason?: string; createdAt: string }>;
   createdAt: string;
@@ -179,6 +183,18 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
       method: "POST",
       body: JSON.stringify({ ...input, idempotencyKey: key }),
     });
+    set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)] }));
+    return claim;
+  },
+  resolveClaimItems: async (input) => {
+    const signature = JSON.stringify({ ...input, itemIds: [...input.itemIds].sort() });
+    const subject = `claim-resolution:${input.claimNumber}`;
+    const key = requestKey(subject, signature);
+    const { claim } = await apiRequest<{ claim: HmoClaim }>(`/api/hmo/claims/${encodeURIComponent(input.claimNumber)}/resolution`, {
+      method: "POST",
+      body: JSON.stringify({ ...input, idempotencyKey: key }),
+    });
+    decisionKeys.delete(subject);
     set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)] }));
     return claim;
   },

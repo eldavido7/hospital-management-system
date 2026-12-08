@@ -5,8 +5,10 @@ import { Prisma } from "@/lib/generated/prisma/client";
 import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import { ApiError } from "@/lib/server/api";
 import { writeAudit } from "@/lib/server/audit";
+import { releaseReservations } from "@/lib/server/inventory";
 import { prisma } from "@/lib/server/prisma";
 import { appointmentInclude, toAppointmentDto } from "@/lib/server/appointments";
+import { completeVisitAfterPharmacyClearance } from "@/lib/server/visit-workflow";
 
 type DbWriter = PrismaTypes.TransactionClient;
 
@@ -27,7 +29,38 @@ export const billInclude = {
   },
   labRequest: {
     select: {
+      patientPayConsentAt: true,
       patientPayConsentReason: true,
+    },
+  },
+  visit: {
+    select: {
+      visitNumber: true,
+      status: true,
+      paymentMode: true,
+      patientPayConsentReason: true,
+      patient: { select: { patientType: true } },
+    },
+  },
+  originalHmoClaim: { select: { claimNumber: true } },
+  patientPayConsentBy: { select: { name: true, staffCode: true } },
+  medicationOrder: {
+    select: {
+      patientPayConsentAt: true,
+      patientPayConsentReason: true,
+      items: {
+        select: {
+          id: true,
+          nameSnapshot: true,
+          form: true,
+          dosesOrdered: true,
+          dosesPaid: true,
+          dosesAuthorized: true,
+          dosesAdministered: true,
+          bundleForItemId: true,
+          bundleRole: true,
+        },
+      },
     },
   },
   createdBy: { select: { name: true, staffCode: true } },
@@ -38,15 +71,43 @@ type BillWithDetails = PrismaTypes.BillGetPayload<{ include: typeof billInclude 
 export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prisma.Decimal | number) {
   const payment = bill.payments[0];
   const subtotal = Number(bill.subtotal);
-  const discount = bill.status === "pending" && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const paidAmount = Number(money(bill.payments.reduce((sum, entry) => sum.add(entry.amount), new Prisma.Decimal(0))));
+  const discount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(configuredStaffDiscount)
     : Number(bill.discountPercent);
-  const discountAmount = bill.status === "pending" && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const discountAmount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(money(new Prisma.Decimal(subtotal).mul(discount).div(100)))
     : Number(bill.discountAmount);
-  const total = bill.status === "pending" && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const total = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(money(new Prisma.Decimal(subtotal).sub(discountAmount)))
     : Number(bill.total);
+  const doseItems = (bill.medicationOrder?.items ?? [])
+    .filter((item) => item.form.toLowerCase() === "injection" && item.dosesOrdered > 0)
+    .map((item) => {
+      const accessories = (bill.medicationOrder?.items ?? []).filter((candidate) => candidate.bundleForItemId === item.id);
+      const baseSourceIds = [item.id, ...accessories.filter((candidate) => candidate.bundleRole !== "cannula").map((candidate) => candidate.id)];
+      const cannulaSourceIds = accessories.filter((candidate) => candidate.bundleRole === "cannula").map((candidate) => candidate.id);
+      const baseLineTotal = bill.items.filter((line) => line.sourceId && baseSourceIds.includes(line.sourceId))
+        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+      const cannulaLineTotal = bill.items.filter((line) => line.sourceId && cannulaSourceIds.includes(line.sourceId))
+        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+      const totalRatioDecimal = bill.subtotal.isZero() ? new Prisma.Decimal(1) : new Prisma.Decimal(total).div(bill.subtotal);
+      const additionalDoseAmount = baseLineTotal.mul(totalRatioDecimal).div(item.dosesOrdered).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      const firstDoseAmount = additionalDoseAmount.add(
+        item.dosesPaid === 0 ? cannulaLineTotal.mul(totalRatioDecimal) : 0,
+      ).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      return {
+        id: item.id,
+        name: item.nameSnapshot,
+        dosesOrdered: item.dosesOrdered,
+        dosesPaid: item.dosesPaid,
+        dosesAuthorized: item.dosesAuthorized,
+        dosesAdministered: item.dosesAdministered,
+        amountPerDose: Number(additionalDoseAmount),
+        firstDoseAmount: Number(firstDoseAmount),
+        additionalDoseAmount: Number(additionalDoseAmount),
+      };
+    });
   return {
     id: bill.billNumber,
     patientId: bill.patient.patientNumber,
@@ -54,6 +115,10 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
     patientType: bill.patient.patientType,
     isStaff: bill.patient.isStaff,
     visitId: bill.visitId ?? undefined,
+    visitNumber: bill.visit?.visitNumber,
+    visitStatus: bill.visit?.status,
+    canUseAccountBalance: (bill.visit?.paymentMode ?? bill.visit?.patient.patientType ?? bill.patient.patientType) === "cash"
+      || Boolean(bill.patientPayConsentAt || bill.labRequest?.patientPayConsentAt || bill.medicationOrder?.patientPayConsentAt),
     date: bill.createdAt.toISOString().slice(0, 10),
     status: bill.status,
     type: bill.type,
@@ -72,13 +137,35 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
     discountAmount,
     originalTotal: subtotal,
     total,
+    paidAmount,
+    balanceDue: Number(money(Math.max(0, total - paidAmount))),
+    doseItems,
     paymentMethod: payment?.method,
     paymentReference: payment?.externalReference ?? payment?.paymentNumber,
     paymentDate: payment?.paidAt.toISOString().slice(0, 10),
+    lastPaymentAmount: payment ? Number(payment.amount) : 0,
     processedBy: payment?.cashier.name,
     receiptNumber: payment?.paymentNumber,
     notes: bill.notes ?? undefined,
-    patientPayConsentReason: bill.labRequest?.patientPayConsentReason ?? undefined,
+    patientPayConsent: bill.patientPayConsentAt
+      ? {
+          recordedAt: bill.patientPayConsentAt.toISOString(),
+          recordedBy: bill.patientPayConsentBy?.name ?? "",
+          reason: bill.patientPayConsentReason ?? "",
+        }
+      : bill.labRequest?.patientPayConsentReason
+        ? { reason: bill.labRequest.patientPayConsentReason }
+        : bill.medicationOrder?.patientPayConsentReason
+          ? { reason: bill.medicationOrder.patientPayConsentReason }
+        : bill.visit?.patientPayConsentReason
+          ? { reason: bill.visit.patientPayConsentReason }
+          : undefined,
+    patientPayConsentReason: bill.patientPayConsentReason
+      ?? bill.labRequest?.patientPayConsentReason
+      ?? bill.medicationOrder?.patientPayConsentReason
+      ?? bill.visit?.patientPayConsentReason
+      ?? undefined,
+    originalHmoClaimId: bill.originalHmoClaim?.claimNumber ?? undefined,
     cancellationReason: bill.cancellationReason ?? undefined,
     cancelledAt: bill.cancelledAt?.toISOString(),
     createdBy: bill.createdBy.name,
@@ -124,7 +211,8 @@ export async function createConsultationBillForVisit(
     },
   });
   if (!visit) throw new ApiError(404, "Visit not found.", "VISIT_NOT_FOUND");
-  if (visit.patient.patientType !== "cash") return null;
+  const paymentMode = visit.paymentMode ?? visit.patient.patientType;
+  if (paymentMode !== "cash") return null;
   if (visit.status !== "awaiting_payment") {
     throw new ApiError(409, "This visit is not awaiting consultation payment.", "INVALID_VISIT_BILLING_STATE");
   }
@@ -154,6 +242,9 @@ export async function createConsultationBillForVisit(
       sourceKey,
       type: "consultation",
       status: "pending",
+      patientPayConsentAt: visit.patientPayConsentAt,
+      patientPayConsentById: visit.patientPayConsentById,
+      patientPayConsentReason: visit.patientPayConsentReason,
       subtotal: amount,
       total: amount,
       createdById: actorId,
@@ -195,16 +286,21 @@ export async function getConsultationChangeContext(billNumber: string) {
     where: { billNumber },
     include: {
       ...billInclude,
-      visit: { include: { doctor: { select: { staffCode: true, name: true } }, appointment: true } },
+      visit: {
+        include: {
+          patient: { select: { patientType: true } },
+          doctor: { select: { staffCode: true, name: true } },
+          appointment: true,
+        },
+      },
     },
   });
   if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
   if (bill.type !== "consultation" || !bill.visit?.appointment) {
     throw new ApiError(409, "This bill is not linked to an editable consultation appointment.", "CONSULTATION_CONTEXT_UNAVAILABLE");
   }
-  const [settings, hospitalSettings, appointment, paidBills] = await Promise.all([
-    prisma.hospitalSettings.findUnique({ where: { id: "default" }, select: { staffDiscount: true } }),
-    prisma.hospitalSettings.findUnique({ where: { id: "default" }, select: { timezone: true } }),
+  const [hospitalSettings, appointment, paidBills] = await Promise.all([
+    prisma.hospitalSettings.findUnique({ where: { id: "default" }, select: { staffDiscount: true, timezone: true } }),
     prisma.appointment.findUnique({ where: { id: bill.visit.appointment.id }, include: appointmentInclude }),
     prisma.bill.findMany({
       where: { visitId: bill.visitId, type: "consultation", status: "paid" },
@@ -214,7 +310,7 @@ export async function getConsultationChangeContext(billNumber: string) {
   if (!appointment) throw new ApiError(404, "Consultation appointment not found.", "APPOINTMENT_NOT_FOUND");
   const paidTotal = Number(money(paidBills.reduce((sum, paidBill) => sum.add(paidBill.total), new Prisma.Decimal(0))));
   return {
-    bill: toBillDto(bill, settings?.staffDiscount),
+    bill: toBillDto(bill, hospitalSettings?.staffDiscount),
     appointment: toAppointmentDto(appointment, hospitalSettings?.timezone ?? "Africa/Lagos"),
     paidTotal,
   };
@@ -226,10 +322,23 @@ export async function changeConsultationInTransaction(
 ) {
   const bill = await tx.bill.findUnique({
     where: { billNumber: input.billNumber },
-    include: { ...billInclude, visit: { include: { appointment: true, doctor: { include: { department: true } } } } },
+    include: {
+      ...billInclude,
+      visit: {
+        include: {
+          patient: { select: { patientType: true } },
+          appointment: true,
+          doctor: { include: { department: true } },
+        },
+      },
+    },
   });
   if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
-  if (bill.type !== "consultation" || bill.patient.patientType !== "cash" || !bill.visit?.appointment) {
+  if (
+    bill.type !== "consultation" ||
+    (bill.patient.patientType !== "cash" && bill.visit?.paymentMode !== "cash") ||
+    !bill.visit?.appointment
+  ) {
     throw new ApiError(409, "This bill is not an editable cash consultation.", "CONSULTATION_CONTEXT_UNAVAILABLE");
   }
   const visit = bill.visit;
@@ -324,7 +433,7 @@ export async function changeConsultationInTransaction(
     const account = await tx.patientAccount.upsert({ where: { patientId: bill.patientId }, create: { patientId: bill.patientId, balance: credit }, update: { balance: { increment: credit } } });
     await tx.patientAccountTransaction.create({
       data: {
-        transactionNumber: accountTransactionNumber(), accountId: account.id,
+        transactionNumber: accountTransactionNumber(), patientId: bill.patientId, accountId: account.id,
         type: "consultation_adjustment_credit", amount: credit, balanceAfter: account.balance,
         billId: paidBills[0]?.id ?? bill.id, actorId: input.actorId,
         reason: `Consultation downgrade adjustment for ${bill.billNumber}`,
@@ -347,18 +456,44 @@ export async function payBillInTransaction(
     reference?: string;
     idempotencyKey: string;
     actorId: string;
+    doseAllocations?: Array<{ itemId: string; doses: number }>;
   },
 ) {
-  const prior = await tx.billPayment.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { bill: true } });
+  const prior = await tx.billPayment.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { bill: true, medicationDoseAllocations: true } });
   if (prior) {
     if (prior.bill.billNumber !== input.billNumber) throw new ApiError(409, "This payment request key was already used for another bill.", "IDEMPOTENCY_KEY_REUSED");
     if (prior.method !== input.method || prior.externalReference !== (input.reference?.trim() || null)) {
       throw new ApiError(409, "This payment request key was already used with different payment details.", "IDEMPOTENCY_KEY_REUSED");
     }
+    const requested = (input.doseAllocations ?? []).map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId));
+    const recorded = prior.medicationDoseAllocations.map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId));
+    if (JSON.stringify(requested) !== JSON.stringify(recorded)) {
+      throw new ApiError(409, "This payment request key was already used with different dose allocations.", "IDEMPOTENCY_KEY_REUSED");
+    }
     return tx.bill.findUniqueOrThrow({ where: { id: prior.billId }, include: billInclude });
   }
 
-  const bill = await tx.bill.findUnique({ where: { billNumber: input.billNumber }, include: billInclude });
+  const initialBill = await tx.bill.findUnique({ where: { billNumber: input.billNumber }, select: { id: true } });
+  if (!initialBill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
+  await tx.$queryRaw`SELECT "id" FROM "bills" WHERE "id" = ${initialBill.id} FOR UPDATE`;
+  const concurrentPrior = await tx.billPayment.findUnique({
+    where: { idempotencyKey: input.idempotencyKey },
+    include: { bill: true, medicationDoseAllocations: true },
+  });
+  if (concurrentPrior) {
+    const requested = (input.doseAllocations ?? []).map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId));
+    const recorded = concurrentPrior.medicationDoseAllocations.map(({ itemId, doses }) => ({ itemId, doses })).sort((a, b) => a.itemId.localeCompare(b.itemId));
+    if (
+      concurrentPrior.bill.billNumber !== input.billNumber ||
+      concurrentPrior.method !== input.method ||
+      concurrentPrior.externalReference !== (input.reference?.trim() || null) ||
+      JSON.stringify(requested) !== JSON.stringify(recorded)
+    ) {
+      throw new ApiError(409, "This payment request key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+    }
+    return tx.bill.findUniqueOrThrow({ where: { id: concurrentPrior.billId }, include: billInclude });
+  }
+  const bill = await tx.bill.findUnique({ where: { id: initialBill.id }, include: billInclude });
   if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
   const labRequest = bill.type === "laboratory"
     ? await tx.labRequest.findUnique({
@@ -367,19 +502,75 @@ export async function payBillInTransaction(
       })
     : null;
   if (bill.status !== "pending") throw new ApiError(409, "Only pending bills can be paid.", "INVALID_BILL_STATE");
-  const isConsentedPatientPayBill = bill.type === "laboratory" && !!labRequest?.patientPayConsentAt;
-  if (bill.patient.patientType !== "cash" && !isConsentedPatientPayBill) {
+  const visitPaymentMode = bill.visit
+    ? bill.visit.paymentMode ?? bill.visit.patient.patientType
+    : bill.patient.patientType;
+  const isConsentedPatientPayBill =
+    !!bill.patientPayConsentAt ||
+    !!labRequest?.patientPayConsentAt ||
+    !!bill.medicationOrder?.patientPayConsentAt;
+  if (visitPaymentMode !== "cash" && !isConsentedPatientPayBill) {
     throw new ApiError(409, "HMO billing is handled through HMO authorization.", "HMO_BILLING_UNAVAILABLE");
-  }
-  if (input.method === "balance" && bill.patient.patientType !== "cash") {
-    throw new ApiError(400, "Patient account balance can only be used for cash patients.", "INVALID_BALANCE_PAYMENT");
   }
 
   const settings = await tx.hospitalSettings.findUnique({ where: { id: "default" }, select: { staffDiscount: true } });
   const subtotal = money(bill.subtotal);
-  const discountPercent = bill.applyStaffDiscount && bill.patient.isStaff ? money(settings?.staffDiscount ?? 0) : money(0);
-  const discountAmount = money(subtotal.mul(discountPercent).div(100));
-  const total = money(subtotal.sub(discountAmount));
+  const discountPercent = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(settings?.staffDiscount ?? 0) : money(bill.discountPercent);
+  const discountAmount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.mul(discountPercent).div(100)) : money(bill.discountAmount);
+  const total = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.sub(discountAmount)) : money(bill.total);
+  const totalRatio = subtotal.isZero() ? new Prisma.Decimal(1) : total.div(subtotal);
+  const previousPaid = money(bill.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0)));
+  const availableBalance = input.method === "balance"
+    ? (await tx.patientAccount.findUnique({ where: { patientId: bill.patientId }, select: { balance: true } }))?.balance ?? new Prisma.Decimal(0)
+    : new Prisma.Decimal(0);
+  let paymentAmount: Prisma.Decimal;
+  let dosePaymentItems: Array<{ itemId: string; doses: number; amount: Prisma.Decimal }> = [];
+  if (input.doseAllocations?.length) {
+    if (bill.type !== "pharmacy" || (visitPaymentMode !== "cash" && !isConsentedPatientPayBill)) {
+      throw new ApiError(400, "Per-dose payments are only available for cash pharmacy bills.", "DOSE_PAYMENT_UNAVAILABLE");
+    }
+    const order = await tx.medicationOrder.findUnique({
+      where: { billId: bill.id },
+      include: { items: { include: { dosePaymentAllocations: true } } },
+    });
+    if (!order) throw new ApiError(409, "The pharmacy order for this bill could not be found.", "PHARMACY_ORDER_NOT_FOUND");
+    const uniqueIds = new Set(input.doseAllocations.map((allocation) => allocation.itemId));
+    if (uniqueIds.size !== input.doseAllocations.length) {
+      throw new ApiError(400, "A dose item can only appear once in a payment allocation.", "DUPLICATE_DOSE_ALLOCATION");
+    }
+    for (const allocation of input.doseAllocations) {
+      const item = order.items.find((candidate) => candidate.id === allocation.itemId);
+      if (!item || item.form.toLowerCase() !== "injection" || item.dosesOrdered < 1 || !Number.isInteger(allocation.doses) || allocation.doses < 1 || allocation.doses > item.dosesOrdered - item.dosesPaid - item.dosesAuthorized) {
+        throw new ApiError(400, "Dose payment must cover an unpaid whole number of doses on an injection item.", "INVALID_DOSE_ALLOCATION");
+      }
+      const accessories = order.items.filter((candidate) => candidate.bundleForItemId === item.id);
+      const baseLineTotal = bill.items
+        .filter((line) => line.sourceId === item.id || accessories.some((accessory) => accessory.id === line.sourceId && accessory.bundleRole !== "cannula"))
+        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+      const cannulaTotal = bill.items
+        .filter((line) => accessories.some((accessory) => accessory.id === line.sourceId && accessory.bundleRole === "cannula"))
+        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+      const includesCannula = item.dosesPaid === 0;
+      const fullLineAmount = money(baseLineTotal.add(includesCannula ? cannulaTotal : 0).mul(totalRatio));
+      const remainingDoseCount = item.dosesOrdered - item.dosesPaid;
+      const previousAllocated = money(item.dosePaymentAllocations.reduce((sum, prior) => sum.add(prior.amount), new Prisma.Decimal(0)));
+      const amount = allocation.doses === remainingDoseCount
+        ? money(fullLineAmount.sub(previousAllocated))
+        : money(baseLineTotal.mul(totalRatio).div(item.dosesOrdered).mul(allocation.doses).add(includesCannula ? cannulaTotal.mul(totalRatio) : 0));
+      if (amount.lt(0)) throw new ApiError(400, "Dose payment amount must be non-negative.", "INVALID_DOSE_ALLOCATION");
+      dosePaymentItems.push({ itemId: item.id, doses: allocation.doses, amount });
+    }
+    paymentAmount = money(dosePaymentItems.reduce((sum, allocation) => sum.add(allocation.amount), new Prisma.Decimal(0)));
+  } else {
+    const remaining = money(total.sub(previousPaid));
+    paymentAmount = input.method === "balance" && availableBalance.lt(remaining)
+      ? money(availableBalance)
+      : remaining;
+  }
+  if (paymentAmount.lte(0)) throw new ApiError(409, "There is no available patient balance to apply.", "INSUFFICIENT_ACCOUNT_BALANCE");
+  const newPaidTotal = money(previousPaid.add(paymentAmount));
+  if (newPaidTotal.gt(total)) throw new ApiError(409, "The payment exceeds the remaining bill balance.", "PAYMENT_EXCEEDS_BALANCE");
+  const fullyPaid = newPaidTotal.gte(total);
 
   if (input.method === "balance") {
     const account = await tx.patientAccount.upsert({
@@ -388,15 +579,15 @@ export async function payBillInTransaction(
       update: {},
     });
     const debited = await tx.patientAccount.updateMany({
-      where: { id: account.id, balance: { gte: total } },
-      data: { balance: { decrement: total } },
+      where: { id: account.id, balance: { gte: paymentAmount } },
+      data: { balance: { decrement: paymentAmount } },
     });
     if (debited.count !== 1) throw new ApiError(409, "Patient account balance is insufficient.", "INSUFFICIENT_ACCOUNT_BALANCE");
   }
 
   const settled = await tx.bill.updateMany({
     where: { id: bill.id, status: "pending" },
-    data: { status: "paid", discountPercent, discountAmount, total },
+    data: { status: fullyPaid ? "paid" : "pending", discountPercent, discountAmount, total },
   });
   if (settled.count !== 1) throw new ApiError(409, "This bill was already updated. Refresh and try again.", "BILL_ALREADY_SETTLED");
 
@@ -404,7 +595,7 @@ export async function payBillInTransaction(
     data: {
       paymentNumber: await nextReceiptNumber(tx),
       billId: bill.id,
-      amount: total,
+      amount: paymentAmount,
       method: input.method,
       externalReference: input.reference?.trim() || null,
       cashierId: input.actorId,
@@ -412,14 +603,24 @@ export async function payBillInTransaction(
     },
   });
 
+  for (const allocation of dosePaymentItems) {
+    await tx.medicationDosePaymentAllocation.create({
+      data: { paymentId: payment.id, itemId: allocation.itemId, doses: allocation.doses, amount: allocation.amount },
+    });
+    await tx.medicationOrderItem.update({
+      where: { id: allocation.itemId },
+      data: { dosesPaid: { increment: allocation.doses } },
+    });
+  }
   if (input.method === "balance") {
     const account = await tx.patientAccount.findUniqueOrThrow({ where: { patientId: bill.patientId } });
     await tx.patientAccountTransaction.create({
       data: {
         transactionNumber: accountTransactionNumber(),
+        patientId: bill.patientId,
         accountId: account.id,
         type: "bill_debit",
-        amount: total,
+        amount: paymentAmount,
         balanceAfter: account.balance,
         billId: bill.id,
         paymentId: payment.id,
@@ -430,30 +631,77 @@ export async function payBillInTransaction(
     });
   }
 
-  if (bill.visitId && bill.type === "consultation") {
+  if (bill.visitId && bill.type === "consultation" && fullyPaid) {
     await tx.visit.updateMany({ where: { id: bill.visitId, status: "awaiting_payment" }, data: { status: "awaiting_vitals" } });
   }
   if (bill.type === "laboratory") {
     if (!labRequest || labRequest.status !== "awaiting_payment") {
       throw new ApiError(409, "The laboratory request is no longer awaiting payment.", "INVALID_LAB_PAYMENT_STATE");
     }
-    const authorized = await tx.labRequest.updateMany({
-      where: { id: labRequest.id, status: "awaiting_payment" },
-      data: { status: "authorized" },
-    });
-    if (authorized.count !== 1) throw new ApiError(409, "The laboratory request state changed. Refresh and try again.", "INVALID_LAB_PAYMENT_STATE");
+    if (fullyPaid) {
+      const authorized = await tx.labRequest.updateMany({
+        where: { id: labRequest.id, status: "awaiting_payment" },
+        data: { status: "authorized" },
+      });
+      if (authorized.count !== 1) throw new ApiError(409, "The laboratory request state changed. Refresh and try again.", "INVALID_LAB_PAYMENT_STATE");
+    }
   }
   if (bill.type === "pharmacy") {
-    await tx.medicationOrder.updateMany({
-      where: { billId: bill.id, status: "awaiting_payment" },
-      data: { status: "authorized" },
-    });
+    if (fullyPaid && (visitPaymentMode === "cash" || isConsentedPatientPayBill)) {
+      const pharmacyOrder = await tx.medicationOrder.findUnique({
+        where: { billId: bill.id },
+        include: { items: { include: { dosePaymentAllocations: true } } },
+      });
+      if (pharmacyOrder) {
+        for (const item of pharmacyOrder.items.filter((candidate) => candidate.form.toLowerCase() === "injection")) {
+          const dosesOrdered = item.dosesOrdered || Math.max(1, Math.ceil(Number(item.quantity)));
+          const remainingDoses = dosesOrdered - item.dosesPaid;
+          if (remainingDoses > 0) {
+            const relatedIds = [
+              item.id,
+              ...pharmacyOrder.items.filter((candidate) => candidate.bundleForItemId === item.id).map((candidate) => candidate.id),
+            ];
+            const allocatedAmount = item.dosePaymentAllocations.reduce((sum, allocation) => sum.add(allocation.amount), new Prisma.Decimal(0));
+            const doseAmount = money(bill.items
+              .filter((line) => line.sourceId && relatedIds.includes(line.sourceId))
+              .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0))
+              .mul(totalRatio)
+              .sub(allocatedAmount));
+            await tx.medicationDosePaymentAllocation.create({
+              data: { paymentId: payment.id, itemId: item.id, doses: remainingDoses, amount: doseAmount },
+            });
+          }
+          await tx.medicationOrderItem.update({
+            where: { id: item.id },
+            data: { dosesOrdered, dosesPaid: dosesOrdered },
+          });
+        }
+      }
+    }
+    if (fullyPaid || dosePaymentItems.length > 0) {
+      const authorized = await tx.medicationOrder.updateMany({
+        where: { billId: bill.id, status: "awaiting_payment" },
+        data: { status: "authorized" },
+      });
+      if (authorized.count !== 1) {
+        const order = await tx.medicationOrder.findUnique({
+          where: { billId: bill.id },
+          select: { status: true },
+        });
+        if (!order || !["authorized", "in_progress", "partially_fulfilled"].includes(order.status)) {
+          throw new ApiError(409, "The pharmacy order is no longer awaiting payment.", "INVALID_PHARMACY_PAYMENT_STATE");
+        }
+      }
+    }
+    if (bill.visitId && fullyPaid) await completeVisitAfterPharmacyClearance(tx, bill.visitId, input.actorId);
   }
   if (bill.type === "vaccination") {
-    await tx.vaccinationOrder.updateMany({
-      where: { billId: bill.id, status: "awaiting_payment" },
-      data: { status: "authorized" },
-    });
+    if (fullyPaid) {
+      await tx.vaccinationOrder.updateMany({
+        where: { billId: bill.id, status: "awaiting_payment" },
+        data: { status: "authorized" },
+      });
+    }
   }
 
   await writeAudit({
@@ -461,7 +709,7 @@ export async function payBillInTransaction(
     action: "billing.payment_recorded",
     entityType: "bill",
     entityId: bill.id,
-    metadata: { billNumber: bill.billNumber, paymentNumber: payment.paymentNumber, method: payment.method, amount: total.toString() },
+    metadata: { billNumber: bill.billNumber, paymentNumber: payment.paymentNumber, method: payment.method, amount: paymentAmount.toString(), doseAllocations: dosePaymentItems.map(({ itemId, doses }) => ({ itemId, doses })) },
   }, tx);
   return tx.bill.findUniqueOrThrow({ where: { id: bill.id }, include: billInclude });
 }
@@ -476,9 +724,22 @@ export async function cancelBillInTransaction(
     if (prior.cancellationReason !== input.reason.trim()) throw new ApiError(409, "This cancellation request key was already used with a different reason.", "IDEMPOTENCY_KEY_REUSED");
     return prior;
   }
-  const bill = await tx.bill.findUnique({ where: { billNumber: input.billNumber }, include: billInclude });
-  if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
+  const foundBill = await tx.bill.findUnique({ where: { billNumber: input.billNumber }, include: billInclude });
+  if (!foundBill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
   if (!input.reason.trim()) throw new ApiError(400, "A cancellation reason is required.", "CANCELLATION_REASON_REQUIRED");
+  if (foundBill.visitId) {
+    await tx.$queryRaw`SELECT "id" FROM "visits" WHERE "id" = ${foundBill.visitId} FOR UPDATE`;
+  }
+  await tx.$queryRaw`SELECT "id" FROM "bills" WHERE "id" = ${foundBill.id} FOR UPDATE`;
+  if (foundBill.type === "laboratory") {
+    await tx.$queryRaw`SELECT "id" FROM "lab_requests" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+  } else if (foundBill.type === "pharmacy") {
+    await tx.$queryRaw`SELECT "id" FROM "medication_orders" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+  } else if (foundBill.type === "vaccination") {
+    await tx.$queryRaw`SELECT "id" FROM "vaccination_orders" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+  }
+  const bill = await tx.bill.findUnique({ where: { id: foundBill.id }, include: billInclude });
+  if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
   if (!(["pending", "paid"] as const).includes(bill.status as "pending" | "paid")) {
     throw new ApiError(409, "This bill cannot be cancelled in its current state.", "INVALID_BILL_STATE");
   }
@@ -488,8 +749,29 @@ export async function cancelBillInTransaction(
         select: { id: true, status: true, patientPayConsentAt: true },
       })
     : null;
+  const medicationOrder = bill.type === "pharmacy"
+    ? await tx.medicationOrder.findUnique({
+        where: { billId: bill.id },
+        include: { items: { select: { id: true, dispensedQuantity: true, dosesAdministered: true } } },
+      })
+    : null;
+  const vaccinationOrder = bill.type === "vaccination"
+    ? await tx.vaccinationOrder.findUnique({
+        where: { billId: bill.id },
+        include: { administration: { select: { id: true } } },
+      })
+    : null;
+  if (bill.status === "pending" && bill.payments.length > 0) {
+    throw new ApiError(409, "A bill with recorded partial payments cannot be cancelled without a refund transaction.", "PARTIALLY_PAID_BILL_CANNOT_BE_CANCELLED");
+  }
   if (labRequest && ["in_progress", "completed"].includes(labRequest.status)) {
-    throw new ApiError(409, "Laboratory work has started or completed and this bill cannot be cancelled.", "LAB_WORK_ALREADY_STARTED");
+    throw new ApiError(409, "Laboratory work has started or completed. Use Patient Left / Settle Visit to close the active visit safely.", "LAB_WORK_ALREADY_STARTED");
+  }
+  if (medicationOrder?.items.some((item) => item.dispensedQuantity.gt(0) || item.dosesAdministered > 0)) {
+    throw new ApiError(409, "A partially or fully dispensed pharmacy order must be closed through patient-exit settlement.", "SERVICE_ALREADY_RENDERED");
+  }
+  if (vaccinationOrder?.administration) {
+    throw new ApiError(409, "An administered vaccination cannot be cancelled. Use Patient Left / Settle Visit to close the active visit safely.", "SERVICE_ALREADY_RENDERED");
   }
   const cancelled = await tx.bill.updateMany({
     where: { id: bill.id, status: bill.status },
@@ -508,34 +790,143 @@ export async function cancelBillInTransaction(
   }
   if (bill.status === "paid") {
     if (bill.type === "deposit") throw new ApiError(409, "Deposits cannot be cancelled after crediting the patient account.", "DEPOSIT_ALREADY_CREDITED");
-    const isConsentedPatientPayBill = bill.type === "laboratory" && !!labRequest?.patientPayConsentAt;
-    if (bill.patient.patientType !== "cash" && !isConsentedPatientPayBill) {
+    const visitPaymentMode = bill.visit
+      ? bill.visit.paymentMode ?? bill.visit.patient.patientType
+      : bill.patient.patientType;
+    const isConsentedPatientPayBill =
+      !!bill.patientPayConsentAt ||
+      !!labRequest?.patientPayConsentAt ||
+      !!bill.medicationOrder?.patientPayConsentAt;
+    if (visitPaymentMode !== "cash" && !isConsentedPatientPayBill) {
       throw new ApiError(409, "HMO bill reversal is handled through HMO claims.", "HMO_REVERSAL_UNAVAILABLE");
     }
+    if (bill.type === "consultation" && bill.visit?.status === "completed") {
+      throw new ApiError(409, "A completed consultation cannot be credited. Use Patient Left / Settle Visit to close an active visit.", "SERVICE_ALREADY_RENDERED");
+    }
+    if (medicationOrder && ["completed", "cancelled"].includes(medicationOrder.status)) {
+      throw new ApiError(409, "This pharmacy order cannot be credited in its current state.", "INVALID_SERVICE_STATE");
+    }
 
-    const account = await tx.patientAccount.upsert({
-      where: { patientId: bill.patientId },
-      create: { patientId: bill.patientId, balance: 0 },
-      update: {},
+    const activeItems = bill.items.filter((item) => item.status === "active");
+    if (activeItems.length === 0) {
+      throw new ApiError(409, "This bill has no unused active items to credit.", "NO_CREDITABLE_ITEMS");
+    }
+    let remainingCredit = money(bill.total);
+    for (const [index, item] of activeItems.entries()) {
+      const amount = index === activeItems.length - 1
+        ? remainingCredit
+        : money(bill.subtotal.gt(0) ? item.lineTotal.mul(bill.total).div(bill.subtotal) : 0);
+      remainingCredit = money(remainingCredit.sub(amount));
+      if (amount.lte(0)) {
+        await tx.billItem.update({
+          where: { id: item.id },
+          data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+        });
+        continue;
+      }
+      const account = await tx.patientAccount.upsert({
+        where: { patientId: bill.patientId },
+        create: { patientId: bill.patientId, balance: amount },
+        update: { balance: { increment: amount } },
+      });
+      await tx.patientAccountTransaction.create({
+        data: {
+          transactionNumber: accountTransactionNumber(),
+          patientId: bill.patientId,
+          accountId: account.id,
+          type: "CREDIT_UNUSED_SERVICE",
+          amount,
+          balanceAfter: account.balance,
+          billId: bill.id,
+          billItemId: item.id,
+          actorId: input.actorId,
+          reason: input.reason.trim(),
+          idempotencyKey: `${input.idempotencyKey}:${item.id}`,
+        },
+      });
+      await tx.billItem.update({
+        where: { id: item.id },
+        data: { status: "cancelled_credited", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+      });
+    }
+
+    if (medicationOrder) {
+      await releaseReservations(tx, { medicationOrderId: medicationOrder.id });
+      await tx.medicationOrder.update({
+        where: { id: medicationOrder.id },
+        data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+      });
+      if (bill.visitId) {
+        await tx.visitPrescription.updateMany({
+          where: { medicationOrders: { some: { id: medicationOrder.id } }, status: { in: ["active", "ongoing_treatment"] } },
+          data: { status: "cancelled" },
+        });
+      }
+    }
+    if (vaccinationOrder) {
+      await releaseReservations(tx, { vaccinationOrderId: vaccinationOrder.id });
+      await tx.vaccinationOrder.update({ where: { id: vaccinationOrder.id }, data: { status: "cancelled" } });
+    }
+  } else {
+    await tx.billItem.updateMany({
+      where: { billId: bill.id, status: "active" },
+      data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
     });
-    const updatedAccount = await tx.patientAccount.update({ where: { id: account.id }, data: { balance: { increment: bill.total } } });
-    await tx.patientAccountTransaction.create({
-      data: {
-        transactionNumber: accountTransactionNumber(),
-        accountId: account.id,
-        type: "cancellation_credit",
-        amount: bill.total,
-        balanceAfter: updatedAccount.balance,
-        billId: bill.id,
-        actorId: input.actorId,
-        reason: input.reason.trim(),
-        idempotencyKey: input.idempotencyKey,
-      },
-    });
+    if (medicationOrder) {
+      if (["completed", "cancelled"].includes(medicationOrder.status)) {
+        throw new ApiError(409, "This pharmacy order cannot be cancelled in its current state.", "INVALID_SERVICE_STATE");
+      }
+      await releaseReservations(tx, { medicationOrderId: medicationOrder.id });
+      await tx.medicationOrder.update({
+        where: { id: medicationOrder.id },
+        data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+      });
+      if (bill.visitId) {
+        await tx.visitPrescription.updateMany({
+          where: { medicationOrders: { some: { id: medicationOrder.id } }, status: { in: ["active", "ongoing_treatment"] } },
+          data: { status: "cancelled" },
+        });
+      }
+    }
+    if (vaccinationOrder) {
+      await releaseReservations(tx, { vaccinationOrderId: vaccinationOrder.id });
+      await tx.vaccinationOrder.update({ where: { id: vaccinationOrder.id }, data: { status: "cancelled" } });
+    }
   }
 
   const updated = await tx.bill.findUniqueOrThrow({ where: { id: bill.id }, include: billInclude });
-  if (bill.visitId) await tx.visit.updateMany({ where: { id: bill.visitId, status: "awaiting_payment" }, data: { status: "cancelled" } });
+  if (bill.visitId && bill.type === "consultation") {
+    const visit = await tx.visit.findUnique({
+      where: { id: bill.visitId },
+      select: {
+        status: true,
+        appointmentId: true,
+        clinicalNotes: { select: { id: true } },
+        labRequests: { select: { status: true } },
+        medicationOrders: { select: { status: true } },
+        vaccinationOrders: { select: { status: true } },
+      },
+    });
+    const hasDownstreamWork = Boolean(visit && (
+      visit.clinicalNotes.length > 0 ||
+      visit.labRequests.some((request) => request.status !== "cancelled") ||
+      visit.medicationOrders.some((order) => order.status !== "cancelled") ||
+      visit.vaccinationOrders.some((order) => order.status !== "cancelled")
+    ));
+    if (hasDownstreamWork) {
+      throw new ApiError(409, "This visit has clinical or downstream work. Use Patient Left / Settle Visit to close it safely.", "VISIT_REQUIRES_CLOSEOUT");
+    }
+    await tx.visit.updateMany({
+      where: { id: bill.visitId, status: { notIn: ["completed", "cancelled"] } },
+      data: { status: "cancelled", cancellationReason: input.reason.trim() },
+    });
+    if (visit?.appointmentId) {
+      await tx.appointment.updateMany({
+        where: { id: visit.appointmentId, status: "checked_in" },
+        data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+      });
+    }
+  }
   if (labRequest) {
     const cancelledLabRequest = await tx.labRequest.updateMany({
       where: { id: labRequest.id, status: { in: ["awaiting_payment", "authorized"] } },
@@ -629,6 +1020,7 @@ export async function createDepositInTransaction(
   await tx.patientAccountTransaction.create({
     data: {
       transactionNumber: accountTransactionNumber(),
+      patientId: patient.id,
       accountId: account.id,
       type: "deposit_credit",
       amount,

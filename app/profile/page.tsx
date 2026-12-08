@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeft, Save, Lock } from "lucide-react";
+import { ArrowLeft, Loader2, Save, Lock } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Toaster } from "@/components/ui/toaster";
@@ -201,6 +201,7 @@ export default function ProfilePage() {
                       <Input
                         id="name"
                         name="name"
+                        disabled={isSubmitting}
                         value={profileData.name}
                         onChange={handleInputChange}
                       />
@@ -211,6 +212,7 @@ export default function ProfilePage() {
                         id="email"
                         name="email"
                         type="email"
+                        disabled={isSubmitting}
                         value={profileData.email}
                         onChange={handleInputChange}
                       />
@@ -222,6 +224,7 @@ export default function ProfilePage() {
                       <Input
                         id="phone"
                         name="phone"
+                        disabled={isSubmitting}
                         value={profileData.phone}
                         onChange={handleInputChange}
                       />
@@ -242,6 +245,7 @@ export default function ProfilePage() {
                     <Input
                       id="address"
                       name="address"
+                      disabled={isSubmitting}
                       value={profileData.address}
                       onChange={handleInputChange}
                     />
@@ -250,7 +254,7 @@ export default function ProfilePage() {
                 <CardFooter>
                   <Button type="submit" disabled={isSubmitting}>
                     {isSubmitting ? (
-                      "Saving..."
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</>
                     ) : (
                       <>
                         <Save className="mr-2 h-4 w-4" />
@@ -275,6 +279,7 @@ export default function ProfilePage() {
                       id="currentPassword"
                       name="currentPassword"
                       type="password"
+                      disabled={isSubmitting}
                       value={passwordData.currentPassword}
                       required
                       onChange={handlePasswordInputChange}
@@ -287,6 +292,7 @@ export default function ProfilePage() {
                       name="newPassword"
                       type="password"
                       minLength={12}
+                      disabled={isSubmitting}
                       value={passwordData.newPassword}
                       required
                       onChange={handlePasswordInputChange}
@@ -301,6 +307,7 @@ export default function ProfilePage() {
                       name="confirmPassword"
                       type="password"
                       minLength={12}
+                      disabled={isSubmitting}
                       value={passwordData.confirmPassword}
                       required
                       onChange={handlePasswordInputChange}
@@ -314,7 +321,7 @@ export default function ProfilePage() {
                     disabled={isSubmitting}
                   >
                     {isSubmitting ? (
-                      "Updating..."
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Updating...</>
                     ) : (
                       <>
                         <Lock className="mr-2 h-4 w-4" />

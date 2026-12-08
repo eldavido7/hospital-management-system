@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ClipboardList, Search } from "lucide-react";
+import { ClipboardList, Loader2, RefreshCw, Search } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -30,6 +31,9 @@ export default function HMOPage() {
   const [labReasons, setLabReasons] = useState<Record<string, string>>({});
   const [selectedItems, setSelectedItems] = useState<Record<string, string[]>>({});
   const [submitting, setSubmitting] = useState<string | null>(null);
+  const [visitPage, setVisitPage] = useState(1);
+  const [labPage, setLabPage] = useState(1);
+  const pageSize = 5;
 
   useEffect(() => {
     void loadAuthorizations().catch(() => undefined);
@@ -44,6 +48,8 @@ export default function HMOPage() {
     !query || [request.patientName, request.patientId, request.id, request.hmoProvider ?? ""]
       .some((value) => value.toLowerCase().includes(query)),
   ), [labRequests, query]);
+  const visibleVisits = filteredVisits.slice((visitPage - 1) * pageSize, visitPage * pageSize);
+  const visibleLabRequests = filteredLabRequests.slice((labPage - 1) * pageSize, labPage * pageSize);
 
   async function reviewVisit(visitNumber: string, decision: "approve" | "deny") {
     const reason = visitReasons[visitNumber]?.trim() ?? "";
@@ -96,14 +102,14 @@ export default function HMOPage() {
 
         <div className="relative max-w-md">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-          <Input className="pl-8" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search patient, encounter, or request" />
+          <Input className="pl-8" value={search} onChange={(event) => { setSearch(event.target.value); setVisitPage(1); setLabPage(1); }} placeholder="Search patient, encounter, or request" />
         </div>
 
         {isLoading && !isLoaded ? <p className="text-sm text-muted-foreground">Loading authorization queue…</p> : null}
         {error ? (
           <div className="space-y-2 text-sm text-destructive">
             <p>{error}</p>
-            <Button variant="outline" onClick={() => void loadAuthorizations(true).catch(() => undefined)}>Retry</Button>
+            <Button variant="outline" disabled={isLoading} onClick={() => void loadAuthorizations(true).catch(() => undefined)}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
           </div>
         ) : null}
 
@@ -120,7 +126,7 @@ export default function HMOPage() {
                   <p>No encounter authorizations are pending.</p>
                 </div>
               ) : null}
-              {filteredVisits.map((visit) => (
+              {visibleVisits.map((visit) => (
                 <section key={visit.id} className="space-y-3 rounded-md border p-4">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -133,14 +139,15 @@ export default function HMOPage() {
                   <p className="text-sm"><strong>Assigned doctor:</strong> {visit.doctor || "Unassigned"}</p>
                   <div className="space-y-2">
                     <Label htmlFor={`visit-reason-${visit.id}`}>Decision notes *</Label>
-                    <Textarea id={`visit-reason-${visit.id}`} value={visitReasons[visit.id] ?? ""} onChange={(event) => setVisitReasons((current) => ({ ...current, [visit.id]: event.target.value }))} />
+                    <Textarea id={`visit-reason-${visit.id}`} disabled={submitting === visit.id} value={visitReasons[visit.id] ?? ""} onChange={(event) => setVisitReasons((current) => ({ ...current, [visit.id]: event.target.value }))} />
                   </div>
                   <div className="flex justify-end gap-2">
-                    <Button variant="outline" disabled={submitting === visit.id} onClick={() => void reviewVisit(visit.id, "deny")}>Deny</Button>
-                    <Button disabled={submitting === visit.id} onClick={() => void reviewVisit(visit.id, "approve")}>Authorize for vitals</Button>
+                    <Button variant="outline" disabled={submitting === visit.id} onClick={() => void reviewVisit(visit.id, "deny")}>{submitting === visit.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{submitting === visit.id ? "Saving..." : "Deny"}</Button>
+                    <Button disabled={submitting === visit.id} onClick={() => void reviewVisit(visit.id, "approve")}>{submitting === visit.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{submitting === visit.id ? "Saving..." : "Authorize for vitals"}</Button>
                   </div>
                 </section>
               ))}
+              <PaginationControls page={visitPage} pageSize={pageSize} totalItems={filteredVisits.length} onPageChange={setVisitPage} />
             </CardContent>
           </Card>
 
@@ -156,7 +163,7 @@ export default function HMOPage() {
                   <p>No laboratory authorizations are pending.</p>
                 </div>
               ) : null}
-              {filteredLabRequests.map((request) => {
+              {visibleLabRequests.map((request) => {
                 const pendingTests = request.tests.filter((test) => test.authorizationStatus === "pending");
                 const chosen = selectedItems[request.id] ?? pendingTests.map((test) => test.id);
                 return (
@@ -171,7 +178,7 @@ export default function HMOPage() {
                     <div className="space-y-2">
                       {pendingTests.map((test) => (
                         <label key={test.id} className="flex items-start gap-2 rounded border p-2 text-sm">
-                          <Checkbox checked={chosen.includes(test.id)} onCheckedChange={(checked) => setSelectedItems((current) => {
+                          <Checkbox disabled={submitting === request.id} checked={chosen.includes(test.id)} onCheckedChange={(checked) => setSelectedItems((current) => {
                             const currentIds = current[request.id] ?? pendingTests.map((item) => item.id);
                             return {
                               ...current,
@@ -186,15 +193,16 @@ export default function HMOPage() {
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor={`lab-reason-${request.id}`}>Decision notes *</Label>
-                      <Textarea id={`lab-reason-${request.id}`} value={labReasons[request.id] ?? ""} onChange={(event) => setLabReasons((current) => ({ ...current, [request.id]: event.target.value }))} />
+                      <Textarea id={`lab-reason-${request.id}`} disabled={submitting === request.id} value={labReasons[request.id] ?? ""} onChange={(event) => setLabReasons((current) => ({ ...current, [request.id]: event.target.value }))} />
                     </div>
                     <div className="flex justify-end gap-2">
-                      <Button variant="outline" disabled={submitting === request.id} onClick={() => void reviewLabRequest(request.id, "reject")}>Deny selected</Button>
-                      <Button disabled={submitting === request.id} onClick={() => void reviewLabRequest(request.id, "approve")}>Authorize selected</Button>
+                      <Button variant="outline" disabled={submitting === request.id} onClick={() => void reviewLabRequest(request.id, "reject")}>{submitting === request.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{submitting === request.id ? "Saving..." : "Deny selected"}</Button>
+                      <Button disabled={submitting === request.id} onClick={() => void reviewLabRequest(request.id, "approve")}>{submitting === request.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{submitting === request.id ? "Saving..." : "Authorize selected"}</Button>
                     </div>
                   </section>
                 );
               })}
+              <PaginationControls page={labPage} pageSize={pageSize} totalItems={filteredLabRequests.length} onPageChange={setLabPage} />
             </CardContent>
           </Card>
         </div>

@@ -2,25 +2,36 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useHmoStore, type HmoClaim } from "@/lib/client/stores/hmo-store";
-import { RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 
 export default function HMODeskPage() {
   const { toast } = useToast();
-  const { claims, isLoaded, isLoading, error, loadClaims, createClaim, decideClaim } = useHmoStore();
+  const { claims, isLoaded, isLoading, error, loadClaims, createClaim, decideClaim, resolveClaimItems } = useHmoStore();
   const [sourceType, setSourceType] = useState<HmoClaim["sourceType"]>("visit");
   const [sourceId, setSourceId] = useState("");
   const [approvalCodes, setApprovalCodes] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [selectedItems, setSelectedItems] = useState<Record<string, string[]>>({});
+  const [selectedRejectedItems, setSelectedRejectedItems] = useState<Record<string, string[]>>({});
+  const [patientPayReasons, setPatientPayReasons] = useState<Record<string, string>>({});
+  const [cancellationReasons, setCancellationReasons] = useState<Record<string, string>>({});
+  const [patientConsents, setPatientConsents] = useState<Record<string, boolean>>({});
+  const [submittingClaim, setSubmittingClaim] = useState(false);
+  const [pendingDecisions, setPendingDecisions] = useState<Record<string, boolean>>({});
+  const [pendingPage, setPendingPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
+  const pageSize = 5;
 
   useEffect(() => {
     void loadClaims().catch(() => undefined);
@@ -28,20 +39,26 @@ export default function HMODeskPage() {
 
   const pending = useMemo(() => claims.filter((claim) => claim.status === "submitted"), [claims]);
   const decided = useMemo(() => claims.filter((claim) => ["approved", "rejected", "cancelled"].includes(claim.status)), [claims]);
+  const visiblePending = pending.slice((pendingPage - 1) * pageSize, pendingPage * pageSize);
+  const visibleDecided = decided.slice((historyPage - 1) * pageSize, historyPage * pageSize);
 
   async function submitClaim() {
     if (!sourceId.trim()) return;
+    setSubmittingClaim(true);
     try {
       await createClaim({ sourceType, sourceId: sourceId.trim() });
       setSourceId("");
       toast({ title: "Post-service claim submitted" });
     } catch (reviewError) {
       toast({ title: "Unable to submit claim", description: reviewError instanceof Error ? reviewError.message : "Please retry.", variant: "destructive" });
+    } finally {
+      setSubmittingClaim(false);
     }
   }
 
   async function decide(claim: HmoClaim, decision: "approve" | "reject") {
     const itemIds = selectedItems[claim.id] ?? claim.items.map((item) => item.id);
+    setPendingDecisions((current) => ({ ...current, [claim.id]: true }));
     try {
       await decideClaim({
         claimNumber: claim.id,
@@ -53,6 +70,43 @@ export default function HMODeskPage() {
       toast({ title: decision === "approve" ? "Claim approved" : "Claim rejected" });
     } catch (reviewError) {
       toast({ title: "Unable to decide claim", description: reviewError instanceof Error ? reviewError.message : "Please retry.", variant: "destructive" });
+    } finally {
+      setPendingDecisions((current) => ({ ...current, [claim.id]: false }));
+    }
+  }
+
+  async function resolveRejectedItems(claim: HmoClaim, resolution: "cancel" | "patient_pay") {
+    const itemIds = selectedRejectedItems[claim.id] ?? [];
+    const reason = resolution === "patient_pay"
+      ? patientPayReasons[claim.id] ?? "Patient chose private payment after HMO denial"
+      : cancellationReasons[claim.id] ?? "HMO denied - patient declined cash payment";
+    if (!itemIds.length || !reason.trim()) return;
+    if (resolution === "patient_pay" && !patientConsents[claim.id]) {
+      toast({ title: "Patient consent required", description: "Confirm patient or representative consent before creating a cash bill.", variant: "destructive" });
+      return;
+    }
+    const key = `resolve:${claim.id}`;
+    setPendingDecisions((current) => ({ ...current, [key]: true }));
+    try {
+      await resolveClaimItems({
+        claimNumber: claim.id,
+        itemIds,
+        resolution,
+        reason,
+        patientConsent: resolution === "patient_pay" && patientConsents[claim.id] === true,
+      });
+      setSelectedRejectedItems((current) => ({ ...current, [claim.id]: [] }));
+      setPatientConsents((current) => ({ ...current, [claim.id]: false }));
+      toast({
+        title: resolution === "patient_pay" ? "Patient-pay bill created" : "Rejected claim items cancelled",
+        description: resolution === "patient_pay"
+          ? "The original HMO claim remains rejected; the separate bill is available at Cash Point."
+          : "The selected claim items were cancelled with an audit record.",
+      });
+    } catch (reviewError) {
+      toast({ title: "Unable to resolve rejected claim items", description: reviewError instanceof Error ? reviewError.message : "Please retry.", variant: "destructive" });
+    } finally {
+      setPendingDecisions((current) => ({ ...current, [key]: false }));
     }
   }
 
@@ -64,13 +118,13 @@ export default function HMODeskPage() {
             <h1 className="text-3xl font-bold tracking-tight">HMO Claims Desk</h1>
             <p className="text-muted-foreground">Post-service claims only. Pre-service decisions remain on the Authorizations page.</p>
           </div>
-          <Button variant="outline" onClick={() => void loadClaims(true)} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button>
+          <Button variant="outline" onClick={() => void loadClaims(true)} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
         </div>
 
         {error && (
           <div role="alert" className="space-y-2 text-sm text-destructive">
             <p>{error}</p>
-            <Button variant="outline" onClick={() => void loadClaims(true)}>Retry</Button>
+            <Button variant="outline" disabled={isLoading} onClick={() => void loadClaims(true)}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
           </div>
         )}
 
@@ -79,7 +133,7 @@ export default function HMODeskPage() {
           <CardContent className="grid gap-3 md:grid-cols-[220px_1fr_auto] md:items-end">
             <div className="space-y-2">
               <Label>Source type</Label>
-              <Select value={sourceType} onValueChange={(value) => setSourceType(value as HmoClaim["sourceType"])}>
+              <Select disabled={submittingClaim} value={sourceType} onValueChange={(value) => setSourceType(value as HmoClaim["sourceType"])}>
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="visit">Visit</SelectItem>
@@ -90,8 +144,8 @@ export default function HMODeskPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-2"><Label>Source number</Label><Input value={sourceId} onChange={(event) => setSourceId(event.target.value)} placeholder="Visit, request, order or admission number" /></div>
-            <Button onClick={() => void submitClaim()} disabled={!sourceId.trim()}>Submit claim</Button>
+            <div className="space-y-2"><Label>Source number</Label><Input disabled={submittingClaim} value={sourceId} onChange={(event) => setSourceId(event.target.value)} placeholder="Visit, request, order or admission number" /></div>
+            <Button onClick={() => void submitClaim()} disabled={!sourceId.trim() || submittingClaim}>{submittingClaim ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}{submittingClaim ? "Submitting..." : "Submit claim"}</Button>
           </CardContent>
         </Card>
 
@@ -100,7 +154,7 @@ export default function HMODeskPage() {
           <CardContent className="space-y-3">
             {isLoading && !isLoaded && <p className="py-6 text-center text-muted-foreground">Loading claims...</p>}
             {isLoaded && pending.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No submitted claims are pending.</p>}
-            {pending.map((claim) => (
+            {visiblePending.map((claim) => (
               <article key={claim.id} className="space-y-3 rounded border p-4">
                 <div className="flex flex-wrap justify-between gap-2">
                   <div><strong>{claim.patientName} · {claim.patientId}</strong><p className="text-sm text-muted-foreground">{claim.id} · {claim.providerName} · {claim.sourceType} {claim.sourceId}</p></div>
@@ -109,7 +163,7 @@ export default function HMODeskPage() {
                 <div className="space-y-2">
                   {claim.items.map((item) => (
                     <label key={item.id} className="flex items-center justify-between rounded border p-2 text-sm">
-                      <span><input type="checkbox" className="mr-2" checked={(selectedItems[claim.id] ?? claim.items.map((row) => row.id)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
+                      <span>                      <input type="checkbox" className="mr-2" disabled={pendingDecisions[claim.id]} checked={(selectedItems[claim.id] ?? claim.items.map((row) => row.id)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
                         const currentIds = current[claim.id] ?? claim.items.map((row) => row.id);
                         return { ...current, [claim.id]: event.target.checked ? [...currentIds, item.id] : currentIds.filter((id) => id !== item.id) };
                       })} />{item.description}</span>
@@ -118,12 +172,13 @@ export default function HMODeskPage() {
                   ))}
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <div className="space-y-2"><Label>Approval code</Label><Input value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
-                  <div className="space-y-2"><Label>Decision reason</Label><Textarea value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Approval code</Label><Input disabled={pendingDecisions[claim.id]} value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Decision reason</Label><Textarea disabled={pendingDecisions[claim.id]} value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
                 </div>
-                <div className="flex gap-2"><Button variant="outline" onClick={() => void decide(claim, "reject")}>Reject</Button><Button onClick={() => void decide(claim, "approve")}>Approve selected</Button></div>
+                <div className="flex gap-2"><Button variant="outline" disabled={pendingDecisions[claim.id]} onClick={() => void decide(claim, "reject")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Reject"}</Button><Button disabled={pendingDecisions[claim.id]} onClick={() => void decide(claim, "approve")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Approve selected"}</Button></div>
               </article>
             ))}
+            <PaginationControls page={pendingPage} pageSize={pageSize} totalItems={pending.length} onPageChange={setPendingPage} />
           </CardContent>
         </Card>
 
@@ -131,12 +186,52 @@ export default function HMODeskPage() {
           <CardHeader><CardTitle>Claim history</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {isLoaded && decided.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No decided claims.</p>}
-            {decided.map((claim) => (
-              <div key={claim.id} className="flex flex-wrap justify-between gap-2 rounded border p-3">
-                <div><strong>{claim.patientName} · {claim.id}</strong><p className="text-sm text-muted-foreground">{claim.providerName} · {claim.sourceType} {claim.sourceId}{claim.approvalCode ? ` · approval ${claim.approvalCode}` : ""}</p></div>
-                <Badge variant="outline">{claim.status}</Badge>
-              </div>
+            {visibleDecided.map((claim) => (
+              <article key={claim.id} className="space-y-3 rounded border p-3">
+                <div className="flex flex-wrap justify-between gap-2">
+                  <div><strong>{claim.patientName} · {claim.id}</strong><p className="text-sm text-muted-foreground">{claim.providerName} · {claim.sourceType} {claim.sourceId}{claim.approvalCode ? ` · approval ${claim.approvalCode}` : ""}</p></div>
+                  <Badge variant="outline">{claim.status}</Badge>
+                </div>
+                {claim.items.map((item) => {
+                  const unresolved = claim.status === "rejected" && item.status === "rejected" && item.resolution === "unresolved";
+                  const selected = selectedRejectedItems[claim.id] ?? [];
+                  return <label key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2 text-sm">
+                    <span className="flex items-center gap-2">
+                      {unresolved ? <Checkbox
+                        disabled={pendingDecisions[`resolve:${claim.id}`]}
+                        checked={selected.includes(item.id)}
+                        onCheckedChange={(checked) => setSelectedRejectedItems((current) => {
+                          const currentIds = current[claim.id] ?? [];
+                          return {
+                            ...current,
+                            [claim.id]: checked === true
+                              ? currentIds.includes(item.id) ? currentIds : [...currentIds, item.id]
+                              : currentIds.filter((id) => id !== item.id),
+                          };
+                        })}
+                      /> : null}
+                      {item.description} · {item.status}{item.resolution !== "unresolved" ? ` · ${item.resolution.replaceAll("_", " ")}` : ""}
+                      {item.resolutionReason ? ` · ${item.resolutionReason}` : ""}
+                    </span>
+                    <span>₦{item.submittedAmount.toLocaleString()}{item.patientPayBillId ? ` · ${item.patientPayBillId}` : ""}</span>
+                  </label>;
+                })}
+                {claim.status === "rejected" && claim.items.some((item) => item.status === "rejected" && item.resolution === "unresolved") ? (
+                  <div className="space-y-3 border-t pt-3">
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <div className="space-y-2"><Label>Reason for private payment</Label><Textarea disabled={pendingDecisions[`resolve:${claim.id}`]} value={patientPayReasons[claim.id] ?? "Patient chose private payment after HMO denial"} onChange={(event) => setPatientPayReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                      <div className="space-y-2"><Label>Cancellation reason</Label><Textarea disabled={pendingDecisions[`resolve:${claim.id}`]} value={cancellationReasons[claim.id] ?? "HMO denied - patient declined cash payment"} onChange={(event) => setCancellationReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm"><Checkbox disabled={pendingDecisions[`resolve:${claim.id}`]} checked={patientConsents[claim.id] === true} onCheckedChange={(checked) => setPatientConsents((current) => ({ ...current, [claim.id]: checked === true }))} />Patient/representative consented to private cash payment</label>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" disabled={pendingDecisions[`resolve:${claim.id}`] || (selectedRejectedItems[claim.id] ?? []).length === 0} onClick={() => void resolveRejectedItems(claim, "cancel")}>{pendingDecisions[`resolve:${claim.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[`resolve:${claim.id}`] ? "Saving..." : "Cancel selected rejected items"}</Button>
+                      <Button disabled={pendingDecisions[`resolve:${claim.id}`] || (selectedRejectedItems[claim.id] ?? []).length === 0 || !patientConsents[claim.id]} onClick={() => void resolveRejectedItems(claim, "patient_pay")}>{pendingDecisions[`resolve:${claim.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[`resolve:${claim.id}`] ? "Saving..." : "Convert selected to patient-pay"}</Button>
+                    </div>
+                  </div>
+                ) : null}
+              </article>
             ))}
+            <PaginationControls page={historyPage} pageSize={pageSize} totalItems={decided.length} onPageChange={setHistoryPage} />
           </CardContent>
         </Card>
       </div>

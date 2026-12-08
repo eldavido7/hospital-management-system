@@ -64,6 +64,11 @@ export type LabRequestDto = {
     resolutionReason?: string;
     resolvedBy?: string;
     resolvedAt?: string;
+    patientPayConsent?: {
+      recordedAt: string;
+      recordedBy: string;
+      reason: string;
+    };
     result?: string;
     resultNotes?: string;
     resultEnteredBy?: string;

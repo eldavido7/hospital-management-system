@@ -631,6 +631,7 @@ async function seedDemoRecords(
   await prisma.patientAccountTransaction.create({
     data: {
       transactionNumber: "ACT-3001",
+      patientId: john.id,
       accountId: patientAccount.id,
       type: "deposit_credit",
       amount: 10000,
@@ -667,6 +668,7 @@ async function seedDemoRecords(
   await prisma.patientAccountTransaction.create({
     data: {
       transactionNumber: "ACT-3002",
+      patientId: john.id,
       accountId: patientAccount.id,
       type: "bill_debit",
       amount: 4000,
@@ -713,6 +715,7 @@ async function seedDemoRecords(
   await prisma.patientAccountTransaction.create({
     data: {
       transactionNumber: "ACT-3003",
+      patientId: john.id,
       accountId: patientAccount.id,
       type: "cancellation_credit",
       amount: 2000,

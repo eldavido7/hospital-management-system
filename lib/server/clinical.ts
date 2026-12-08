@@ -5,8 +5,10 @@ import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { ApiError } from "@/lib/server/api";
 import { writeAudit } from "@/lib/server/audit";
+import { createConsultationBillForVisit } from "@/lib/server/billing";
 import { createLabRequestInTransaction, labRequestInclude } from "@/lib/server/laboratory";
 import { prisma } from "@/lib/server/prisma";
+import { effectiveVisitPaymentMode } from "@/lib/server/visit-payment";
 
 export const clinicalVisitInclude = {
   patient: {
@@ -25,6 +27,7 @@ export const clinicalVisitInclude = {
     },
   },
   doctor: { select: { id: true, staffCode: true, name: true } },
+  patientPayConsentBy: { select: { name: true, staffCode: true } },
   appointment: { select: { presentingComplaints: true, historyOfComplaints: true } },
   vitals: {
     orderBy: { recordedAt: "desc" as const },
@@ -40,6 +43,7 @@ export const clinicalVisitInclude = {
     include: {
       authoredBy: { select: { name: true, staffCode: true } },
       items: { orderBy: { createdAt: "asc" as const } },
+      medicationOrders: { select: { status: true } },
     },
   },
   labRequests: {
@@ -111,6 +115,16 @@ export function toClinicalVisitDto(visit: ClinicalVisitRecord) {
     notes: visit.notes ?? firstNote?.notes ?? "",
     treatmentPlan: visit.treatmentPlan ?? firstNote?.treatmentPlan ?? "",
     workflowStatus: visit.status,
+    paymentMode: effectiveVisitPaymentMode(visit),
+    isHmoConverted: visit.isHmoConverted,
+    patientPayConsent: visit.patientPayConsentAt
+      ? {
+          recordedAt: visit.patientPayConsentAt.toISOString(),
+          recordedBy: visit.patientPayConsentBy?.name ?? "",
+          reason: visit.patientPayConsentReason ?? "",
+        }
+      : undefined,
+    cancellationReason: visit.cancellationReason ?? undefined,
     doctorReviewRequired: visit.doctorReviewRequired,
     authorizationReason: visit.authorizationReason ?? undefined,
     claimHandoffAt: visit.claimHandoffAt?.toISOString(),
@@ -362,6 +376,7 @@ export async function authorizeVisit(
         id: true,
         visitNumber: true,
         status: true,
+        paymentMode: true,
         authorizationDecisionKey: true,
         authorizationDecisionSignature: true,
         patient: { select: { patientType: true, patientNumber: true } },
@@ -410,6 +425,116 @@ export async function authorizeVisit(
     where: { id: visitId },
     include: clinicalVisitInclude,
   }));
+}
+
+export async function resolveDeniedVisit(
+  actor: AuthenticatedUser,
+  input: {
+    visitNumber: string;
+    resolution: "patient_pay" | "cancel";
+    reason: string;
+    patientConsent: boolean;
+    idempotencyKey: string;
+  },
+) {
+  const reason = input.reason.trim();
+  const signature = JSON.stringify({
+    visitNumber: input.visitNumber,
+    resolution: input.resolution,
+    reason,
+    patientConsent: input.patientConsent,
+  });
+  return prisma.$transaction(async (tx) => {
+    const initial = await tx.visit.findUnique({
+      where: { visitNumber: input.visitNumber },
+      select: { id: true },
+    });
+    if (!initial) throw new ApiError(404, "Encounter not found.", "VISIT_NOT_FOUND");
+    await tx.$queryRaw`SELECT "id" FROM "visits" WHERE "id" = ${initial.id} FOR UPDATE`;
+    const visit = await tx.visit.findUniqueOrThrow({
+      where: { id: initial.id },
+      select: {
+        id: true,
+        visitNumber: true,
+        status: true,
+        doctorId: true,
+        appointmentId: true,
+        patientPayResolutionKey: true,
+        patientPayResolutionSignature: true,
+        patient: { select: { patientType: true, patientNumber: true } },
+      },
+    });
+    if (actor.role === "doctor" && visit.doctorId !== actor.id) {
+      throw new ApiError(403, "You are not assigned to this encounter.", "VISIT_NOT_ASSIGNED");
+    }
+    if (!["doctor", "manager", "super_admin"].includes(actor.role)) {
+      throw new ApiError(403, "You do not have permission to resolve denied encounters.", "FORBIDDEN");
+    }
+    if (!reason) throw new ApiError(400, "A resolution reason is required.", "RESOLUTION_REASON_REQUIRED");
+    if (input.resolution === "patient_pay" && (!input.patientConsent || visit.patient.patientType !== "hmo")) {
+      throw new ApiError(400, "Patient-pay conversion requires documented consent from an HMO patient.", "HMO_PATIENT_PAY_CONSENT_REQUIRED");
+    }
+    if (visit.patientPayResolutionKey === input.idempotencyKey) {
+      if (visit.patientPayResolutionSignature !== signature) {
+        throw new ApiError(409, "This encounter resolution key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+      }
+      return toClinicalVisitDto(await findVisit(tx, visit.visitNumber));
+    }
+    if (visit.patientPayResolutionKey) {
+      throw new ApiError(409, "This denied encounter has already been resolved.", "VISIT_ALREADY_RESOLVED");
+    }
+    if (visit.status !== "authorization_denied" || visit.patient.patientType !== "hmo") {
+      throw new ApiError(409, "Only HMO encounters with a denied authorization can be resolved.", "INVALID_VISIT_STATE");
+    }
+
+    if (input.resolution === "patient_pay") {
+      await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          paymentMode: "cash",
+          isHmoConverted: true,
+          status: "awaiting_payment",
+          patientPayConsentAt: new Date(),
+          patientPayConsentById: actor.id,
+          patientPayConsentReason: reason,
+          patientPayResolutionKey: input.idempotencyKey,
+          patientPayResolutionSignature: signature,
+        },
+      });
+      await createConsultationBillForVisit(tx, visit.id, actor.id);
+    } else {
+      await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          status: "cancelled",
+          cancellationReason: reason,
+          patientPayResolutionKey: input.idempotencyKey,
+          patientPayResolutionSignature: signature,
+        },
+      });
+      if (visit.appointmentId) {
+        await tx.appointment.updateMany({
+          where: { id: visit.appointmentId, status: "checked_in" },
+          data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: reason },
+        });
+      }
+    }
+
+    await writeAudit({
+      actorId: actor.id,
+      action: input.resolution === "patient_pay" ? "hmo.visit_converted_to_patient_pay" : "hmo.denied_visit_cancelled",
+      entityType: "visit",
+      entityId: visit.id,
+      metadata: {
+        visitNumber: visit.visitNumber,
+        patientNumber: visit.patient.patientNumber,
+        reason,
+        itemsAffected: input.resolution === "patient_pay" ? ["consultation", "visit_session"] : ["visit_session"],
+        patientConsent: input.resolution === "patient_pay",
+      },
+    }, tx);
+    return toClinicalVisitDto(await findVisit(tx, visit.visitNumber));
+  });
 }
 
 export async function reopenVisitAuthorization(
@@ -472,7 +597,7 @@ export async function saveVisitConsultation(
     treatmentPlan: string;
     prescriptions: { medication: string; instructions: string }[];
     labTestIds: string[];
-    action: "save" | "send_to_lab" | "complete";
+    action: "send_to_lab" | "send_to_pharmacy" | "complete";
     idempotencyKey: string;
   },
 ) {
@@ -510,12 +635,23 @@ export async function saveVisitConsultation(
       select: {
         id: true,
         visitNumber: true,
+        appointmentId: true,
         status: true,
         updatedAt: true,
         doctorId: true,
+        paymentMode: true,
         claimHandoffAt: true,
         patient: { select: { patientType: true, patientNumber: true } },
-        labRequests: { select: { status: true } },
+        labRequests: {
+          select: {
+            status: true,
+            items: { select: { authorizationStatus: true, rejectionResolution: true } },
+          },
+        },
+        prescriptions: {
+          where: { status: "active" },
+          select: { medicationOrders: { select: { status: true } } },
+        },
       },
     });
     if (!visit) throw new ApiError(404, "Encounter not found.", "VISIT_NOT_FOUND");
@@ -532,12 +668,35 @@ export async function saveVisitConsultation(
     if (input.action !== "send_to_lab" && input.labTestIds.length > 0) {
       throw new ApiError(400, "Laboratory tests can only be submitted with the send-to-lab action.", "INVALID_LAB_ACTION");
     }
+    const prescriptionItems = input.prescriptions
+      .map((item) => ({ medication: item.medication.trim(), instructions: item.instructions.trim() }))
+      .filter((item) => item.medication);
+    if (input.action === "send_to_lab" && prescriptionItems.length > 0) {
+      throw new ApiError(400, "Prescriptions must be sent to Pharmacy separately from laboratory tests.", "INVALID_CONSULTATION_HANDOFF");
+    }
+    if (input.action === "send_to_pharmacy" && prescriptionItems.length === 0) {
+      throw new ApiError(400, "Add at least one prescription before sending the encounter to Pharmacy.", "PRESCRIPTIONS_REQUIRED");
+    }
+    if (input.action === "complete" && prescriptionItems.length > 0) {
+      throw new ApiError(400, "Send prescriptions to Pharmacy before completing the encounter.", "PHARMACY_HANDOFF_REQUIRED");
+    }
     if (input.action === "complete") {
       const blockingRequest = visit.labRequests.find((request) =>
-        ["awaiting_payment", "awaiting_authorization", "authorization_denied", "authorized", "in_progress"].includes(request.status),
+        ["awaiting_payment", "awaiting_authorization", "authorized", "in_progress"].includes(request.status) ||
+        (request.status === "authorization_denied" && request.items.some((item) =>
+          item.authorizationStatus === "rejected" && item.rejectionResolution === "unresolved",
+        )),
       );
       if (blockingRequest) {
         throw new ApiError(409, "Resolve all pending laboratory work before completing the encounter.", "LAB_WORK_PENDING");
+      }
+      const blockingPrescription = visit.prescriptions.some((prescription) =>
+        !prescription.medicationOrders.some((order) =>
+          ["authorized", "in_progress", "partially_fulfilled", "completed"].includes(order.status),
+        ),
+      );
+      if (blockingPrescription) {
+        throw new ApiError(409, "Resolve all pharmacy bills and prescriptions before completing the encounter.", "PHARMACY_WORK_PENDING");
       }
     }
 
@@ -560,12 +719,12 @@ export async function saveVisitConsultation(
         physicalExamination: input.physicalExamination.trim(),
         notes: input.notes.trim(),
         treatmentPlan: input.treatmentPlan.trim(),
-        doctorReviewRequired: input.action !== "complete",
+        doctorReviewRequired: false,
         ...(input.action === "complete"
           ? {
               status: "completed" as const,
               completedAt: new Date(),
-              ...(visit.patient.patientType === "hmo" && visit.claimHandoffAt === null
+              ...(effectiveVisitPaymentMode({ paymentMode: visit.paymentMode, patient: visit.patient }) === "hmo" && visit.claimHandoffAt === null
                 ? { claimHandoffAt: new Date() }
                 : {}),
             }
@@ -576,9 +735,6 @@ export async function saveVisitConsultation(
       throw new ApiError(409, "The encounter changed while the consultation was being saved. Refresh and try again.", "VISIT_CHANGED");
     }
 
-    const prescriptionItems = input.prescriptions
-      .map((item) => ({ medication: item.medication.trim(), instructions: item.instructions.trim() }))
-      .filter((item) => item.medication);
     if (prescriptionItems.length) {
       await tx.visitPrescription.create({
         data: {
@@ -600,7 +756,7 @@ export async function saveVisitConsultation(
     }
     await writeAudit({
       actorId: actor.id,
-      action: `clinical.consultation_${input.action === "send_to_lab" ? "sent_to_lab" : input.action === "complete" ? "completed" : "saved"}`,
+      action: `clinical.consultation_${input.action === "send_to_lab" ? "sent_to_lab" : input.action === "send_to_pharmacy" ? "sent_to_pharmacy" : "completed"}`,
       entityType: "visit",
       entityId: visit.id,
       metadata: {
@@ -609,7 +765,13 @@ export async function saveVisitConsultation(
         labTestIds: input.labTestIds,
       },
     }, tx);
-    if (input.action === "complete" && visit.patient.patientType === "hmo" && !visit.claimHandoffAt) {
+    if (input.action === "complete" && visit.appointmentId) {
+      await tx.appointment.updateMany({
+        where: { id: visit.appointmentId, status: "checked_in" },
+        data: { status: "completed" },
+      });
+    }
+    if (input.action === "complete" && effectiveVisitPaymentMode({ paymentMode: visit.paymentMode, patient: visit.patient }) === "hmo" && !visit.claimHandoffAt) {
       await writeAudit({
         actorId: actor.id,
         action: "hmo.claim_handoff_queued_for_phase_6",

@@ -108,12 +108,14 @@ export async function reserveInpatientTreatment(
 
 export async function releaseReservations(
   tx: DbWriter,
-  input: { medicationOrderId?: string; vaccinationOrderId?: string; inpatientTreatmentOrderId?: string },
+  input: { medicationOrderId?: string; medicationOrderItemIds?: string[]; vaccinationOrderId?: string; inpatientTreatmentOrderId?: string },
 ) {
   const where: PrismaTypes.InventoryReservationWhereInput = {
     status: "reserved",
-    ...(input.medicationOrderId
-      ? { medicationOrderItem: { orderId: input.medicationOrderId } }
+    ...(input.medicationOrderItemIds?.length
+      ? { medicationOrderItemId: { in: input.medicationOrderItemIds } }
+      : input.medicationOrderId
+        ? { medicationOrderItem: { orderId: input.medicationOrderId } }
       : {}),
     ...(input.vaccinationOrderId ? { vaccinationOrderId: input.vaccinationOrderId } : {}),
     ...(input.inpatientTreatmentOrderId ? { inpatientTreatmentOrderId: input.inpatientTreatmentOrderId } : {}),

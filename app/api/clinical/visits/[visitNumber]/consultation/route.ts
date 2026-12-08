@@ -15,7 +15,7 @@ const consultationSchema = z.object({
     instructions: z.string().trim().max(1000),
   })).max(100),
   labTestIds: z.array(z.string().trim().min(1).max(100)).max(50),
-  action: z.enum(["save", "send_to_lab", "complete"]),
+  action: z.enum(["send_to_lab", "send_to_pharmacy", "complete"]),
   idempotencyKey: z.uuid(),
 });
 

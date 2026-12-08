@@ -106,6 +106,7 @@ export async function POST(request: Request) {
             visitNumber: newVisitNumber(),
             patientId: patient.id,
             appointmentId: created.id,
+            paymentMode: patient.patientType,
             status: patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
             doctorId,
             type: input.consultationType || input.type,

@@ -26,6 +26,7 @@ export const featureRoles = {
   patientRecordOptions: ["super_admin", "manager", "registration", "hmo_desk", "records_officer"],
   appointments: ["super_admin", "manager", "registration", "doctor", "hmo_desk"],
   billing: ["super_admin", "manager", "cash_point"],
+  patientExit: ["super_admin", "manager", "cash_point", "registration"],
   patientBillingHistory: ["super_admin", "manager", "cash_point", "doctor", "vitals"],
   vitals: ["super_admin", "manager", "vitals"],
   doctorQueue: ["super_admin", "manager", "doctor", "vitals"],

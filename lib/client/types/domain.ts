@@ -89,10 +89,37 @@ export interface Patient {
     presentingComplaints?: string;
     historyOfComplaints?: string;
     notes?: string;
-    workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "completed" | "cancelled";
+    workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
+    doctorReviewRequired?: boolean;
+    labRequestStatuses?: string[];
+    pharmacyOrderStatuses?: string[];
+    prescriptionWaitingForPharmacy?: boolean;
     physicalExamination?: string;
+    treatmentPlan?: string;
     prescriptions?: Array<string | { medication: string; instructions: string }>;
     labTests?: Array<{ id: string; name: string; status?: string; result?: string; date?: string }>;
+    labRequests?: Array<{
+      id: string;
+      status: string;
+      tests: Array<{
+        id: string;
+        testId: string;
+        name: string;
+        authorizationStatus: string;
+        rejectionResolution?: string;
+        result?: string;
+      }>;
+      billId?: string;
+    }>;
+    clinicalNotes?: Array<{
+      id: string;
+      diagnosis: string;
+      physicalExamination: string;
+      notes: string;
+      treatmentPlan: string;
+      authoredBy: string;
+      createdAt: string;
+    }>;
     doctorChanges?: Array<{
       id: string;
       date?: string;
@@ -149,7 +176,10 @@ export interface Appointment {
   historyOfComplaints?: string;
   visitId?: string;
   billId?: string;
-  visitStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "completed" | "cancelled";
+  visitStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
+  visitLabRequestStatuses?: string[];
+  visitPharmacyOrderStatuses?: string[];
+  visitPrescriptionWaitingForPharmacy?: boolean;
   vaccinationDetails?: unknown;
   createdAt?: string;
   updatedAt?: string;

@@ -25,9 +25,7 @@ export default function Loading() {
                   <div className="text-2xl font-bold">
                     <Skeleton className="h-8 w-16" />
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    <Skeleton className="h-3 w-24 mt-1" />
-                  </p>
+                  <Skeleton className="mt-1 h-3 w-24" />
                 </CardContent>
               </Card>
             ))}

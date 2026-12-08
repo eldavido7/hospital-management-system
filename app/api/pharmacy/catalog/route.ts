@@ -25,6 +25,7 @@ const productSchema = z.object({
   governmentProvided: z.boolean().optional(),
   minimumAgeYears: z.number().int().nonnegative().optional(),
   maximumAgeYears: z.number().int().nonnegative().optional(),
+  requiresWaterForInjection: z.boolean().optional(),
 });
 
 export async function GET(request: Request) {
@@ -32,8 +33,10 @@ export async function GET(request: Request) {
     const actor = await requireUser();
     assertFeatureRole(actor, "inventoryCatalog");
     const rawType = new URL(request.url).searchParams.get("type");
+    const query = new URL(request.url).searchParams.get("q")?.trim();
     const type = rawType ? z.enum(["medicine", "consumable", "vaccine"]).parse(rawType) : undefined;
-    return NextResponse.json({ products: await listInventoryProducts(type) });
+    if (query && query.length < 3) return NextResponse.json({ products: [] });
+    return NextResponse.json({ products: await listInventoryProducts(type, query) });
   } catch (error) {
     return handleApiError(error);
   }

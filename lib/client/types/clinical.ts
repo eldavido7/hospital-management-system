@@ -31,8 +31,17 @@ export type ClinicalVisit = {
     | "authorization_denied"
     | "awaiting_vitals"
     | "in_progress"
+    | "ongoing_treatment"
     | "completed"
     | "cancelled";
+  paymentMode: "cash" | "hmo";
+  isHmoConverted: boolean;
+  patientPayConsent?: {
+    recordedAt?: string;
+    recordedBy?: string;
+    reason: string;
+  };
+  cancellationReason?: string;
   doctorReviewRequired: boolean;
   authorizationReason?: string;
   claimHandoffAt?: string;

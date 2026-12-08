@@ -1,15 +1,16 @@
 "use client";
 
-import { use, useEffect } from "react";
+import { use, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { useReportStore } from "@/lib/client/stores/report-store";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
 
 export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvider: string }> }) {
   const resolved = use(params);
@@ -19,8 +20,12 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
   const providerName = decodeURIComponent(resolved.hmoProvider);
   const from = searchParams.get("from") ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
   const to = searchParams.get("to") ?? new Date().toISOString().slice(0, 10);
+  const [claimPage, setClaimPage] = useState(1);
+  const pageSize = 5;
+  const visibleClaims = hmoReport?.claims.slice((claimPage - 1) * pageSize, claimPage * pageSize) ?? [];
 
   useEffect(() => {
+    setClaimPage(1);
     void loadHmoReport(providerName, { from, to }).catch((loadError) => toast({
       title: "Unable to load HMO report",
       description: loadError instanceof Error ? loadError.message : "Please retry.",
@@ -45,9 +50,9 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h1 className="text-3xl font-bold tracking-tight">HMO Report: {providerName}</h1><p className="text-muted-foreground">{from} through {to}</p></div>
-          <div className="flex gap-2"><Button variant="outline" asChild><a href="/reports"><ArrowLeft className="mr-2 h-4 w-4" /> Back</a></Button><Button variant="outline" onClick={() => void refresh()} disabled={isLoading}><RefreshCw className="mr-2 h-4 w-4" /> Refresh</Button></div>
+          <div className="flex gap-2"><Button variant="outline" asChild><a href="/reports"><ArrowLeft className="mr-2 h-4 w-4" /> Back</a></Button><Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button></div>
         </div>
-        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
+        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" disabled={isLoading} onClick={() => void refresh()}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button></div>}
         {isLoading && !hmoReport && <p className="text-sm text-muted-foreground">Loading HMO report...</p>}
         {hmoReport && (
           <>
@@ -57,13 +62,14 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
               <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Approved</CardTitle></CardHeader><CardContent className="text-2xl font-bold">₦{hmoReport.summary.approved.toLocaleString()}</CardContent></Card>
             </div>
             <Card><CardHeader><CardTitle>Claim detail</CardTitle></CardHeader><CardContent className="space-y-3">
-              {hmoReport.claims.map((claim) => (
+              {visibleClaims.map((claim) => (
                 <article key={claim.id} className="rounded border p-4">
                   <div className="flex flex-wrap justify-between gap-2"><div><strong>{claim.patientName} · {claim.patientId}</strong><p className="text-sm text-muted-foreground">{claim.id} · {claim.sourceType} {claim.sourceId}{claim.approvalCode ? ` · approval ${claim.approvalCode}` : ""}</p></div><Badge variant="outline">{claim.status}</Badge></div>
                   <Table className="mt-3"><TableHeader><TableRow><TableHead>Item</TableHead><TableHead>Submitted</TableHead><TableHead>Approved</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{claim.items.map((item) => <TableRow key={item.id}><TableCell>{item.description}</TableCell><TableCell>₦{item.submittedAmount.toLocaleString()}</TableCell><TableCell>₦{(item.approvedAmount ?? 0).toLocaleString()}</TableCell><TableCell>{item.status}</TableCell></TableRow>)}</TableBody></Table>
                   {claim.rejectionReason && <p className="mt-2 text-sm text-destructive">Rejected: {claim.rejectionReason}</p>}
                 </article>
               ))}
+              <PaginationControls page={claimPage} pageSize={pageSize} totalItems={hmoReport.claims.length} onPageChange={setClaimPage} />
               {hmoReport.claims.length === 0 && <p className="py-6 text-center text-muted-foreground">No claims found for this provider in range.</p>}
             </CardContent></Card>
           </>

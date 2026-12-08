@@ -25,7 +25,7 @@ import { useToast } from "@/components/ui/use-toast";
 import type { Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
-import { Search, CreditCard, ArrowLeft } from "lucide-react";
+import { Search, CreditCard, ArrowLeft, Loader2 } from "lucide-react";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
 export default function DepositForm() {
@@ -168,17 +168,20 @@ export default function DepositForm() {
                   placeholder="Search by patient name or ID..."
                   className="pl-8"
                   value={searchTerm}
+                  disabled={isProcessing || accountLoading || searchLoading}
                   onChange={(e) => { setSelectedPatient(null); setSearchTerm(e.target.value); }}
                 />
 
-                {searchLoading && <p className="mt-2 text-sm text-muted-foreground">Searching patients...</p>}
+                {searchLoading && <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Searching patients...</p>}
                 {searchError && <p className="mt-2 text-sm text-destructive">{searchError}</p>}
                 {searchResults.length > 0 && (
                   <div className="absolute z-10 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
                     {searchResults.map((patient) => (
-                      <div
+                      <button
+                        type="button"
                         key={patient.id}
-                        className="px-4 py-2 hover:bg-gray-100 cursor-pointer"
+                        disabled={accountLoading || isProcessing}
+                        className="w-full px-4 py-2 text-left hover:bg-muted disabled:opacity-50"
                         onClick={() => handleSelectPatient(patient)}
                       >
                         <div className="font-medium">{patient.name}</div>
@@ -188,7 +191,7 @@ export default function DepositForm() {
                             ? `HMO: ${patient.hmoProvider}`
                             : "Cash Patient"}
                         </div>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -214,7 +217,7 @@ export default function DepositForm() {
                       }
                     >
                       {accountLoading
-                        ? "Loading account balance..."
+                        ? <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" />Loading account balance...</span>
                         : accountBalance === null
                         ? "Unavailable"
                         : `₦${accountBalance.toLocaleString()}`}
@@ -222,8 +225,9 @@ export default function DepositForm() {
                     {accountError && (
                       <div className="mt-1">
                         <p className="text-sm text-destructive">{accountError}</p>
-                        <Button type="button" variant="link" className="h-auto p-0" onClick={() => handleSelectPatient(selectedPatient)}>
-                          Retry account balance
+                        <Button type="button" variant="link" className="h-auto p-0" disabled={accountLoading || isProcessing} onClick={() => handleSelectPatient(selectedPatient)}>
+                          {accountLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                          {accountLoading ? "Loading account balance..." : "Retry account balance"}
                         </Button>
                       </div>
                     )}
@@ -238,6 +242,7 @@ export default function DepositForm() {
                 id="amount"
                 type="text"
                 placeholder="Enter amount"
+                disabled={isProcessing || accountLoading}
                 value={amount}
                 onChange={handleAmountChange}
               />
@@ -245,7 +250,7 @@ export default function DepositForm() {
 
             <div className="space-y-2">
               <Label htmlFor="payment-method">Payment Method</Label>
-              <Select value={paymentMethod} onValueChange={(value) => setPaymentMethod(value as "cash" | "card" | "transfer")}>
+              <Select disabled={isProcessing || accountLoading} value={paymentMethod} onValueChange={(value) => setPaymentMethod(value as "cash" | "card" | "transfer")}>
                 <SelectTrigger id="payment-method">
                   <SelectValue placeholder="Select payment method" />
                 </SelectTrigger>
@@ -260,7 +265,7 @@ export default function DepositForm() {
             {(paymentMethod === "card" || paymentMethod === "transfer") && (
               <div className="space-y-2">
                 <Label htmlFor="deposit-reference">Payment Reference</Label>
-                <Input id="deposit-reference" value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Enter POS or transfer reference" />
+                <Input id="deposit-reference" disabled={isProcessing || accountLoading} value={reference} onChange={(event) => setReference(event.target.value)} placeholder="Enter POS or transfer reference" />
               </div>
             )}
 
@@ -268,15 +273,16 @@ export default function DepositForm() {
               <Button
                 variant="outline"
                 type="button"
+                disabled={isProcessing}
                 onClick={() => router.push("/billing")}
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={isProcessing || !selectedPatient || !amount}
+                disabled={isProcessing || accountLoading || !selectedPatient || !amount}
               >
-                <CreditCard className="mr-2 h-4 w-4" />
+                {isProcessing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CreditCard className="mr-2 h-4 w-4" />}
                 {isProcessing ? "Processing..." : "Process Deposit"}
               </Button>
             </div>

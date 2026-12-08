@@ -22,6 +22,7 @@ type AppointmentStore = {
   createAppointment: (input: AppointmentDraft) => Promise<Appointment>;
   updateAppointment: (appointment: Appointment) => Promise<Appointment>;
   applyServerAppointment: (appointment: Appointment) => void;
+  invalidateWorkflowStatus: (patientId: string) => void;
   checkInAppointment: (id: string) => Promise<Appointment>;
   cancelAppointment: (id: string, reason?: string) => Promise<Appointment>;
   clearCache: () => void;
@@ -30,6 +31,7 @@ type AppointmentStore = {
 let appointmentsLoadRequest: Promise<void> | null = null;
 let dashboardQueueLoadRequest: Promise<void> | null = null;
 const patientAppointmentRequests = new Map<string, Promise<Appointment[]>>();
+const patientAppointmentGeneration = new Map<string, number>();
 let optionsLoadRequest: Promise<void> | null = null;
 let cacheGeneration = 0;
 const emptyState = { appointments: [] as Appointment[], dashboardQueue: [] as Appointment[], dashboardQueueLoaded: false, patientAppointments: {} as Record<string, Appointment[]>, options: null as { doctors: Staff[]; settings: HospitalSettings } | null, isLoading: false, isLoaded: false, error: null as string | null };
@@ -137,19 +139,22 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     const pending = patientAppointmentRequests.get(patientId);
     if (pending) return pending;
     const generation = cacheGeneration;
+    const recordGeneration = patientAppointmentGeneration.get(patientId) ?? 0;
     let request!: Promise<Appointment[]>;
     request = (async () => {
       set({ isLoading: true, error: null });
       try {
         const result = await apiRequest<{ appointments: Appointment[] }>(`/api/appointments?patientId=${encodeURIComponent(patientId)}`);
-        if (generation === cacheGeneration) set((state) => ({ patientAppointments: { ...state.patientAppointments, [patientId]: result.appointments } }));
+        if (generation === cacheGeneration && recordGeneration === (patientAppointmentGeneration.get(patientId) ?? 0)) {
+          set((state) => ({ patientAppointments: { ...state.patientAppointments, [patientId]: result.appointments } }));
+        }
         return result.appointments;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unable to load patient appointments.";
-        if (generation === cacheGeneration) set({ error: message });
+        if (generation === cacheGeneration && recordGeneration === (patientAppointmentGeneration.get(patientId) ?? 0)) set({ error: message });
         throw error;
       } finally {
-        if (generation === cacheGeneration) set({ isLoading: false });
+        if (generation === cacheGeneration && recordGeneration === (patientAppointmentGeneration.get(patientId) ?? 0)) set({ isLoading: false });
         if (patientAppointmentRequests.get(patientId) === request) patientAppointmentRequests.delete(patientId);
       }
     })();
@@ -202,6 +207,20 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     invalidatePatientRecord(appointment.patientId);
   },
 
+  invalidateWorkflowStatus: (patientId) => {
+    patientAppointmentGeneration.set(patientId, (patientAppointmentGeneration.get(patientId) ?? 0) + 1);
+    patientAppointmentRequests.delete(patientId);
+    set((state) => {
+      const patientAppointments = { ...state.patientAppointments };
+      delete patientAppointments[patientId];
+      return {
+        isLoaded: false,
+        dashboardQueueLoaded: false,
+        patientAppointments,
+      };
+    });
+  },
+
   checkInAppointment: async (id) => {
     const result = await apiRequest<{ appointment: Appointment }>(`/api/appointments/${encodeURIComponent(id)}`, {
       method: "PATCH", body: JSON.stringify({ action: "check_in" }),
@@ -225,6 +244,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     appointmentsLoadRequest = null;
     dashboardQueueLoadRequest = null;
     patientAppointmentRequests.clear();
+    patientAppointmentGeneration.clear();
     optionsLoadRequest = null;
     set(emptyState);
   },

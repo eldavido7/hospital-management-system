@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { ArrowLeft, Download, Printer, Search } from "lucide-react";
+import { ArrowLeft, Download, Loader2, Printer, Search } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -39,7 +39,9 @@ export default function PaymentHistoryPage() {
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [selectedBillId, setSelectedBillId] = useState<string | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const [printReceiptOnOpen, setPrintReceiptOnOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
+  const [isRetrying, setIsRetrying] = useState(false);
   const [itemsPerPage] = useState(10);
   const [dateRange, setDateRange] = useState<DateRange | undefined>({
     from: new Date(new Date().setDate(new Date().getDate() - 30)), // Default to last 30 days
@@ -118,16 +120,15 @@ export default function PaymentHistoryPage() {
   const handlePrintReceipt = (billId: string) => {
     const payment = getBillById(billId);
     if (!payment) return;
-
-    toast({
-      title: "Printing receipt",
-      description: `Receipt for ${payment.patientName} (${payment.id}) is being sent to the printer.`,
-    });
+    setSelectedBillId(billId);
+    setPrintReceiptOnOpen(true);
+    setIsReceiptModalOpen(true);
   };
 
   // Handle view receipt
   const handleViewReceipt = (billId: string) => {
     setSelectedBillId(billId);
+    setPrintReceiptOnOpen(false);
     setIsReceiptModalOpen(true);
   };
 
@@ -137,6 +138,21 @@ export default function PaymentHistoryPage() {
       title: "Exporting data",
       description: "Payment history is being exported to CSV.",
     });
+  };
+
+  const retryPaymentHistory = async () => {
+    setIsRetrying(true);
+    try {
+      await loadPaymentHistory(filters, true);
+    } catch (loadError) {
+      toast({
+        title: "Unable to load payment history",
+        description: loadError instanceof Error ? loadError.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsRetrying(false);
+    }
   };
 
   return (
@@ -224,7 +240,7 @@ export default function PaymentHistoryPage() {
             {error && loadedKey !== filterKey ? (
               <div className="space-y-3 py-8 text-center text-destructive">
                 <p>Unable to load payment history: {error}</p>
-                <Button onClick={() => loadPaymentHistory(filters, true).catch(() => undefined)}>Retry</Button>
+                <Button disabled={isRetrying || isLoading} onClick={() => void retryPaymentHistory()}>{isRetrying && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetrying ? "Retrying..." : "Retry"}</Button>
               </div>
             ) : isLoading && loadedKey !== filterKey ? (
               <PageLoading label="Loading payment history..." />
@@ -360,7 +376,11 @@ export default function PaymentHistoryPage() {
       <ReceiptModal
         billId={selectedBillId}
         open={isReceiptModalOpen}
-        onClose={() => setIsReceiptModalOpen(false)}
+        printOnOpen={printReceiptOnOpen}
+        onClose={() => {
+          setIsReceiptModalOpen(false);
+          setPrintReceiptOnOpen(false);
+        }}
       />
     </MainLayout>
   );

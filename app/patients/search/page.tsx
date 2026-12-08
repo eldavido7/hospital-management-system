@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ArrowLeft, FileText, Search, User, Plus } from "lucide-react";
+import { ArrowLeft, FileText, Loader2, Search, User, Plus } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -196,6 +196,7 @@ export default function PatientSearchPage() {
               <div className="w-full md:w-1/4">
                 <Select
                   defaultValue={searchBy}
+                  disabled={isSearching || isLoadingSuggestions}
                   onValueChange={(value) => {
                     setSearchBy(value);
                     setCurrentPage(1);
@@ -223,6 +224,7 @@ export default function PatientSearchPage() {
                     placeholder={`Search by ${searchBy}...`}
                     className="pl-8"
                     value={searchTerm}
+                    disabled={isSearching || isLoadingSuggestions}
                     onChange={handleSearchInputChange}
                     onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                   />
@@ -251,8 +253,9 @@ export default function PatientSearchPage() {
                     </div>
                   )}
                 </div>
-                <Button onClick={handleSearch} disabled={isSearching || !debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()}>
-                  {isSearching ? "Searching..." : "Search"}
+                <Button onClick={handleSearch} disabled={isSearching || isLoadingSuggestions || !debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()}>
+                  {isSearching || isLoadingSuggestions ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Search className="mr-2 h-4 w-4" />}
+                  {isSearching || isLoadingSuggestions ? "Searching..." : "Search"}
                 </Button>
               </div>
             </div>
@@ -361,7 +364,7 @@ export default function PatientSearchPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => handlePageChange(currentPage - 1)}
-                disabled={currentPage === 1}
+                disabled={isSearching || isLoadingSuggestions || currentPage === 1}
               >
                 Previous
               </Button>
@@ -374,7 +377,7 @@ export default function PatientSearchPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => handlePageChange(currentPage + 1)}
-                disabled={currentPage === totalPages}
+                disabled={isSearching || isLoadingSuggestions || currentPage === totalPages}
               >
                 Next
               </Button>

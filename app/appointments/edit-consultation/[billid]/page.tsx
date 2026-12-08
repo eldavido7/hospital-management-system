@@ -21,7 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeft, Save, AlertCircle } from "lucide-react";
+import { ArrowLeft, Loader2, Save, AlertCircle } from "lucide-react";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { useBillingStore, type BillingBill } from "@/lib/client/stores/billing-store";
 import { PageLoading } from "@/components/ui/page-loading";
@@ -103,7 +103,7 @@ export default function EditConsultationPage() {
   };
 
   if (loading) return <MainLayout><PageLoading label="Loading consultation details..." /></MainLayout>;
-  if (loadError) return <MainLayout><div className="space-y-4 p-8"><p className="text-destructive">{loadError}</p><Button onClick={() => void loadData(true)}>Retry</Button></div></MainLayout>;
+  if (loadError) return <MainLayout><div className="space-y-4 p-8"><p className="text-destructive">{loadError}</p><Button onClick={() => void loadData(true)} disabled={loading}>{loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{loading ? "Retrying..." : "Retry"}</Button></div></MainLayout>;
 
   return (
     <MainLayout>
@@ -163,7 +163,7 @@ export default function EditConsultationPage() {
               <Select
                 value={selectedDoctor}
                 onValueChange={setSelectedDoctor}
-                disabled={!canEdit}
+                disabled={!canEdit || isSubmitting}
               >
                 <SelectTrigger id="doctor">
                   <SelectValue placeholder="Select doctor" />
@@ -184,7 +184,7 @@ export default function EditConsultationPage() {
               <Select
                 value={consultationType}
                 onValueChange={setConsultationType}
-                disabled={!canEdit}
+                disabled={!canEdit || isSubmitting}
               >
                 <SelectTrigger id="consultationType">
                   <SelectValue placeholder="Select consultation type" />
@@ -231,6 +231,7 @@ export default function EditConsultationPage() {
           <CardFooter className="flex justify-between">
             <Button
               variant="outline"
+              disabled={isSubmitting}
               onClick={() => router.push("/appointments")}
             >
               Cancel
@@ -241,7 +242,7 @@ export default function EditConsultationPage() {
                 isSubmitting || !selectedDoctor || !consultationType || !canEdit
               }
             >
-              <Save className="mr-2 h-4 w-4" />
+              {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
               {isSubmitting ? "Saving..." : "Save Changes"}
             </Button>
           </CardFooter>

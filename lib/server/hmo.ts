@@ -6,6 +6,7 @@ import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { ApiError } from "@/lib/server/api";
 import { writeAudit } from "@/lib/server/audit";
+import { money, nextBillNumber } from "@/lib/server/billing";
 import { prisma } from "@/lib/server/prisma";
 
 type DbWriter = PrismaTypes.TransactionClient;
@@ -21,7 +22,10 @@ const claimInclude = {
       hmoPolicyNumber: true,
     },
   },
-  items: { orderBy: { createdAt: "asc" as const } },
+  items: {
+    orderBy: { createdAt: "asc" as const },
+    include: { patientPayBill: { select: { billNumber: true } } },
+  },
   statusHistory: {
     orderBy: { createdAt: "asc" as const },
     include: { actor: { select: { name: true, staffCode: true } } },
@@ -62,6 +66,9 @@ function claimDto(claim: ClaimRecord) {
       rejectionReason: item.rejectionReason ?? undefined,
       sourceDepartment: item.sourceDepartment ?? undefined,
       sourceId: item.sourceId ?? undefined,
+      resolution: item.resolution,
+      resolutionReason: item.resolutionReason ?? undefined,
+      patientPayBillId: item.patientPayBill?.billNumber,
     })),
     history: claim.statusHistory.map((entry) => ({
       status: entry.status,
@@ -91,6 +98,9 @@ async function claimSource(
     if (visit.patient.patientType !== "hmo" || !visit.patient.hmoProvider) {
       throw new ApiError(409, "Only completed HMO visits can create claims.", "CLAIM_SOURCE_NOT_HMO");
     }
+    if (visit.paymentMode === "cash" || visit.isHmoConverted) {
+      throw new ApiError(409, "Patient-pay converted visits cannot create HMO claims.", "CLAIM_SOURCE_NOT_HMO");
+    }
     if (visit.status !== "completed") {
       throw new ApiError(409, "The visit must be completed before claim submission.", "CLAIM_SOURCE_NOT_COMPLETE");
     }
@@ -115,12 +125,16 @@ async function claimSource(
       where: { requestNumber: sourceId },
       include: {
         patient: { include: { hmoProvider: true } },
+        visit: { select: { paymentMode: true, isHmoConverted: true } },
         items: true,
       },
     });
     if (!request) throw new ApiError(404, "Laboratory source not found.", "CLAIM_SOURCE_NOT_FOUND");
     if (request.patient.patientType !== "hmo" || !request.patient.hmoProvider) {
       throw new ApiError(409, "Only HMO laboratory work can create claims.", "CLAIM_SOURCE_NOT_HMO");
+    }
+    if (request.patientPayConsentAt || request.visit?.paymentMode === "cash" || request.visit?.isHmoConverted) {
+      throw new ApiError(409, "Patient-pay converted laboratory work cannot create HMO claims.", "CLAIM_SOURCE_NOT_HMO");
     }
     if (request.status !== "completed") {
       throw new ApiError(409, "The laboratory request must be completed before claim submission.", "CLAIM_SOURCE_NOT_COMPLETE");
@@ -144,6 +158,7 @@ async function claimSource(
       where: { orderNumber: sourceId },
       include: {
         patient: { include: { hmoProvider: true } },
+        visit: { select: { paymentMode: true, isHmoConverted: true } },
         items: true,
       },
     });
@@ -151,19 +166,24 @@ async function claimSource(
     if (order.patient.patientType !== "hmo" || !order.patient.hmoProvider) {
       throw new ApiError(409, "Only HMO pharmacy orders can create claims.", "CLAIM_SOURCE_NOT_HMO");
     }
+    if (order.patientPayConsentAt || order.visit.paymentMode === "cash" || order.visit.isHmoConverted) {
+      throw new ApiError(409, "Patient-pay converted pharmacy orders cannot create HMO claims.", "CLAIM_SOURCE_NOT_HMO");
+    }
     if (order.status !== "completed") {
       throw new ApiError(409, "The pharmacy order must be completed before claim submission.", "CLAIM_SOURCE_NOT_COMPLETE");
     }
     return {
       providerId: order.patient.hmoProvider.id,
       patientId: order.patientId,
-      items: order.items.map((item) => ({
+      items: order.items
+        .filter((item) => item.authorizationStatus !== "rejected" && item.dispensedQuantity.gt(0))
+        .map((item) => ({
         description: item.nameSnapshot,
         quantity: item.dispensedQuantity,
         unitPrice: item.unitPrice,
         sourceDepartment: "pharmacy",
         sourceId: item.id,
-      })),
+        })),
     };
   }
   if (sourceType === "vaccination") {
@@ -331,6 +351,12 @@ export async function decideHmoClaim(
     itemIds: [...input.itemIds].sort(),
   });
   return prisma.$transaction(async (tx) => {
+    const initial = await tx.hmoClaim.findUnique({
+      where: { claimNumber: input.claimNumber },
+      select: { id: true },
+    });
+    if (!initial) throw new ApiError(404, "HMO claim not found.", "HMO_CLAIM_NOT_FOUND");
+    await tx.$queryRaw`SELECT "id" FROM "hmo_claims" WHERE "id" = ${initial.id} FOR UPDATE`;
     const claim = await tx.hmoClaim.findUnique({
       where: { claimNumber: input.claimNumber },
       include: claimInclude,
@@ -400,6 +426,7 @@ export async function decideHmoClaim(
         },
       });
     }
+
     await tx.hmoClaimStatusHistory.create({
       data: {
         claimId: claim.id,
@@ -428,3 +455,273 @@ export async function decideHmoClaim(
     return claimDto(updated);
   });
 }
+
+export async function resolveRejectedHmoClaimItems(
+      actor: AuthenticatedUser,
+      input: {
+        claimNumber: string;
+        itemIds: string[];
+        resolution: "cancel" | "patient_pay";
+        reason: string;
+        patientConsent: boolean;
+        idempotencyKey: string;
+      },
+    ) {
+      if (!input.itemIds.length) throw new ApiError(400, "Select at least one rejected claim item.", "CLAIM_ITEMS_REQUIRED");
+      const reason = input.reason.trim();
+      const signature = JSON.stringify({
+        claimNumber: input.claimNumber,
+        itemIds: [...input.itemIds].sort(),
+        resolution: input.resolution,
+        reason,
+        patientConsent: input.patientConsent,
+      });
+      return prisma.$transaction(async (tx) => {
+          const initial = await tx.hmoClaim.findUnique({
+            where: { claimNumber: input.claimNumber },
+            select: { id: true },
+          });
+          if (!initial) throw new ApiError(404, "HMO claim not found.", "HMO_CLAIM_NOT_FOUND");
+          await tx.$queryRaw`SELECT "id" FROM "hmo_claims" WHERE "id" = ${initial.id} FOR UPDATE`;
+        const claim = await tx.hmoClaim.findUnique({
+          where: { claimNumber: input.claimNumber },
+          include: claimInclude,
+        });
+        if (!claim) throw new ApiError(404, "HMO claim not found.", "HMO_CLAIM_NOT_FOUND");
+        if (!reason) throw new ApiError(400, "A resolution reason is required.", "RESOLUTION_REASON_REQUIRED");
+        if (input.resolution === "patient_pay" && (!input.patientConsent || claim.patient.patientType !== "hmo")) {
+          throw new ApiError(400, "Patient-pay conversion requires documented consent from an HMO patient.", "HMO_PATIENT_PAY_CONSENT_REQUIRED");
+        }
+        const selected = claim.items.filter((item) => input.itemIds.includes(item.id));
+        if (selected.length !== new Set(input.itemIds).size) {
+          throw new ApiError(400, "A selected item does not belong to this HMO claim.", "INVALID_CLAIM_ITEMS");
+        }
+        const expectedResolution = input.resolution === "patient_pay" ? "converted_to_patient_pay" : "cancelled";
+        const retried = selected.every((item) =>
+          item.status === "rejected" &&
+          item.resolution === expectedResolution &&
+          item.resolutionKey === input.idempotencyKey &&
+          item.resolutionReason === reason,
+        );
+        if (retried) {
+          if (input.resolution === "patient_pay") {
+            const billIds = new Set(selected.map((item) => item.patientPayBillId));
+            if (billIds.size !== 1 || billIds.has(null)) {
+              throw new ApiError(409, "This HMO claim conversion key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+            }
+          }
+          return claimDto(claim);
+        }
+        if (claim.status !== "rejected" || selected.some((item) => item.status !== "rejected" || item.resolution !== "unresolved")) {
+          throw new ApiError(409, "Only unresolved rejected HMO claim items can be resolved.", "CLAIM_ITEMS_ALREADY_RESOLVED");
+        }
+
+        let visitId: string | null = null;
+        const patientPayAt = input.resolution === "patient_pay" ? new Date() : null;
+        if (claim.sourceType === "visit") {
+          const visit = await tx.visit.findUnique({
+            where: { visitNumber: claim.sourceId },
+            select: { id: true, patientId: true },
+          });
+          if (!visit || visit.patientId !== claim.patientId) {
+            throw new ApiError(409, "The rejected claim no longer matches its visit source.", "CLAIM_SOURCE_MISMATCH");
+          }
+          visitId = visit.id;
+          if (input.resolution === "patient_pay") {
+            await tx.visit.update({
+              where: { id: visit.id },
+              data: {
+                paymentMode: "cash",
+                isHmoConverted: true,
+                patientPayConsentAt: patientPayAt,
+                patientPayConsentById: actor.id,
+                patientPayConsentReason: reason,
+              },
+            });
+          }
+        } else if (claim.sourceType === "lab") {
+          const request = await tx.labRequest.findUnique({
+            where: { requestNumber: claim.sourceId },
+            select: { id: true, patientId: true, visitId: true },
+          });
+          if (!request || request.patientId !== claim.patientId) {
+            throw new ApiError(409, "The rejected claim no longer matches its laboratory source.", "CLAIM_SOURCE_MISMATCH");
+          }
+          visitId = request.visitId;
+          const sourceIds = selected.map((item) => item.sourceId);
+          if (sourceIds.some((sourceId) => !sourceId)) {
+            throw new ApiError(409, "A rejected laboratory claim item has no source item link.", "CLAIM_SOURCE_ITEM_MISSING");
+          }
+          const updated = await tx.labRequestItem.updateMany({
+            where: { id: { in: sourceIds as string[] }, labRequestId: request.id },
+            data: input.resolution === "patient_pay"
+              ? {
+                  rejectionResolution: "converted_to_patient_pay",
+                  resolvedById: actor.id,
+                  resolvedAt: patientPayAt,
+                  resolutionKey: input.idempotencyKey,
+                  resolutionReason: reason,
+                  patientPayConsentAt: patientPayAt,
+                  patientPayConsentById: actor.id,
+                  patientPayConsentReason: reason,
+                }
+              : {
+                  rejectionResolution: "cancelled_by_doctor",
+                  resolvedById: actor.id,
+                  resolvedAt: new Date(),
+                  resolutionKey: input.idempotencyKey,
+                  resolutionReason: reason,
+                },
+          });
+          if (updated.count !== selected.length) {
+            throw new ApiError(409, "A laboratory claim source item could not be resolved.", "CLAIM_SOURCE_ITEM_MISMATCH");
+          }
+        } else if (claim.sourceType === "pharmacy") {
+          const order = await tx.medicationOrder.findUnique({
+            where: { orderNumber: claim.sourceId },
+            select: { id: true, patientId: true, visitId: true },
+          });
+          if (!order || order.patientId !== claim.patientId) {
+            throw new ApiError(409, "The rejected claim no longer matches its pharmacy source.", "CLAIM_SOURCE_MISMATCH");
+          }
+          visitId = order.visitId;
+          const sourceIds = selected.map((item) => item.sourceId);
+          if (sourceIds.some((sourceId) => !sourceId)) {
+            throw new ApiError(409, "A rejected pharmacy claim item has no source item link.", "CLAIM_SOURCE_ITEM_MISSING");
+          }
+          const updated = await tx.medicationOrderItem.updateMany({
+            where: { id: { in: sourceIds as string[] }, orderId: order.id },
+            data: input.resolution === "patient_pay"
+              ? {
+                  rejectionResolution: "converted_to_patient_pay",
+                  resolvedById: actor.id,
+                  resolvedAt: patientPayAt,
+                  resolutionKey: input.idempotencyKey,
+                  resolutionReason: reason,
+                  patientPayConsentAt: patientPayAt,
+                  patientPayConsentById: actor.id,
+                  patientPayConsentReason: reason,
+                }
+              : {
+                  rejectionResolution: "cancelled",
+                  resolvedById: actor.id,
+                  resolvedAt: new Date(),
+                  resolutionKey: input.idempotencyKey,
+                  resolutionReason: reason,
+                },
+          });
+          if (updated.count !== selected.length) {
+            throw new ApiError(409, "A pharmacy claim source item could not be resolved.", "CLAIM_SOURCE_ITEM_MISMATCH");
+          }
+        } else if (claim.sourceType === "vaccination") {
+          const order = await tx.vaccinationOrder.findUnique({
+            where: { orderNumber: claim.sourceId },
+            select: { patientId: true, visitId: true },
+          });
+          if (!order || order.patientId !== claim.patientId) {
+            throw new ApiError(409, "The rejected claim no longer matches its vaccination source.", "CLAIM_SOURCE_MISMATCH");
+          }
+          visitId = order.visitId;
+        } else if (claim.sourceType === "inpatient") {
+          const admission = await tx.admission.findUnique({
+            where: { admissionNumber: claim.sourceId },
+            select: { patientId: true, visitId: true },
+          });
+          if (!admission || admission.patientId !== claim.patientId) {
+            throw new ApiError(409, "The rejected claim no longer matches its inpatient source.", "CLAIM_SOURCE_MISMATCH");
+          }
+          visitId = admission.visitId;
+        } else {
+          throw new ApiError(409, "This HMO claim source does not support patient-pay resolution.", "UNSUPPORTED_CLAIM_SOURCE");
+        }
+
+        let billId: string | null = null;
+        if (input.resolution === "patient_pay") {
+          const billType = claim.sourceType === "visit"
+            ? "consultation"
+            : claim.sourceType === "lab"
+              ? "laboratory"
+              : claim.sourceType === "pharmacy"
+                ? "pharmacy"
+                : claim.sourceType === "vaccination"
+                  ? "vaccination"
+                  : "inpatient";
+          const total = money(selected.reduce((sum, item) => sum.add(item.submittedAmount), new Prisma.Decimal(0)));
+          const bill = await tx.bill.create({
+            data: {
+              billNumber: await nextBillNumber(tx),
+              patientId: claim.patientId,
+              visitId,
+              sourceKey: `hmo-claim-patient-pay:${claim.id}:${input.idempotencyKey}`,
+              originalHmoClaimId: claim.id,
+              type: billType,
+              status: "pending",
+              patientPayConsentAt: patientPayAt,
+              patientPayConsentById: actor.id,
+              patientPayConsentReason: reason,
+              subtotal: total,
+              total,
+              createdById: actor.id,
+              items: {
+                create: selected.map((item) => ({
+                  description: item.description,
+                  quantity: item.quantity,
+                  unitPrice: item.unitPrice,
+                  lineTotal: item.submittedAmount,
+                  sourceDepartment: item.sourceDepartment,
+                  sourceId: item.sourceId,
+                })),
+              },
+            },
+            select: { id: true },
+          });
+          billId = bill.id;
+        }
+
+        const updatedItems = await tx.hmoClaimItem.updateMany({
+          where: { id: { in: selected.map((item) => item.id) }, status: "rejected", resolution: "unresolved" },
+          data: {
+            resolution: expectedResolution,
+            resolutionKey: input.idempotencyKey,
+            resolutionReason: reason,
+            resolvedAt: new Date(),
+            resolvedById: actor.id,
+            patientPayBillId: billId,
+          },
+        });
+        if (updatedItems.count !== selected.length) {
+          throw new ApiError(409, "One or more rejected claim items were resolved by another user.", "CLAIM_ITEMS_ALREADY_RESOLVED");
+        }
+        await tx.hmoClaimStatusHistory.create({
+          data: {
+            claimId: claim.id,
+            status: "rejected",
+            actorId: actor.id,
+            reason,
+            metadata: {
+              resolution: input.resolution,
+              itemIds: selected.map((item) => item.id),
+              patientPayBillId: billId,
+              patientConsent: input.resolution === "patient_pay",
+            },
+          },
+        });
+        await writeAudit({
+          actorId: actor.id,
+          action: input.resolution === "patient_pay"
+            ? "hmo.claim_items_converted_to_patient_pay"
+            : "hmo.claim_items_cancelled",
+          entityType: "hmo_claim",
+          entityId: claim.id,
+          metadata: {
+            claimNumber: claim.claimNumber,
+            itemIds: selected.map((item) => item.id),
+            billId,
+            reason,
+            patientConsent: input.resolution === "patient_pay",
+          },
+        }, tx);
+        const updated = await tx.hmoClaim.findUniqueOrThrow({ where: { id: claim.id }, include: claimInclude });
+        return claimDto(updated);
+      }, { maxWait: 10000, timeout: 20000 });
+    }

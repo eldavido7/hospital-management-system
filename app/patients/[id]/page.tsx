@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { PageLoading } from "@/components/ui/page-loading";
 import {
   Card,
@@ -25,6 +26,13 @@ import {
 } from "lucide-react";
 import { PatientEditModal } from "@/components/patient-edit-modal";
 import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 import { useAuth } from "@/context/auth-context";
@@ -39,24 +47,41 @@ export default function PatientDetailsPage() {
   const patientId = params.id as string;
   const { toast } = useToast();
 
-  const patient = usePatientStore((state) => state.patients.find((item) => item.id === patientId));
+  const patient = usePatientStore((state) =>
+    state.patients.find((item) => item.id === patientId),
+  );
   const loadPatient = usePatientStore((state) => state.loadPatient);
-  const cachedPatientAppointments = useAppointmentStore((state) => state.patientAppointments[patientId]);
-  const formatCurrency = (amount: number) => `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
+  const cachedPatientAppointments = useAppointmentStore(
+    (state) => state.patientAppointments[patientId],
+  );
+  const formatCurrency = (amount: number) =>
+    `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
   const allAppointments = useAppointmentStore((state) => state.appointments);
-  const appointments = cachedPatientAppointments ?? allAppointments.filter((item) => item.patientId === patientId);
-  const loadAppointments = useAppointmentStore((state) => state.loadPatientAppointments);
+  const appointments =
+    cachedPatientAppointments ??
+    allAppointments.filter((item) => item.patientId === patientId);
+  const loadAppointments = useAppointmentStore(
+    (state) => state.loadPatientAppointments,
+  );
   const billingHistory = useBillingStore((state) => state.patientHistory);
   const billingLoading = useBillingStore((state) => state.isLoading);
   const billingError = useBillingStore((state) => state.error);
-  const loadPatientBillingHistory = useBillingStore((state) => state.loadPatientHistory);
+  const loadPatientBillingHistory = useBillingStore(
+    (state) => state.loadPatientHistory,
+  );
 
   const [activeTab, setActiveTab] = useState("overview");
+  const [visitPage, setVisitPage] = useState(1);
+  const [upcomingAppointmentPage, setUpcomingAppointmentPage] = useState(1);
+  const [pastAppointmentPage, setPastAppointmentPage] = useState(1);
+  const [billingPage, setBillingPage] = useState(1);
+  const [selectedVisit, setSelectedVisit] = useState<
+    NonNullable<Patient["visits"]>[number] | null
+  >(null);
+  const historyPageSize = 5;
   const [showEditModal, setShowEditModal] = useState(false);
   const [showArchiveDialog, setShowArchiveDialog] = useState(false);
-  const [loadedPatientId, setLoadedPatientId] = useState<string | null>(() =>
-    patient && cachedPatientAppointments !== undefined ? patientId : null
-  );
+  const [loadedPatientId, setLoadedPatientId] = useState<string | null>(null);
   const initialLoadFinished = loadedPatientId === patientId;
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
   const { user } = useAuth();
@@ -67,78 +92,140 @@ export default function PatientDetailsPage() {
   useEffect(() => {
     let active = true;
     setLoadedPatientId(null);
-    void Promise.allSettled([loadPatient(patientId), loadAppointments(patientId)])
-      .then((results) => {
-        const failed = results.find((result) => result.status === "rejected");
-        const currentPatient = usePatientStore.getState().patients.some((item) => item.id === patientId);
-        const currentAppointments = Object.prototype.hasOwnProperty.call(useAppointmentStore.getState().patientAppointments, patientId);
-        if (active) {
-          setInitialLoadError(failed?.status === "rejected"
-            ? (failed.reason instanceof Error ? failed.reason.message : "Unable to load patient records.")
-            : !currentPatient || !currentAppointments ? "Patient records did not finish loading. Please retry." : null);
-          setLoadedPatientId(patientId);
-        }
-      });
-    return () => { active = false; };
+    setInitialLoadError(null);
+    setSelectedVisit(null);
+    setVisitPage(1);
+    setUpcomingAppointmentPage(1);
+    setPastAppointmentPage(1);
+    setBillingPage(1);
+    void Promise.allSettled([
+      loadPatient(patientId, true),
+      loadAppointments(patientId),
+    ]).then((results) => {
+      const failed = results.find((result) => result.status === "rejected");
+      const currentPatient = usePatientStore
+        .getState()
+        .patients.some((item) => item.id === patientId);
+      const currentAppointments = Object.prototype.hasOwnProperty.call(
+        useAppointmentStore.getState().patientAppointments,
+        patientId,
+      );
+      if (active) {
+        setInitialLoadError(
+          failed?.status === "rejected"
+            ? failed.reason instanceof Error
+              ? failed.reason.message
+              : "Unable to load patient records."
+            : !currentPatient || !currentAppointments
+              ? "Patient records did not finish loading. Please retry."
+              : null,
+        );
+        setLoadedPatientId(patientId);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, [patientId, loadPatient, loadAppointments]);
 
   useEffect(() => {
-    if (activeTab === "payments" && billingHistory?.patientNumber !== patientId) {
-      loadPatientBillingHistory(patientId).catch(() => undefined);
+    if (activeTab === "payments") {
+      loadPatientBillingHistory(patientId, true).catch(() => undefined);
     }
-  }, [activeTab, patientId, billingHistory?.patientNumber, loadPatientBillingHistory]);
+  }, [activeTab, patientId, loadPatientBillingHistory]);
 
-  const handleUpdatePatient = (updatedPatient: Patient) => {
-    void updatePatient(updatedPatient).then(() => {
+  const handleUpdatePatient = async (updatedPatient: Patient) => {
+    try {
+      await updatePatient(updatedPatient);
       toast({
         title: "Patient updated",
         description: "Patient information has been successfully updated.",
       });
-      setShowEditModal(false);
-    }).catch((error) => {
+    } catch (error) {
       toast({
         title: "Update failed",
-        description: error instanceof Error ? error.message : "There was an error updating the patient information.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error updating the patient information.",
         variant: "destructive",
       });
-    });
+      throw error;
+    }
   };
 
   const handleArchivePatient = async () => {
     try {
       await archivePatient(patientId);
-      toast({ title: "Patient archived", description: "Patient was removed from active records. Its history has been retained." });
+      toast({
+        title: "Patient archived",
+        description:
+          "Patient was removed from active records. Its history has been retained.",
+      });
       router.push("/patients/search");
     } catch (error) {
       toast({
         title: "Archive failed",
-        description: error instanceof Error ? error.message : "There was an error deleting the patient.",
+        description:
+          error instanceof Error
+            ? error.message
+            : "There was an error deleting the patient.",
         variant: "destructive",
       });
     }
-    setShowArchiveDialog(false);
   };
 
   if (!initialLoadFinished) {
-    return <MainLayout><PageLoading label="Loading patient record..." /></MainLayout>;
+    return (
+      <MainLayout>
+        <PageLoading label="Loading patient record..." />
+      </MainLayout>
+    );
   }
 
   if (initialLoadError) {
     return (
       <MainLayout>
         <div className="space-y-4">
-          <p role="alert" className="text-sm text-destructive">{initialLoadError}</p>
-          <Button onClick={() => {
-            setLoadedPatientId(null);
-            setInitialLoadError(null);
-            void Promise.allSettled([loadPatient(patientId, true), loadAppointments(patientId, true)])
-              .then((results) => {
-                const failed = results.find((result) => result.status === "rejected");
-                if (failed?.status === "rejected") setInitialLoadError(failed.reason instanceof Error ? failed.reason.message : "Unable to load patient records.");
-                else if (!usePatientStore.getState().patients.some((item) => item.id === patientId) || !Object.prototype.hasOwnProperty.call(useAppointmentStore.getState().patientAppointments, patientId)) setInitialLoadError("Patient records did not finish loading. Please retry.");
-              })
-              .finally(() => setLoadedPatientId(patientId));
-          }}>Retry</Button>
+          <p role="alert" className="text-sm text-destructive">
+            {initialLoadError}
+          </p>
+          <Button
+            onClick={() => {
+              setLoadedPatientId(null);
+              setInitialLoadError(null);
+              void Promise.allSettled([
+                loadPatient(patientId, true),
+                loadAppointments(patientId, true),
+              ])
+                .then((results) => {
+                  const failed = results.find(
+                    (result) => result.status === "rejected",
+                  );
+                  if (failed?.status === "rejected")
+                    setInitialLoadError(
+                      failed.reason instanceof Error
+                        ? failed.reason.message
+                        : "Unable to load patient records.",
+                    );
+                  else if (
+                    !usePatientStore
+                      .getState()
+                      .patients.some((item) => item.id === patientId) ||
+                    !Object.prototype.hasOwnProperty.call(
+                      useAppointmentStore.getState().patientAppointments,
+                      patientId,
+                    )
+                  )
+                    setInitialLoadError(
+                      "Patient records did not finish loading. Please retry.",
+                    );
+                })
+                .finally(() => setLoadedPatientId(patientId));
+            }}
+          >
+            Retry
+          </Button>
         </div>
       </MainLayout>
     );
@@ -183,23 +270,129 @@ export default function PatientDetailsPage() {
     return new Date(b.date).getTime() - new Date(a.date).getTime();
   });
 
-  // Sort appointments by date (newest first)
-  const sortedAppointments = [...appointments].sort((a, b) => {
-    return new Date(b.date).getTime() - new Date(a.date).getTime();
-  });
+  const upcomingAppointments = [...appointments]
+    .filter((appointment) => appointment.status === "scheduled")
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const pastAppointments = [...appointments]
+    .filter((appointment) => appointment.status !== "scheduled")
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  const visibleVisits = sortedVisits.slice(
+    (visitPage - 1) * historyPageSize,
+    visitPage * historyPageSize,
+  );
+  const visibleUpcomingAppointments = upcomingAppointments.slice(
+    (upcomingAppointmentPage - 1) * historyPageSize,
+    upcomingAppointmentPage * historyPageSize,
+  );
+  const visiblePastAppointments = pastAppointments.slice(
+    (pastAppointmentPage - 1) * historyPageSize,
+    pastAppointmentPage * historyPageSize,
+  );
+  const visibleBills =
+    billingHistory?.bills.slice(
+      (billingPage - 1) * historyPageSize,
+      billingPage * historyPageSize,
+    ) ?? [];
 
   // Helper function to determine patient status from diagnosis
   const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
-    const statuses = {
-        awaiting_payment: { label: "With Cash Point", className: "bg-yellow-50 text-yellow-800" },
-        awaiting_hmo_authorization: { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" },
-        authorization_denied: { label: "HMO Authorization Denied", className: "bg-red-50 text-red-800" },
-        awaiting_vitals: { label: "With Vitals", className: "bg-teal-50 text-teal-800" },
-        in_progress: { label: "With Doctor", className: "bg-blue-50 text-blue-800" },
-        completed: { label: "Completed", className: "bg-green-50 text-green-800" },
-        cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
+    const labStatuses = visit.labRequestStatuses ?? [];
+    const pharmacyStatuses = visit.pharmacyOrderStatuses ?? [];
+    if (visit.workflowStatus === "ongoing_treatment") {
+      return {
+        label: "Ongoing Treatment",
+        className: "bg-purple-50 text-purple-800",
       };
-    return visit.workflowStatus ? statuses[visit.workflowStatus] : { label: "Status unavailable", className: "bg-gray-50 text-gray-700" };
+    }
+    if (labStatuses.includes("awaiting_payment")) {
+      return {
+        label: "With Cash Point",
+        className: "bg-yellow-50 text-yellow-800",
+      };
+    }
+    if (labStatuses.includes("awaiting_authorization")) {
+      return { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" };
+    }
+    if (labStatuses.includes("authorization_denied")) {
+      return {
+        label: "HMO Authorization Denied",
+        className: "bg-red-50 text-red-800",
+      };
+    }
+    if (
+      labStatuses.some(
+        (status) => status === "authorized" || status === "in_progress",
+      )
+    ) {
+      return {
+        label: "With Laboratory",
+        className: "bg-purple-50 text-purple-800",
+      };
+    }
+    if (pharmacyStatuses.includes("awaiting_payment")) {
+      return {
+        label: "With Cash Point",
+        className: "bg-yellow-50 text-yellow-800",
+      };
+    }
+    if (pharmacyStatuses.includes("awaiting_authorization")) {
+      return { label: "With HMO Desk", className: "bg-blue-50 text-blue-800" };
+    }
+    if (pharmacyStatuses.includes("authorization_denied")) {
+      return {
+        label: "HMO Authorization Denied",
+        className: "bg-red-50 text-red-800",
+      };
+    }
+    if (visit.prescriptionWaitingForPharmacy && !visit.doctorReviewRequired) {
+      return {
+        label: "With Pharmacy",
+        className: "bg-purple-50 text-purple-800",
+      };
+    }
+    if (visit.workflowStatus === "completed") {
+      return { label: "Completed", className: "bg-green-50 text-green-800" };
+    }
+    if (
+      pharmacyStatuses.some((status) =>
+        ["authorized", "in_progress", "partially_fulfilled"].includes(status),
+      )
+    ) {
+      return {
+        label: "With Pharmacy",
+        className: "bg-purple-50 text-purple-800",
+      };
+    }
+    const statuses = {
+      awaiting_payment: {
+        label: "With Cash Point",
+        className: "bg-yellow-50 text-yellow-800",
+      },
+      awaiting_hmo_authorization: {
+        label: "With HMO Desk",
+        className: "bg-blue-50 text-blue-800",
+      },
+      authorization_denied: {
+        label: "HMO Authorization Denied",
+        className: "bg-red-50 text-red-800",
+      },
+      awaiting_vitals: {
+        label: "With Vitals",
+        className: "bg-teal-50 text-teal-800",
+      },
+      in_progress: {
+        label: "With Doctor",
+        className: "bg-blue-50 text-blue-800",
+      },
+      completed: {
+        label: "Completed",
+        className: "bg-green-50 text-green-800",
+      },
+      cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
+    };
+    return visit.workflowStatus
+      ? statuses[visit.workflowStatus]
+      : { label: "Status unavailable", className: "bg-gray-50 text-gray-700" };
   };
 
   // Format name with salutation if available
@@ -429,9 +622,17 @@ export default function PatientDetailsPage() {
                     </h3>
                     <p className="text-sm mb-1">
                       <span className="font-medium">Balance:</span>{" "}
-                      {billingHistory?.patientNumber === patientId
-                        ? formatCurrency(billingHistory.balance)
-                        : <Button variant="link" className="h-auto p-0" onClick={() => setActiveTab("payments")}>View account balance</Button>}
+                      {billingHistory?.patientNumber === patientId ? (
+                        formatCurrency(billingHistory.balance)
+                      ) : (
+                        <Button
+                          variant="link"
+                          className="h-auto p-0"
+                          onClick={() => setActiveTab("payments")}
+                        >
+                          View account balance
+                        </Button>
+                      )}
                     </p>
                   </div>
                 )}
@@ -550,13 +751,577 @@ export default function PatientDetailsPage() {
                     <h3 className="text-lg font-medium mb-2">
                       Upcoming Appointments
                     </h3>
-                    {sortedAppointments.filter((a) => a.status === "scheduled")
-                      .length > 0 ? (
+                    {upcomingAppointments.length > 0 ? (
                       <div className="space-y-3">
-                        {sortedAppointments
-                          .filter((a) => a.status === "scheduled")
-                          .slice(0, 3)
-                          .map((appointment) => (
+                        {upcomingAppointments.slice(0, 3).map((appointment) => (
+                          <div
+                            key={appointment.id}
+                            className="border rounded-lg p-3"
+                          >
+                            <div className="flex justify-between items-start">
+                              <div>
+                                <p className="font-medium">
+                                  {appointment.type}
+                                </p>
+                                <p className="text-sm text-muted-foreground">
+                                  {appointment.date} at {appointment.time} •{" "}
+                                  {appointment.doctor || "Doctor not assigned"}
+                                </p>
+                              </div>
+                              <Badge
+                                variant="outline"
+                                className="bg-blue-50 text-blue-800"
+                              >
+                                Scheduled
+                              </Badge>
+                            </div>
+                            {appointment.notes && (
+                              <p className="text-sm mt-2">
+                                <span className="font-medium">Notes:</span>{" "}
+                                {appointment.notes}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                        <Button
+                          variant="link"
+                          className="px-0"
+                          onClick={() => setActiveTab("appointments")}
+                        >
+                          View all appointments
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="text-muted-foreground">
+                        No upcoming appointments
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-medium mb-2">
+                      Recent Payments
+                    </h3>
+                    <Button
+                      variant="link"
+                      className="h-auto p-0"
+                      onClick={() => setActiveTab("payments")}
+                    >
+                      View billing history
+                    </Button>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="visits" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Medical Records</CardTitle>
+                <CardDescription>
+                  Visit summaries are ordered newest first. Select a visit to
+                  review its available clinical details.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {sortedVisits.length > 0 ? (
+                  <div className="space-y-6">
+                    {visibleVisits.map((visit) => (
+                      <div key={visit.id} className="space-y-3">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedVisit(visit)}
+                          className="w-full rounded-lg border p-4 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          aria-label={`View full medical record for ${visit.type} on ${visit.date}`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div>
+                              <h3 className="font-medium">{visit.type}</h3>
+                              <p className="text-sm text-muted-foreground">
+                                {visit.date} ·{" "}
+                                {visit.doctor || "Doctor not assigned"}
+                              </p>
+                            </div>
+                            <Badge
+                              variant="outline"
+                              className={getPatientStatus(visit).className}
+                            >
+                              {getPatientStatus(visit).label}
+                            </Badge>
+                          </div>
+                          <div className="mt-3 space-y-2 text-sm">
+                            <p>
+                              <span className="font-medium">
+                                Presenting complaints:
+                              </span>{" "}
+                              {visit.presentingComplaints?.trim() ||
+                                "No presenting complaints recorded."}
+                            </p>
+                            <p>
+                              <span className="font-medium">Notes:</span>{" "}
+                              {visit.notes?.trim() || "No notes recorded."}
+                            </p>
+                          </div>
+                          <p className="mt-3 text-xs font-medium text-primary">
+                            Open full record
+                          </p>
+                        </button>
+                        <Dialog
+                          open={selectedVisit?.id === visit.id}
+                          onOpenChange={(open) => {
+                            if (!open) setSelectedVisit(null);
+                          }}
+                        >
+                          <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+                            <DialogHeader>
+                              <DialogTitle>{visit.type}</DialogTitle>
+                              <DialogDescription>
+                                {visit.date} ·{" "}
+                                {visit.doctor || "Doctor not assigned"} ·{" "}
+                                {getPatientStatus(visit).label}
+                              </DialogDescription>
+                            </DialogHeader>
+                            <div className="border rounded-lg p-4 flow-root">
+                              {/* <div className="flex justify-between items-start mb-4">
+                                <div>
+                                  <h3 className="text-lg font-medium">
+                                    {visit.type}
+                                  </h3>
+                                  <p className="text-sm text-muted-foreground">
+                                    {visit.date} •{" "}
+                                    {visit.doctor || "Doctor not assigned"}
+                                  </p>
+                                </div>
+                              </div> */}
+                              <Badge
+                                variant="outline"
+                                className={`float-right ml-3 mb-1 ${getPatientStatus(visit).className}`}
+                              >
+                                {getPatientStatus(visit).label}
+                              </Badge>
+
+                              {(visit.presentingComplaints ||
+                                visit.historyOfComplaints) && (
+                                <div className="mb-4">
+                                  {visit.presentingComplaints && (
+                                    <>
+                                      <h4 className="text-sm font-medium mb-1">
+                                        Presenting Complaints
+                                      </h4>
+                                      <p className="text-sm">
+                                        {visit.presentingComplaints}
+                                      </p>
+                                    </>
+                                  )}
+                                  {visit.historyOfComplaints && (
+                                    <div className="mt-2">
+                                      <h4 className="text-sm font-medium mb-1">
+                                        History of Complaints
+                                      </h4>
+                                      <p className="text-sm">
+                                        {visit.historyOfComplaints}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {visit.diagnosis && (
+                                <div className="mb-4">
+                                  <h4 className="text-sm font-medium mb-1">
+                                    Diagnosis
+                                  </h4>
+                                  <p className="text-sm">{visit.diagnosis}</p>
+                                </div>
+                              )}
+
+                              {Object.values(visit.vitals ?? {}).some(
+                                (value) =>
+                                  value !== "" &&
+                                  value !== undefined &&
+                                  value !== null,
+                              ) && (
+                                <div className="mb-4">
+                                  <h4 className="text-sm font-medium mb-1">
+                                    Vital Signs
+                                  </h4>
+                                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                    <div className="text-sm">
+                                      <span className="font-medium">BP:</span>{" "}
+                                      {visit.vitals.bloodPressure}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">Temp:</span>{" "}
+                                      {visit.vitals.temperature}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">HR:</span>{" "}
+                                      {visit.vitals.heartRate}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">RR:</span>{" "}
+                                      {visit.vitals.respiratoryRate}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">SpO2:</span>{" "}
+                                      {visit.vitals.oxygenSaturation}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">
+                                        Weight:
+                                      </span>{" "}
+                                      {visit.vitals.weight}
+                                    </div>
+                                    <div className="text-sm">
+                                      <span className="font-medium">
+                                        Height:
+                                      </span>{" "}
+                                      {visit.vitals.height}
+                                    </div>
+                                    {visit.vitals.bmi && (
+                                      <div className="text-sm">
+                                        <span className="font-medium">
+                                          BMI:
+                                        </span>{" "}
+                                        {visit.vitals.bmi} (
+                                        {visit.vitals.bmiInterpretation})
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {visit.physicalExamination && (
+                                <div className="mb-4">
+                                  <h4 className="text-sm font-medium mb-1">
+                                    Physical Examination
+                                  </h4>
+                                  <p className="text-sm">
+                                    {visit.physicalExamination}
+                                  </p>
+                                </div>
+                              )}
+
+                              {visit.treatmentPlan && (
+                                <div className="mb-4">
+                                  <h4 className="text-sm font-medium mb-1">
+                                    Treatment Plan
+                                  </h4>
+                                  <p className="text-sm">
+                                    {visit.treatmentPlan}
+                                  </p>
+                                </div>
+                              )}
+
+                              {visit.prescriptions &&
+                                visit.prescriptions.length > 0 && (
+                                  <div className="mb-4">
+                                    <h4 className="text-sm font-medium mb-1">
+                                      Prescriptions
+                                    </h4>
+                                    <ul className="list-disc list-inside text-sm">
+                                      {visit.prescriptions.map(
+                                        (prescription, index) => (
+                                          <li key={index}>
+                                            {typeof prescription === "string"
+                                              ? prescription
+                                              : `${prescription.medication}${prescription.instructions ? ` - ${prescription.instructions}` : ""}`}
+                                          </li>
+                                        ),
+                                      )}
+                                    </ul>
+                                  </div>
+                                )}
+
+                              {/* {visit.labTests && visit.labTests.length > 0 && (
+                          <div className="mb-4">
+                            <h4 className="text-sm font-medium mb-1">
+                              Laboratory Tests
+                            </h4>
+                            <div className="space-y-2">
+                              {visit.labTests.map((test, index) => (
+                                <div key={index} className="text-sm">
+                                  <p className="font-medium">{test.name}</p>
+                                  <p>Result: {test.result}</p>
+                                  <p className="text-xs text-muted-foreground">
+                                    Date: {test.date}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )} */}
+
+                              {visit.labRequests &&
+                                visit.labRequests.length > 0 && (
+                                  <div className="mb-4">
+                                    <h4 className="text-sm font-medium mb-1">
+                                      Laboratory Requests
+                                    </h4>
+                                    <div className="space-y-3">
+                                      {visit.labRequests.map((request) => (
+                                        <div
+                                          key={request.id}
+                                          className="rounded-md border p-3"
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <span className="font-medium">
+                                              {request.id}
+                                            </span>
+                                            <Badge variant="outline">
+                                              {request.status.replaceAll(
+                                                "_",
+                                                " ",
+                                              )}
+                                            </Badge>
+                                          </div>
+                                          {request.tests.length > 0 ? (
+                                            <ul className="mt-2 space-y-2 text-sm">
+                                              {request.tests.map((test) => (
+                                                <li key={test.id}>
+                                                  <span className="font-medium">
+                                                    {test.name}
+                                                  </span>
+                                                  {patient?.patientType ===
+                                                    "hmo" && (
+                                                    <span className="text-muted-foreground">
+                                                      {" "}
+                                                      ·{" "}
+                                                      {test.authorizationStatus.replaceAll(
+                                                        "_",
+                                                        " ",
+                                                      )}
+                                                    </span>
+                                                  )}
+                                                  {test.result && (
+                                                    <p>Result: {test.result}</p>
+                                                  )}
+                                                  {patient?.patientType ===
+                                                    "hmo" &&
+                                                    test.authorizationStatus ===
+                                                      "rejected" &&
+                                                    test.rejectionResolution && (
+                                                    <p className="text-muted-foreground">
+                                                      Resolution:{" "}
+                                                      {test.rejectionResolution.replaceAll(
+                                                        "_",
+                                                        " ",
+                                                      )}
+                                                    </p>
+                                                  )}
+                                                </li>
+                                              ))}
+                                            </ul>
+                                          ) : (
+                                            <p className="mt-2 text-sm text-muted-foreground">
+                                              No tests recorded for this
+                                              request.
+                                            </p>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                              {visit.notes && (
+                                <div>
+                                  <h4 className="text-sm font-medium mb-1">
+                                    Notes
+                                  </h4>
+                                  <p className="text-sm">{visit.notes}</p>
+                                </div>
+                              )}
+                              {visit.clinicalNotes &&
+                                visit.clinicalNotes.length > 0 && (
+                                  <div className="mb-4">
+                                    <h4 className="text-sm font-medium mb-1">
+                                      Clinical Note History
+                                    </h4>
+                                    <div className="space-y-3">
+                                      {visit.clinicalNotes.map((note) => (
+                                        <div
+                                          key={note.id}
+                                          className="rounded-md border p-3 text-sm"
+                                        >
+                                          <p className="text-xs text-muted-foreground">
+                                            {new Date(
+                                              note.createdAt,
+                                            ).toLocaleString()}{" "}
+                                            · {note.authoredBy}
+                                          </p>
+                                          {note.diagnosis && (
+                                            <p className="mt-2">
+                                              <span className="font-medium">
+                                                Diagnosis:
+                                              </span>{" "}
+                                              {note.diagnosis}
+                                            </p>
+                                          )}
+                                          {note.physicalExamination && (
+                                            <p className="mt-2">
+                                              <span className="font-medium">
+                                                Physical examination:
+                                              </span>{" "}
+                                              {note.physicalExamination}
+                                            </p>
+                                          )}
+                                          {note.treatmentPlan && (
+                                            <p className="mt-2">
+                                              <span className="font-medium">
+                                                Treatment plan:
+                                              </span>{" "}
+                                              {note.treatmentPlan}
+                                            </p>
+                                          )}
+                                          {note.notes && (
+                                            <p className="mt-2">
+                                              <span className="font-medium">
+                                                Notes:
+                                              </span>{" "}
+                                              {note.notes}
+                                            </p>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              {!visit.historyOfComplaints &&
+                                !visit.presentingComplaints &&
+                                !visit.diagnosis &&
+                                !visit.physicalExamination &&
+                                !visit.treatmentPlan &&
+                                !Object.values(visit.vitals ?? {}).some(
+                                  (value) => Boolean(value),
+                                ) &&
+                                !visit.prescriptions?.length &&
+                                !visit.labTests?.length &&
+                                !visit.labRequests?.length &&
+                                !visit.notes &&
+                                !visit.clinicalNotes?.length && (
+                                  <p className="text-sm text-muted-foreground">
+                                    No additional clinical details were recorded
+                                    for this visit.
+                                  </p>
+                                )}
+                              {visit.doctorChanges &&
+                                visit.doctorChanges.length > 0 && (
+                                  <div className="mb-4">
+                                    <h4 className="text-sm font-medium mb-1">
+                                      Doctor Changes
+                                    </h4>
+                                    <div className="space-y-2">
+                                      {visit.doctorChanges.map(
+                                        (change, index) => (
+                                          <div
+                                            key={index}
+                                            className="text-sm border-l-2 border-blue-200 pl-3"
+                                          >
+                                            <p>
+                                              <span className="font-medium">
+                                                Date:
+                                              </span>{" "}
+                                              {change.date}
+                                            </p>
+                                            <p>
+                                              <span className="font-medium">
+                                                From:
+                                              </span>{" "}
+                                              {change.fromDoctor}{" "}
+                                              {change.fromDepartment &&
+                                                `(${change.fromDepartment})`}
+                                            </p>
+                                            <p>
+                                              <span className="font-medium">
+                                                To:
+                                              </span>{" "}
+                                              {change.toDoctor}{" "}
+                                              {change.toDepartment &&
+                                                `(${change.toDepartment})`}
+                                            </p>
+                                            {change.priceDifference !==
+                                              undefined &&
+                                              change.priceDifference !== 0 && (
+                                                <p>
+                                                  <span className="font-medium">
+                                                    Price Difference:
+                                                  </span>{" "}
+                                                  <span
+                                                    className={
+                                                      change.priceDifference > 0
+                                                        ? "text-red-600"
+                                                        : "text-green-600"
+                                                    }
+                                                  >
+                                                    {formatCurrency(
+                                                      Math.abs(
+                                                        change.priceDifference,
+                                                      ),
+                                                    )}
+                                                    {change.priceDifference > 0
+                                                      ? " (Upgrade)"
+                                                      : " (Downgrade)"}
+                                                  </span>
+                                                </p>
+                                              )}
+                                            {change.notes && (
+                                              <p>
+                                                <span className="font-medium">
+                                                  Notes:
+                                                </span>{" "}
+                                                {change.notes}
+                                              </p>
+                                            )}
+                                          </div>
+                                        ),
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                            </div>
+                          </DialogContent>
+                        </Dialog>
+                      </div>
+                    ))}
+                    <PaginationControls
+                      page={visitPage}
+                      pageSize={historyPageSize}
+                      totalItems={sortedVisits.length}
+                      onPageChange={setVisitPage}
+                    />
+                  </div>
+                ) : (
+                  <div className="text-center py-6">
+                    <p className="text-muted-foreground">
+                      No medical records found for this patient
+                    </p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="appointments" className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Appointments</CardTitle>
+                <CardDescription>
+                  All scheduled and past appointments
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {appointments.length > 0 ? (
+                  <div className="space-y-6">
+                    {/* Upcoming Appointments */}
+                    <div>
+                      <h3 className="text-lg font-medium mb-3">
+                        Upcoming Appointments
+                      </h3>
+                      {upcomingAppointments.length > 0 ? (
+                        <div className="space-y-3">
+                          {visibleUpcomingAppointments.map((appointment) => (
                             <div
                               key={appointment.id}
                               className="border rounded-lg p-3"
@@ -579,6 +1344,24 @@ export default function PatientDetailsPage() {
                                   Scheduled
                                 </Badge>
                               </div>
+                              {appointment.presentingComplaints && (
+                                <div className="mt-2">
+                                  <p className="text-sm">
+                                    <span className="font-medium">
+                                      Presenting Complaints:
+                                    </span>{" "}
+                                    {appointment.presentingComplaints}
+                                  </p>
+                                  {appointment.historyOfComplaints && (
+                                    <p className="text-sm mt-1">
+                                      <span className="font-medium">
+                                        History:
+                                      </span>{" "}
+                                      {appointment.historyOfComplaints}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
                               {appointment.notes && (
                                 <p className="text-sm mt-2">
                                   <span className="font-medium">Notes:</span>{" "}
@@ -587,350 +1370,18 @@ export default function PatientDetailsPage() {
                               )}
                             </div>
                           ))}
-                        <Button
-                          variant="link"
-                          className="px-0"
-                          onClick={() => setActiveTab("appointments")}
-                        >
-                          View all appointments
-                        </Button>
-                      </div>
-                    ) : (
-                      <p className="text-muted-foreground">
-                        No upcoming appointments
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="text-lg font-medium mb-2">Recent Payments</h3>
-                    <Button variant="link" className="h-auto p-0" onClick={() => setActiveTab("payments")}>
-                      View billing history
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="visits" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Medical Records</CardTitle>
-                <CardDescription>
-                  Persisted visit history. Diagnoses, vitals, and clinical results will appear as their workflows are migrated.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {sortedVisits.length > 0 ? (
-                  <div className="space-y-6">
-                    {sortedVisits.map((visit) => (
-                      <div key={visit.id} className="border rounded-lg p-4">
-                        <div className="flex justify-between items-start mb-4">
-                          <div>
-                            <h3 className="text-lg font-medium">
-                              {visit.type}
-                            </h3>
-                            <p className="text-sm text-muted-foreground">
-                              {visit.date} •{" "}
-                              {visit.doctor || "Doctor not assigned"}
-                            </p>
-                          </div>
-                          <Badge
-                            variant="outline"
-                            className={
-                              getPatientStatus(visit).className
-                            }
-                          >
-                            {getPatientStatus(visit).label}
-                          </Badge>
-                        </div>
-
-                        {visit.presentingComplaints && (
-                          <div className="mb-4">
-                            <h4 className="text-sm font-medium mb-1">
-                              Presenting Complaints
-                            </h4>
-                            <p className="text-sm">
-                              {visit.presentingComplaints}
-                            </p>
-
-                            {visit.historyOfComplaints && (
-                              <div className="mt-2">
-                                <h4 className="text-sm font-medium mb-1">
-                                  History of Complaints
-                                </h4>
-                                <p className="text-sm">
-                                  {visit.historyOfComplaints}
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {visit.diagnosis && (
-                          <div className="mb-4">
-                            <h4 className="text-sm font-medium mb-1">
-                              Diagnosis
-                            </h4>
-                            <p className="text-sm">
-                              {visit.diagnosis}
-                            </p>
-                          </div>
-                        )}
-
-                        {Object.values(visit.vitals ?? {}).some((value) => value !== "" && value !== undefined && value !== null) && <div className="mb-4">
-                          <h4 className="text-sm font-medium mb-1">
-                            Vital Signs
-                          </h4>
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                            <div className="text-sm">
-                              <span className="font-medium">BP:</span>{" "}
-                              {visit.vitals.bloodPressure}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">Temp:</span>{" "}
-                              {visit.vitals.temperature}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">HR:</span>{" "}
-                              {visit.vitals.heartRate}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">RR:</span>{" "}
-                              {visit.vitals.respiratoryRate}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">SpO2:</span>{" "}
-                              {visit.vitals.oxygenSaturation}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">Weight:</span>{" "}
-                              {visit.vitals.weight}
-                            </div>
-                            <div className="text-sm">
-                              <span className="font-medium">Height:</span>{" "}
-                              {visit.vitals.height}
-                            </div>
-                            {visit.vitals.bmi && (
-                              <div className="text-sm">
-                                <span className="font-medium">BMI:</span>{" "}
-                                {visit.vitals.bmi} (
-                                {visit.vitals.bmiInterpretation})
-                              </div>
-                            )}
-                          </div>
-                        </div>}
-
-                        {visit.physicalExamination && (
-                          <div className="mb-4">
-                            <h4 className="text-sm font-medium mb-1">
-                              Physical Examination
-                            </h4>
-                            <p className="text-sm">
-                              {visit.physicalExamination}
-                            </p>
-                          </div>
-                        )}
-
-                        {visit.prescriptions &&
-                          visit.prescriptions.length > 0 && (
-                            <div className="mb-4">
-                              <h4 className="text-sm font-medium mb-1">
-                                Prescriptions
-                              </h4>
-                              <ul className="list-disc list-inside text-sm">
-                                {visit.prescriptions.map(
-                                  (prescription, index) => (
-                                    <li key={index}>
-                                      {typeof prescription === "string"
-                                        ? prescription
-                                        : `${prescription.medication}${prescription.instructions ? ` - ${prescription.instructions}` : ""}`}
-                                    </li>
-                                  )
-                                )}
-                              </ul>
-                            </div>
-                          )}
-
-                        {visit.labTests && visit.labTests.length > 0 && (
-                          <div className="mb-4">
-                            <h4 className="text-sm font-medium mb-1">
-                              Laboratory Tests
-                            </h4>
-                            <div className="space-y-2">
-                              {visit.labTests.map((test, index) => (
-                                <div key={index} className="text-sm">
-                                  <p className="font-medium">{test.name}</p>
-                                  <p>Result: {test.result}</p>
-                                  <p className="text-xs text-muted-foreground">
-                                    Date: {test.date}
-                                  </p>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {visit.notes && (
-                          <div>
-                            <h4 className="text-sm font-medium mb-1">Notes</h4>
-                            <p className="text-sm">{visit.notes}</p>
-                          </div>
-                        )}
-                        {visit.doctorChanges &&
-                          visit.doctorChanges.length > 0 && (
-                            <div className="mb-4">
-                              <h4 className="text-sm font-medium mb-1">
-                                Doctor Changes
-                              </h4>
-                              <div className="space-y-2">
-                                {visit.doctorChanges.map((change, index) => (
-                                  <div
-                                    key={index}
-                                    className="text-sm border-l-2 border-blue-200 pl-3"
-                                  >
-                                    <p>
-                                      <span className="font-medium">Date:</span>{" "}
-                                      {change.date}
-                                    </p>
-                                    <p>
-                                      <span className="font-medium">From:</span>{" "}
-                                      {change.fromDoctor}{" "}
-                                      {change.fromDepartment &&
-                                        `(${change.fromDepartment})`}
-                                    </p>
-                                    <p>
-                                      <span className="font-medium">To:</span>{" "}
-                                      {change.toDoctor}{" "}
-                                      {change.toDepartment &&
-                                        `(${change.toDepartment})`}
-                                    </p>
-                                    {change.priceDifference !== undefined && change.priceDifference !== 0 && (
-                                      <p>
-                                        <span className="font-medium">
-                                          Price Difference:
-                                        </span>{" "}
-                                        <span
-                                          className={
-                                            change.priceDifference > 0
-                                              ? "text-red-600"
-                                              : "text-green-600"
-                                          }
-                                        >
-                                          {formatCurrency(
-                                            Math.abs(change.priceDifference)
-                                          )}
-                                          {change.priceDifference > 0
-                                            ? " (Upgrade)"
-                                            : " (Downgrade)"}
-                                        </span>
-                                      </p>
-                                    )}
-                                    {change.notes && (
-                                      <p>
-                                        <span className="font-medium">
-                                          Notes:
-                                        </span>{" "}
-                                        {change.notes}
-                                      </p>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="text-center py-6">
-                    <p className="text-muted-foreground">
-                      No medical records found for this patient
-                    </p>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="appointments" className="space-y-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Appointments</CardTitle>
-                <CardDescription>
-                  All scheduled and past appointments
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {sortedAppointments.length > 0 ? (
-                  <div className="space-y-6">
-                    {/* Upcoming Appointments */}
-                    <div>
-                      <h3 className="text-lg font-medium mb-3">
-                        Upcoming Appointments
-                      </h3>
-                      {sortedAppointments.filter(
-                        (a) => a.status === "scheduled"
-                      ).length > 0 ? (
-                        <div className="space-y-3">
-                          {sortedAppointments
-                            .filter((a) => a.status === "scheduled")
-                            .map((appointment) => (
-                              <div
-                                key={appointment.id}
-                                className="border rounded-lg p-3"
-                              >
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <p className="font-medium">
-                                      {appointment.type}
-                                    </p>
-                                    <p className="text-sm text-muted-foreground">
-                                      {appointment.date} at {appointment.time} •{" "}
-                                      {appointment.doctor ||
-                                        "Doctor not assigned"}
-                                    </p>
-                                  </div>
-                                  <Badge
-                                    variant="outline"
-                                    className="bg-blue-50 text-blue-800"
-                                  >
-                                    Scheduled
-                                  </Badge>
-                                </div>
-                                {appointment.presentingComplaints && (
-                                  <div className="mt-2">
-                                    <p className="text-sm">
-                                      <span className="font-medium">
-                                        Presenting Complaints:
-                                      </span>{" "}
-                                      {appointment.presentingComplaints}
-                                    </p>
-                                    {appointment.historyOfComplaints && (
-                                      <p className="text-sm mt-1">
-                                        <span className="font-medium">
-                                          History:
-                                        </span>{" "}
-                                        {appointment.historyOfComplaints}
-                                      </p>
-                                    )}
-                                  </div>
-                                )}
-                                {appointment.notes && (
-                                  <p className="text-sm mt-2">
-                                    <span className="font-medium">Notes:</span>{" "}
-                                    {appointment.notes}
-                                  </p>
-                                )}
-                              </div>
-                            ))}
                         </div>
                       ) : (
                         <p className="text-muted-foreground">
                           No upcoming appointments
                         </p>
                       )}
+                      <PaginationControls
+                        page={upcomingAppointmentPage}
+                        pageSize={historyPageSize}
+                        totalItems={upcomingAppointments.length}
+                        onPageChange={setUpcomingAppointmentPage}
+                      />
                     </div>
 
                     {/* Past Appointments */}
@@ -938,74 +1389,74 @@ export default function PatientDetailsPage() {
                       <h3 className="text-lg font-medium mb-3">
                         Past Appointments
                       </h3>
-                      {sortedAppointments.filter(
-                        (a) => a.status !== "scheduled"
-                      ).length > 0 ? (
+                      {pastAppointments.length > 0 ? (
                         <div className="space-y-3">
-                          {sortedAppointments
-                            .filter((a) => a.status !== "scheduled")
-                            .map((appointment) => (
-                              <div
-                                key={appointment.id}
-                                className="border rounded-lg p-3"
-                              >
-                                <div className="flex justify-between items-start">
-                                  <div>
-                                    <p className="font-medium">
-                                      {appointment.type}
-                                    </p>
-                                    <p className="text-sm text-muted-foreground">
-                                      {appointment.date} at {appointment.time} •{" "}
-                                      {appointment.doctor ||
-                                        "Doctor not assigned"}
-                                    </p>
-                                  </div>
-                                  <Badge
-                                    variant="outline"
-                                    className={
-                                      appointment.status === "completed"
-                                        ? "bg-green-50 text-green-800"
-                                        : "bg-red-50 text-red-800"
-                                    }
-                                  >
-                                    {appointment.status
-                                      .charAt(0)
-                                      .toUpperCase() +
-                                      appointment.status.slice(1)}
-                                  </Badge>
-                                </div>
-                                {appointment.presentingComplaints && (
-                                  <div className="mt-2">
-                                    <p className="text-sm">
-                                      <span className="font-medium">
-                                        Presenting Complaints:
-                                      </span>{" "}
-                                      {appointment.presentingComplaints}
-                                    </p>
-                                    {appointment.historyOfComplaints && (
-                                      <p className="text-sm mt-1">
-                                        <span className="font-medium">
-                                          History:
-                                        </span>{" "}
-                                        {appointment.historyOfComplaints}
-                                      </p>
-                                    )}
-                                  </div>
-                                )}
-                                {appointment.notes && (
-                                  <p className="text-sm mt-2">
-                                    <span className="font-medium">Notes:</span>{" "}
-                                    {appointment.notes}
+                          {visiblePastAppointments.map((appointment) => (
+                            <div
+                              key={appointment.id}
+                              className="border rounded-lg p-3"
+                            >
+                              <div className="flex justify-between items-start">
+                                <div>
+                                  <p className="font-medium">
+                                    {appointment.type}
                                   </p>
-                                )}
+                                  <p className="text-sm text-muted-foreground">
+                                    {appointment.date} at {appointment.time} •{" "}
+                                    {appointment.doctor ||
+                                      "Doctor not assigned"}
+                                  </p>
+                                </div>
+                                <Badge
+                                  variant="outline"
+                                  className={
+                                    appointment.status === "completed"
+                                      ? "bg-green-50 text-green-800"
+                                      : "bg-red-50 text-red-800"
+                                  }
+                                >
+                                  {appointment.status.charAt(0).toUpperCase() +
+                                    appointment.status.slice(1)}
+                                </Badge>
                               </div>
-                            ))}
+                              {appointment.presentingComplaints && (
+                                <div className="mt-2">
+                                  <p className="text-sm">
+                                    <span className="font-medium">
+                                      Presenting Complaints:
+                                    </span>{" "}
+                                    {appointment.presentingComplaints}
+                                  </p>
+                                  {appointment.historyOfComplaints && (
+                                    <p className="text-sm mt-1">
+                                      <span className="font-medium">
+                                        History:
+                                      </span>{" "}
+                                      {appointment.historyOfComplaints}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                              {appointment.notes && (
+                                <p className="text-sm mt-2">
+                                  <span className="font-medium">Notes:</span>{" "}
+                                  {appointment.notes}
+                                </p>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       ) : (
                         <p className="text-muted-foreground">
                           No past appointments
                         </p>
                       )}
+                      <PaginationControls
+                        page={pastAppointmentPage}
+                        pageSize={historyPageSize}
+                        totalItems={pastAppointments.length}
+                        onPageChange={setPastAppointmentPage}
+                      />
                     </div>
                   </div>
                 ) : (
@@ -1032,43 +1483,83 @@ export default function PatientDetailsPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Payment History</CardTitle>
-                <CardDescription>Persisted bill and account balance records.</CardDescription>
+                <CardDescription>
+                  Persisted bill and account balance records.
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 {billingError && billingHistory?.patientNumber !== patientId ? (
                   <div className="space-y-3 text-center">
-                    <p className="text-destructive">Unable to load billing history: {billingError}</p>
-                    <Button onClick={() => loadPatientBillingHistory(patientId, true).catch(() => undefined)}>Retry</Button>
+                    <p className="text-destructive">
+                      Unable to load billing history: {billingError}
+                    </p>
+                    <Button
+                      onClick={() =>
+                        loadPatientBillingHistory(patientId, true).catch(
+                          () => undefined,
+                        )
+                      }
+                    >
+                      Retry
+                    </Button>
                   </div>
-                ) : billingHistory?.patientNumber !== patientId && billingLoading ? (
+                ) : billingHistory?.patientNumber !== patientId &&
+                  billingLoading ? (
                   <PageLoading label="Loading patient billing history..." />
                 ) : billingHistory?.patientNumber !== patientId ? (
                   <div className="space-y-3 text-center text-muted-foreground">
                     <p>Billing history has not loaded.</p>
-                    <Button variant="outline" onClick={() => loadPatientBillingHistory(patientId).catch(() => undefined)}>Load billing history</Button>
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <p className="font-medium">Account balance: {formatCurrency(billingHistory.balance)}</p>
+                    <p className="font-medium">
+                      Account balance: {formatCurrency(billingHistory.balance)}
+                    </p>
                     {billingHistory.bills.length === 0 ? (
-                      <p className="text-muted-foreground">No bills or payments recorded.</p>
+                      <p className="text-muted-foreground">
+                        No bills or payments recorded.
+                      </p>
                     ) : (
                       <div className="space-y-3">
-                        {billingHistory.bills.map((bill) => (
-                          <div key={bill.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+                        {visibleBills.map((bill) => (
+                          <div
+                            key={bill.id}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+                          >
                             <div>
-                              <p className="font-medium">{bill.id} · {bill.type}</p>
-                              <p className="text-sm text-muted-foreground">{bill.date}{bill.receiptNumber ? ` · Receipt ${bill.receiptNumber}` : ""}</p>
-                              {bill.cancellationReason && <p className="text-sm text-muted-foreground">Cancellation: {bill.cancellationReason}</p>}
+                              <p className="font-medium">
+                                {bill.id} · {bill.type}
+                              </p>
+                              <p className="text-sm text-muted-foreground">
+                                {bill.date}
+                                {bill.receiptNumber
+                                  ? ` · Receipt ${bill.receiptNumber}`
+                                  : ""}
+                              </p>
+                              {bill.cancellationReason && (
+                                <p className="text-sm text-muted-foreground">
+                                  Cancellation: {bill.cancellationReason}
+                                </p>
+                              )}
                             </div>
                             <div className="text-right">
-                              <Badge variant="outline" className="capitalize">{bill.status}</Badge>
-                              <p className="mt-1 font-medium">{formatCurrency(bill.total)}</p>
+                              <Badge variant="outline" className="capitalize">
+                                {bill.status}
+                              </Badge>
+                              <p className="mt-1 font-medium">
+                                {formatCurrency(bill.total)}
+                              </p>
                             </div>
                           </div>
                         ))}
                       </div>
                     )}
+                    <PaginationControls
+                      page={billingPage}
+                      pageSize={historyPageSize}
+                      totalItems={billingHistory.bills.length}
+                      onPageChange={setBillingPage}
+                    />
                   </div>
                 )}
               </CardContent>

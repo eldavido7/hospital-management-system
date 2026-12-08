@@ -16,6 +16,9 @@ const orderSchema = z.object({
     frequency: z.string().trim().max(200).optional(),
     duration: z.string().trim().max(200).optional(),
     notes: z.string().trim().max(1000).optional(),
+    dosesOrdered: z.number().int().positive().optional(),
+    bundleForProductId: z.string().trim().min(1).max(100).optional(),
+    consumableRole: z.enum(["syringe", "water_for_injection", "cannula"]).optional(),
   })).min(1).max(100),
   idempotencyKey: z.uuid(),
 });
@@ -26,7 +29,7 @@ export async function GET(request: Request) {
     assertFeatureRole(actor, "pharmacyOrders");
     const rawStatus = new URL(request.url).searchParams.get("status");
     const status = rawStatus
-      ? z.enum(["awaiting_payment", "awaiting_authorization", "authorized", "in_progress", "partially_fulfilled", "completed"]).parse(rawStatus)
+      ? z.enum(["awaiting_payment", "awaiting_authorization", "authorization_denied", "authorized", "in_progress", "partially_fulfilled", "completed"]).parse(rawStatus)
       : undefined;
     return NextResponse.json({ orders: await listMedicationOrders(actor, status) });
   } catch (error) {

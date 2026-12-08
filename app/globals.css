@@ -117,6 +117,67 @@
   }
 }
 
+@media print {
+  @page {
+    margin: 0;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  html,
+  body {
+    background: white !important;
+  }
+
+  .printable-receipt,
+  .printable-receipt * {
+    visibility: visible !important;
+  }
+
+  .printable-receipt {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+    border: 0 !important;
+    padding: 12mm !important;
+  }
+
+  .receipt-print-dialog {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    translate: none !important;
+    animation: none !important;
+    transition: none !important;
+    margin: 0 !important;
+    padding: 12mm !important;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+
+  .receipt-print-dialog.printable-receipt {
+    translate: none !important;
+  }
+
+  [data-print-hidden="true"] {
+    display: none !important;
+  }
+}
+
 .animate-in {
   animation-duration: 300ms;
   animation-timing-function: ease-in-out;
@@ -210,12 +271,4 @@
     @apply border-gray-600;
   }
 
-  /* Fix for calendar and date picker */
-  .calendar-month button {
-    @apply text-gray-300 hover:bg-gray-700;
-  }
-
-  .calendar-month button:disabled {
-    @apply text-gray-600;
-  }
 }

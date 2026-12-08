@@ -8,6 +8,7 @@ import { fulfillMedicationItem } from "@/lib/server/pharmacy";
 const fulfillmentSchema = z.object({
   itemId: z.string().trim().min(1).max(100),
   quantity: z.number().finite().positive(),
+  doses: z.number().int().positive().optional(),
   dose: z.string().trim().max(200).optional(),
   route: z.string().trim().max(100).optional(),
   site: z.string().trim().max(100).optional(),

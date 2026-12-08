@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { apiRequest } from "@/lib/client/api/request";
 import type { Appointment } from "@/lib/client/types/domain";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
+import { usePatientStore } from "@/lib/client/stores/patient-store";
 
 export interface BillingItem {
   id: string;
@@ -22,6 +23,9 @@ export interface BillingBill {
   patientType: "cash" | "hmo";
   isStaff: boolean;
   visitId?: string;
+  visitNumber?: string;
+  visitStatus?: Appointment["visitStatus"];
+  canUseAccountBalance: boolean;
   date: string;
   status: "pending" | "paid" | "cancelled" | "hmo_pending" | "billed" | "dispensed";
   type: "consultation" | "pharmacy" | "laboratory" | "medication" | "deposit" | "vaccination" | "other";
@@ -32,9 +36,23 @@ export interface BillingBill {
   discountAmount: number;
   originalTotal: number;
   total: number;
+  paidAmount: number;
+  balanceDue: number;
+  doseItems: Array<{
+    id: string;
+    name: string;
+    dosesOrdered: number;
+    dosesPaid: number;
+    dosesAuthorized: number;
+    dosesAdministered: number;
+    amountPerDose: number;
+    firstDoseAmount: number;
+    additionalDoseAmount: number;
+  }>;
   paymentMethod?: "cash" | "card" | "transfer" | "balance";
   paymentReference?: string;
   paymentDate?: string;
+  lastPaymentAmount: number;
   processedBy?: string;
   receiptNumber?: string;
   notes?: string;
@@ -44,12 +62,26 @@ export interface BillingBill {
   createdBy: string;
 }
 
+type PatientHistoryResponse = {
+  patient: { id: string; name: string; patientType: "cash" | "hmo" };
+  balance: number;
+  bills: BillingBill[];
+};
+
 export type BillBucket = "pending" | "paid" | "cancelled";
 export type PaymentHistoryFilters = { q?: string; from?: string; to?: string; page?: number; pageSize?: number };
 export type ConsultationContext = {
   bill: BillingBill;
   appointment: Appointment;
   paidTotal: number;
+};
+export type PatientExitResult = {
+  visitId: string;
+  visitNumber: string;
+  patientNumber: string;
+  status: "completed" | "cancelled";
+  creditedAmount: number;
+  alreadyClosed: boolean;
 };
 
 type BillingStore = {
@@ -75,8 +107,9 @@ type BillingStore = {
   loadPatientHistory: (patientNumber: string, refresh?: boolean) => Promise<void>;
   loadConsultationContext: (billNumber: string, refresh?: boolean) => Promise<ConsultationContext>;
   changeConsultation: (billNumber: string, doctorId: string, consultationType: string) => Promise<ConsultationContext>;
-  payBill: (billNumber: string, method: "cash" | "card" | "transfer" | "balance", reference?: string) => Promise<BillingBill>;
+  payBill: (billNumber: string, method: "cash" | "card" | "transfer" | "balance", reference?: string, doseAllocations?: Array<{ itemId: string; doses: number }>) => Promise<BillingBill>;
   cancelBill: (billNumber: string, reason: string) => Promise<BillingBill>;
+  closeVisitForPatientExit: (visitNumber: string, reason: string) => Promise<PatientExitResult>;
   createDeposit: (input: { patientNumber: string; amount: number; method: "cash" | "card" | "transfer"; reference?: string; idempotencyKey: string }) => Promise<BillingBill>;
   clearCache: () => void;
   getBillById: (billNumber: string) => BillingBill | undefined;
@@ -98,12 +131,20 @@ const accountRequests = new Map<string, Promise<void>>();
 const singleBillRequests = new Map<string, Promise<BillingBill>>();
 const patientHistoryCache = new Map<string, NonNullable<BillingStore["patientHistory"]>>();
 const patientHistoryRequests = new Map<string, Promise<void>>();
+const patientHistoryGeneration = new Map<string, number>();
 const consultationContextCache = new Map<string, ConsultationContext>();
 const consultationContextRequests = new Map<string, Promise<ConsultationContext>>();
 type IdempotencyRequest = { signature: string; key: string };
 const consultationChangeKeys = new Map<string, IdempotencyRequest>();
 const billPaymentKeys = new Map<string, IdempotencyRequest>();
 const billCancellationKeys = new Map<string, IdempotencyRequest>();
+const visitExitKeys = new Map<string, IdempotencyRequest>();
+
+function invalidatePatientHistory(patientNumber: string) {
+  patientHistoryGeneration.set(patientNumber, (patientHistoryGeneration.get(patientNumber) ?? 0) + 1);
+  patientHistoryCache.delete(patientNumber);
+  patientHistoryRequests.delete(patientNumber);
+}
 
 function invalidateLaboratoryRequests(bill: BillingBill) {
   if (bill.type !== "laboratory") return;
@@ -296,21 +337,31 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     const pending = patientHistoryRequests.get(patientNumber);
     if (pending) return pending;
     const generation = cacheGeneration;
+    const recordGeneration = patientHistoryGeneration.get(patientNumber) ?? 0;
     set({ isLoading: true, error: null });
-    const request = apiRequest<NonNullable<BillingStore["patientHistory"]>>(`/api/billing/patients/${encodeURIComponent(patientNumber)}`)
-      .then((result) => {
-        if (generation === cacheGeneration) {
+    const request = apiRequest<PatientHistoryResponse>(`/api/billing/patients/${encodeURIComponent(patientNumber)}`)
+      .then(({ patient, balance, bills }) => {
+        const result = {
+          patientNumber: patient.id,
+          patientName: patient.name,
+          patientType: patient.patientType,
+          balance,
+          bills,
+        };
+        if (generation === cacheGeneration && recordGeneration === (patientHistoryGeneration.get(patientNumber) ?? 0)) {
           patientHistoryCache.set(patientNumber, result);
           set({ patientHistory: result });
         }
       })
       .catch((error) => {
-        if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load patient billing history." });
+        if (generation === cacheGeneration && recordGeneration === (patientHistoryGeneration.get(patientNumber) ?? 0)) {
+          set({ error: error instanceof Error ? error.message : "Unable to load patient billing history." });
+        }
         throw error;
       })
       .finally(() => {
         if (patientHistoryRequests.get(patientNumber) === request) patientHistoryRequests.delete(patientNumber);
-        if (generation === cacheGeneration) set({ isLoading: false });
+        if (generation === cacheGeneration && recordGeneration === (patientHistoryGeneration.get(patientNumber) ?? 0)) set({ isLoading: false });
       });
     patientHistoryRequests.set(patientNumber, request);
     return request;
@@ -372,7 +423,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       billCache.clear();
       paymentHistoryCache.clear();
       accountCache.delete(context.bill.patientId);
-      patientHistoryCache.delete(context.bill.patientId);
+      invalidatePatientHistory(context.bill.patientId);
       await get().loadDashboard(true);
       return context;
     } catch (error) {
@@ -383,21 +434,26 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     }
   },
 
-  payBill: async (billNumber, method, reference) => {
-    const idempotencyKey = requestKeyFor(billPaymentKeys, billNumber, JSON.stringify([method, reference?.trim() || ""]));
+  payBill: async (billNumber, method, reference, doseAllocations) => {
+    const allocations = doseAllocations?.slice().sort((a, b) => a.itemId.localeCompare(b.itemId));
+    const idempotencyKey = requestKeyFor(billPaymentKeys, billNumber, JSON.stringify([method, reference?.trim() || "", allocations ?? []]));
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
     try {
       const result = await apiRequest<{ bill: BillingBill }>(`/api/billing/bills/${encodeURIComponent(billNumber)}/payment`, {
         method: "POST",
-        body: JSON.stringify({ method, reference, idempotencyKey }),
+        body: JSON.stringify({ method, reference, doseAllocations: allocations, idempotencyKey }),
       });
       if (billPaymentKeys.get(billNumber)?.key === idempotencyKey) billPaymentKeys.delete(billNumber);
       if (generation !== cacheGeneration) return result.bill;
       set((state) => ({
         bills: replaceBill(state.bills, result.bill),
-        pendingBills: state.pendingBills.filter((bill) => bill.id !== billNumber),
-        paidTodayBills: replaceBill(state.paidTodayBills, result.bill),
+        pendingBills: result.bill.status === "pending"
+          ? replaceBill(state.pendingBills, result.bill)
+          : state.pendingBills.filter((bill) => bill.id !== billNumber),
+        paidTodayBills: result.bill.status === "paid"
+          ? replaceBill(state.paidTodayBills, result.bill)
+          : state.paidTodayBills,
         account: state.account?.patientNumber === result.bill.patientId ? null : state.account,
         patientHistory: state.patientHistory?.patientNumber === result.bill.patientId ? null : state.patientHistory,
         paymentHistory: [],
@@ -407,8 +463,12 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       billCache.clear();
       paymentHistoryCache.clear();
       accountCache.delete(result.bill.patientId);
-      patientHistoryCache.delete(result.bill.patientId);
+      invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
+      if (result.bill.type === "pharmacy") {
+        usePatientStore.getState().invalidatePatient(result.bill.patientId);
+        useAppointmentStore.getState().invalidateWorkflowStatus(result.bill.patientId);
+      }
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to record payment." });
@@ -443,11 +503,53 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       billCache.clear();
       paymentHistoryCache.clear();
       accountCache.delete(result.bill.patientId);
-      patientHistoryCache.delete(result.bill.patientId);
+      invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to cancel bill." });
+      throw error;
+    } finally {
+      if (generation === cacheGeneration) set({ isLoading: false });
+    }
+  },
+
+  closeVisitForPatientExit: async (visitNumber, reason) => {
+    const normalizedReason = reason.trim();
+    const idempotencyKey = requestKeyFor(visitExitKeys, visitNumber, normalizedReason);
+    const generation = cacheGeneration;
+    set({ isLoading: true, error: null });
+    try {
+      const { result } = await apiRequest<{ result: PatientExitResult }>(
+        `/api/clinical/visits/${encodeURIComponent(visitNumber)}/patient-exit`,
+        {
+          method: "POST",
+          body: JSON.stringify({ reason: normalizedReason, idempotencyKey }),
+        },
+      );
+      if (visitExitKeys.get(visitNumber)?.key === idempotencyKey) visitExitKeys.delete(visitNumber);
+      if (generation !== cacheGeneration) return result;
+      billCache.clear();
+      paymentHistoryCache.clear();
+      accountCache.delete(result.patientNumber);
+      invalidatePatientHistory(result.patientNumber);
+      set((state) => ({
+        bills: state.bills.map((bill) =>
+          bill.visitNumber === result.visitNumber ? { ...bill, visitStatus: result.status } : bill,
+        ),
+        pendingBills: [],
+        paidTodayBills: [],
+        cancelledBills: [],
+        dashboardLoaded: false,
+        paymentHistory: [],
+        paymentHistoryLoadedKey: null,
+        paymentHistoryTotal: 0,
+        account: state.account?.patientNumber === result.patientNumber ? null : state.account,
+        patientHistory: state.patientHistory?.patientNumber === result.patientNumber ? null : state.patientHistory,
+      }));
+      return result;
+    } catch (error) {
+      if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to close the visit." });
       throw error;
     } finally {
       if (generation === cacheGeneration) set({ isLoading: false });
@@ -470,7 +572,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       billCache.clear();
       paymentHistoryCache.clear();
       accountCache.delete(result.bill.patientId);
-      patientHistoryCache.delete(result.bill.patientId);
+      invalidatePatientHistory(result.bill.patientId);
       if (get().account?.patientNumber === result.bill.patientId) set({ account: null });
       if (get().patientHistory?.patientNumber === result.bill.patientId) set({ patientHistory: null });
       return result.bill;
@@ -491,6 +593,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     singleBillRequests.clear();
     patientHistoryCache.clear();
     patientHistoryRequests.clear();
+    patientHistoryGeneration.clear();
     consultationContextCache.clear();
     consultationContextRequests.clear();
     consultationChangeKeys.clear();
@@ -499,6 +602,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     paymentHistoryCache.clear();
     billPaymentKeys.clear();
     billCancellationKeys.clear();
+    visitExitKeys.clear();
     set({ bills: [], pendingBills: [], paidTodayBills: [], cancelledBills: [], dashboardLoaded: false, isLoading: false, error: null, paymentHistory: [], paymentHistoryLoadedKey: null, paymentHistoryTotal: 0, account: null, accountLoadingPatient: null, patientHistory: null, consultationContext: null });
   },
 

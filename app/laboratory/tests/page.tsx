@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Edit, Plus, Search, Trash } from "lucide-react";
+import { ArrowLeft, Edit, Loader2, Plus, Search, Trash } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,6 +60,8 @@ export default function ManageLabTestsPage() {
   const [form, setForm] = useState<TestForm>(emptyForm);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [pendingTestId, setPendingTestId] = useState<string | null>(null);
   const pageSize = 10;
 
   useEffect(() => {
@@ -123,6 +125,7 @@ export default function ManageLabTestsPage() {
   async function toggleActive(test: LabCatalogTest) {
     const confirmed = window.confirm(`${test.active ? "Deactivate" : "Reactivate"} ${test.name}?`);
     if (!confirmed) return;
+    setPendingTestId(test.id);
     try {
       await saveTest({
         name: test.name,
@@ -139,6 +142,23 @@ export default function ManageLabTestsPage() {
         description: saveError instanceof Error ? saveError.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingTestId(null);
+    }
+  }
+
+  async function retryCatalog() {
+    setRetrying(true);
+    try {
+      await loadTests(true);
+    } catch (loadError) {
+      toast({
+        title: "Unable to load laboratory catalog",
+        description: loadError instanceof Error ? loadError.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -152,7 +172,7 @@ export default function ManageLabTestsPage() {
           </div>
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => router.push("/laboratory")}><ArrowLeft className="mr-2 h-4 w-4" />Back to Laboratory</Button>
-            {canEdit ? <Button onClick={openCreate}><Plus className="mr-2 h-4 w-4" />Add New Test</Button> : null}
+            {canEdit ? <Button disabled={saving || pendingTestId !== null} onClick={openCreate}><Plus className="mr-2 h-4 w-4" />Add New Test</Button> : null}
           </div>
         </div>
 
@@ -174,7 +194,7 @@ export default function ManageLabTestsPage() {
             {error ? (
               <div className="space-y-2 py-4 text-center text-destructive">
                 <p>{error}</p>
-                <Button variant="outline" onClick={() => void loadTests(true).catch(() => undefined)}>Retry</Button>
+                <Button variant="outline" disabled={retrying || isLoading} onClick={() => void retryCatalog()}>{retrying && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{retrying ? "Retrying..." : "Retry"}</Button>
               </div>
             ) : null}
             {loaded ? (
@@ -208,9 +228,9 @@ export default function ManageLabTestsPage() {
                         {canEdit ? (
                           <TableCell className="text-right">
                             <div className="flex justify-end gap-2">
-                              <Button size="sm" variant="outline" onClick={() => openEdit(test)}><Edit className="h-4 w-4" /><span className="sr-only">Edit</span></Button>
-                              <Button size="sm" variant="outline" disabled={saving} onClick={() => void toggleActive(test)}>
-                                <Trash className="h-4 w-4" /><span className="sr-only">{test.active ? "Deactivate" : "Reactivate"}</span>
+                              <Button size="sm" variant="outline" disabled={saving || pendingTestId !== null} onClick={() => openEdit(test)}><Edit className="h-4 w-4" /><span className="sr-only">Edit</span></Button>
+                              <Button size="sm" variant="outline" disabled={saving || pendingTestId !== null} onClick={() => void toggleActive(test)}>
+                                {pendingTestId === test.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash className="h-4 w-4" />}<span className="sr-only">{test.active ? "Deactivate" : "Reactivate"}</span>
                               </Button>
                             </div>
                           </TableCell>
@@ -234,13 +254,16 @@ export default function ManageLabTestsPage() {
           </CardContent>
         </Card>
 
-        <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <Dialog open={dialogOpen} onOpenChange={(nextOpen) => {
+          if (nextOpen || !saving) setDialogOpen(nextOpen);
+        }}>
           <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
             <DialogHeader>
               <DialogTitle>{editing ? "Edit laboratory test" : "Add laboratory test"}</DialogTitle>
               <DialogDescription>Existing orders retain their price and reference-range snapshots.</DialogDescription>
             </DialogHeader>
-            <form className="space-y-4" onSubmit={(event) => void submit(event)}>
+            <form onSubmit={(event) => void submit(event)}>
+              <fieldset disabled={saving} className="space-y-4 border-0 p-0">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <Label htmlFor="testName">Test name *</Label>
@@ -272,8 +295,9 @@ export default function ManageLabTestsPage() {
               ) : null}
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
-                <Button type="submit" disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create test"}</Button>
+                <Button type="submit" disabled={saving || pendingTestId !== null}>{saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{saving ? "Saving…" : editing ? "Save changes" : "Create test"}</Button>
               </DialogFooter>
+              </fieldset>
             </form>
           </DialogContent>
         </Dialog>

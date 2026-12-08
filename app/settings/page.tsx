@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeft, Search, Users, X } from "lucide-react";
+import { ArrowLeft, Loader2, Search, Users, X } from "lucide-react";
 import {
   Table,
   TableBody,
@@ -68,6 +68,9 @@ export default function SettingsPage() {
     Array<{ id: string; name: string }>
   >([]);
   const [activeTab, setActiveTab] = useState("users");
+  const [pendingStatus, setPendingStatus] = useState<Record<string, boolean>>(
+    {},
+  );
 
   // Administration data is fetched from the authenticated backend.
   const {
@@ -113,24 +116,28 @@ export default function SettingsPage() {
     headId: "",
   });
 
-  const [editedHospitalSettings, setEditedHospitalSettings] = useState<HospitalSettings>(() => hospitalSettings ?? {
-    hospitalName: "",
-    address: "",
-    phone: "",
-    email: "",
-    taxId: "",
-    consultationFee: 0,
-    generalMedicineFee: 0,
-    pediatricsFee: 0,
-    specialistFee: 0,
-    autoBackup: false,
-    emailNotifications: false,
-    staffDiscount: 0,
-    timezone: "Africa/Lagos",
-    consultationTypes: [],
-    appointmentTimeSlots: [],
-    appointmentTypes: [],
-  });
+  const [editedHospitalSettings, setEditedHospitalSettings] =
+    useState<HospitalSettings>(
+      () =>
+        hospitalSettings ?? {
+          hospitalName: "",
+          address: "",
+          phone: "",
+          email: "",
+          taxId: "",
+          consultationFee: 0,
+          generalMedicineFee: 0,
+          pediatricsFee: 0,
+          specialistFee: 0,
+          autoBackup: false,
+          emailNotifications: false,
+          staffDiscount: 0,
+          timezone: "Africa/Lagos",
+          consultationTypes: [],
+          appointmentTimeSlots: [],
+          appointmentTypes: [],
+        },
+    );
 
   useEffect(() => {
     loadAdminData()
@@ -188,6 +195,7 @@ export default function SettingsPage() {
           : ("active" as "active" | "inactive" | "on_leave"),
     };
 
+    setPendingStatus((current) => ({ ...current, [`user:${userId}`]: true }));
     try {
       await updateStaff(updatedStaff);
       toast({
@@ -201,6 +209,11 @@ export default function SettingsPage() {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingStatus((current) => ({
+        ...current,
+        [`user:${userId}`]: false,
+      }));
     }
   };
 
@@ -213,6 +226,7 @@ export default function SettingsPage() {
       isActive: !provider.isActive,
     };
 
+    setPendingStatus((current) => ({ ...current, [`hmo:${hmoId}`]: true }));
     try {
       await updateHMOProvider(updatedProvider);
       toast({
@@ -226,6 +240,8 @@ export default function SettingsPage() {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingStatus((current) => ({ ...current, [`hmo:${hmoId}`]: false }));
     }
   };
 
@@ -238,6 +254,10 @@ export default function SettingsPage() {
       isActive: !department.isActive,
     };
 
+    setPendingStatus((current) => ({
+      ...current,
+      [`department:${departmentId}`]: true,
+    }));
     try {
       await updateDepartment(updatedDepartment);
       toast({
@@ -251,6 +271,11 @@ export default function SettingsPage() {
           error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      setPendingStatus((current) => ({
+        ...current,
+        [`department:${departmentId}`]: false,
+      }));
     }
   };
 
@@ -530,11 +555,15 @@ export default function SettingsPage() {
               {adminError}
             </p>
             <Button
+              disabled={isAdminLoading}
               onClick={() => {
                 void loadAdminData().catch(() => undefined);
               }}
             >
-              Retry
+              {isAdminLoading && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              {isAdminLoading ? "Retrying..." : "Retry"}
             </Button>
           </div>
         ) : isAdminLoading ? (
@@ -545,11 +574,15 @@ export default function SettingsPage() {
               Administration data did not finish loading.
             </p>
             <Button
+              disabled={isAdminLoading}
               onClick={() => {
                 void loadAdminData().catch(() => undefined);
               }}
             >
-              Retry
+              {isAdminLoading && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              {isAdminLoading ? "Retrying..." : "Retry"}
             </Button>
           </div>
         )}
@@ -647,11 +680,17 @@ export default function SettingsPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                disabled={pendingStatus[`user:${user.id}`]}
                                 onClick={() => handleToggleUserStatus(user.id)}
                               >
-                                {user.status === "active"
-                                  ? "Deactivate"
-                                  : "Activate"}
+                                {pendingStatus[`user:${user.id}`] && (
+                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                )}
+                                {pendingStatus[`user:${user.id}`]
+                                  ? "Saving..."
+                                  : user.status === "active"
+                                    ? "Deactivate"
+                                    : "Activate"}
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -669,160 +708,179 @@ export default function SettingsPage() {
                     <CardDescription>Create a new user account</CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <form onSubmit={handleAddUser} className="space-y-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="name">Full Name</Label>
-                        <Input
-                          id="name"
-                          value={newUser.name}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, name: e.target.value })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="username">Username</Label>
-                        <Input
-                          id="username"
-                          value={newUser.username}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, username: e.target.value })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="email">Email</Label>
-                        <Input
-                          id="email"
-                          type="email"
-                          value={newUser.email}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, email: e.target.value })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="phone">Phone</Label>
-                        <Input
-                          id="phone"
-                          value={newUser.phone}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, phone: e.target.value })
-                          }
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="department">Department</Label>
-                        <Select
-                          value={newUser.department}
-                          onValueChange={(value) =>
-                            setNewUser({ ...newUser, department: value })
-                          }
-                        >
-                          <SelectTrigger id="department">
-                            <SelectValue placeholder="Select department" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {departments
-                              .filter((dept) => dept.isActive)
-                              .map((dept) => (
-                                <SelectItem key={dept.id} value={dept.name}>
-                                  {dept.name}
-                                </SelectItem>
-                              ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="role">Role</Label>
-                        <Select
-                          value={newUser.role}
-                          onValueChange={(value) =>
-                            setNewUser({ ...newUser, role: value as UserRole })
-                          }
-                        >
-                          <SelectTrigger id="role">
-                            <SelectValue placeholder="Select role" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="super_admin">
-                              Super Admin
-                            </SelectItem>
-                            <SelectItem value="manager">Manager</SelectItem>
-                            <SelectItem value="registration">
-                              Registration
-                            </SelectItem>
-                            <SelectItem value="cash_point">
-                              Cash Point
-                            </SelectItem>
-                            <SelectItem value="vitals">Vitals</SelectItem>
-                            <SelectItem value="doctor">Doctor</SelectItem>
-                            <SelectItem value="injection_room">
-                              Injection Room
-                            </SelectItem>
-                            <SelectItem value="lab">Laboratory</SelectItem>
-                            <SelectItem value="pharmacist">
-                              Pharmacist
-                            </SelectItem>
-                            <SelectItem value="hmo_desk">HMO Desk</SelectItem>
-                            <SelectItem value="hmo_admin">HMO Admin</SelectItem>
-                            <SelectItem value="records_officer">
-                              Records Officer
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="password">Password</Label>
-                        <Input
-                          id="password"
-                          type="password"
-                          value={newUser.password}
-                          minLength={12}
-                          onChange={(e) =>
-                            setNewUser({ ...newUser, password: e.target.value })
-                          }
-                          required
-                        />
-                        <p className="text-xs text-muted-foreground">
-                          Use at least 12 characters.
-                        </p>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="confirmPassword">
-                          Confirm Password
-                        </Label>
-                        <Input
-                          id="confirmPassword"
-                          type="password"
-                          value={newUser.confirmPassword}
-                          onChange={(e) =>
-                            setNewUser({
-                              ...newUser,
-                              confirmPassword: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <Button
-                        type="submit"
-                        className="w-full"
+                    <form onSubmit={handleAddUser}>
+                      <fieldset
                         disabled={isSubmitting}
+                        className="space-y-4 border-0 p-0"
                       >
-                        {isSubmitting ? "Adding User..." : "Add User"}
-                      </Button>
+                        <div className="space-y-2">
+                          <Label htmlFor="name">Full Name</Label>
+                          <Input
+                            id="name"
+                            value={newUser.name}
+                            onChange={(e) =>
+                              setNewUser({ ...newUser, name: e.target.value })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="username">Username</Label>
+                          <Input
+                            id="username"
+                            value={newUser.username}
+                            onChange={(e) =>
+                              setNewUser({
+                                ...newUser,
+                                username: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="email">Email</Label>
+                          <Input
+                            id="email"
+                            type="email"
+                            value={newUser.email}
+                            onChange={(e) =>
+                              setNewUser({ ...newUser, email: e.target.value })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="phone">Phone</Label>
+                          <Input
+                            id="phone"
+                            value={newUser.phone}
+                            onChange={(e) =>
+                              setNewUser({ ...newUser, phone: e.target.value })
+                            }
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="department">Department</Label>
+                          <Select
+                            value={newUser.department}
+                            onValueChange={(value) =>
+                              setNewUser({ ...newUser, department: value })
+                            }
+                          >
+                            <SelectTrigger id="department">
+                              <SelectValue placeholder="Select department" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {departments
+                                .filter((dept) => dept.isActive)
+                                .map((dept) => (
+                                  <SelectItem key={dept.id} value={dept.name}>
+                                    {dept.name}
+                                  </SelectItem>
+                                ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="role">Role</Label>
+                          <Select
+                            value={newUser.role}
+                            onValueChange={(value) =>
+                              setNewUser({
+                                ...newUser,
+                                role: value as UserRole,
+                              })
+                            }
+                          >
+                            <SelectTrigger id="role">
+                              <SelectValue placeholder="Select role" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="super_admin">
+                                Super Admin
+                              </SelectItem>
+                              <SelectItem value="manager">Manager</SelectItem>
+                              <SelectItem value="registration">
+                                Registration
+                              </SelectItem>
+                              <SelectItem value="cash_point">
+                                Cash Point
+                              </SelectItem>
+                              <SelectItem value="vitals">Vitals</SelectItem>
+                              <SelectItem value="doctor">Doctor</SelectItem>
+                              <SelectItem value="injection_room">
+                                Injection Room
+                              </SelectItem>
+                              <SelectItem value="lab">Laboratory</SelectItem>
+                              <SelectItem value="pharmacist">
+                                Pharmacist
+                              </SelectItem>
+                              <SelectItem value="hmo_desk">HMO Desk</SelectItem>
+                              <SelectItem value="hmo_admin">
+                                HMO Admin
+                              </SelectItem>
+                              <SelectItem value="records_officer">
+                                Records Officer
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="password">Password</Label>
+                          <Input
+                            id="password"
+                            type="password"
+                            value={newUser.password}
+                            minLength={6}
+                            onChange={(e) =>
+                              setNewUser({
+                                ...newUser,
+                                password: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                          <p className="text-xs text-muted-foreground">
+                            Use at least 6 characters.
+                          </p>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="confirmPassword">
+                            Confirm Password
+                          </Label>
+                          <Input
+                            id="confirmPassword"
+                            type="password"
+                            value={newUser.confirmPassword}
+                            onChange={(e) =>
+                              setNewUser({
+                                ...newUser,
+                                confirmPassword: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <Button
+                          type="submit"
+                          className="w-full"
+                          disabled={isSubmitting}
+                        >
+                          {isSubmitting && (
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          )}
+                          {isSubmitting ? "Adding User..." : "Add User"}
+                        </Button>
+                      </fieldset>
                     </form>
                   </CardContent>
                 </Card>
@@ -876,9 +934,17 @@ export default function SettingsPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                disabled={pendingStatus[`hmo:${hmo.id}`]}
                                 onClick={() => handleToggleHmoStatus(hmo.id)}
                               >
-                                {hmo.isActive ? "Deactivate" : "Activate"}
+                                {pendingStatus[`hmo:${hmo.id}`] && (
+                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                )}
+                                {pendingStatus[`hmo:${hmo.id}`]
+                                  ? "Saving..."
+                                  : hmo.isActive
+                                    ? "Deactivate"
+                                    : "Activate"}
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -898,77 +964,85 @@ export default function SettingsPage() {
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <form onSubmit={handleAddHmoProvider} className="space-y-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="hmoName">Provider Name</Label>
-                        <Input
-                          id="hmoName"
-                          value={newHmoProvider.name}
-                          onChange={(e) =>
-                            setNewHmoProvider({
-                              ...newHmoProvider,
-                              name: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="contactPerson">Contact Person</Label>
-                        <Input
-                          id="contactPerson"
-                          value={newHmoProvider.contactPerson}
-                          onChange={(e) =>
-                            setNewHmoProvider({
-                              ...newHmoProvider,
-                              contactPerson: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="hmoEmail">Email</Label>
-                        <Input
-                          id="hmoEmail"
-                          type="email"
-                          value={newHmoProvider.email}
-                          onChange={(e) =>
-                            setNewHmoProvider({
-                              ...newHmoProvider,
-                              email: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="hmoPhone">Phone</Label>
-                        <Input
-                          id="hmoPhone"
-                          value={newHmoProvider.phone}
-                          onChange={(e) =>
-                            setNewHmoProvider({
-                              ...newHmoProvider,
-                              phone: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <Button
-                        type="submit"
-                        className="w-full"
+                    <form onSubmit={handleAddHmoProvider}>
+                      <fieldset
                         disabled={isSubmitting}
+                        className="space-y-4 border-0 p-0"
                       >
-                        {isSubmitting
-                          ? "Adding Provider..."
-                          : "Add HMO Provider"}
-                      </Button>
+                        <div className="space-y-2">
+                          <Label htmlFor="hmoName">Provider Name</Label>
+                          <Input
+                            id="hmoName"
+                            value={newHmoProvider.name}
+                            onChange={(e) =>
+                              setNewHmoProvider({
+                                ...newHmoProvider,
+                                name: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="contactPerson">Contact Person</Label>
+                          <Input
+                            id="contactPerson"
+                            value={newHmoProvider.contactPerson}
+                            onChange={(e) =>
+                              setNewHmoProvider({
+                                ...newHmoProvider,
+                                contactPerson: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="hmoEmail">Email</Label>
+                          <Input
+                            id="hmoEmail"
+                            type="email"
+                            value={newHmoProvider.email}
+                            onChange={(e) =>
+                              setNewHmoProvider({
+                                ...newHmoProvider,
+                                email: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="hmoPhone">Phone</Label>
+                          <Input
+                            id="hmoPhone"
+                            value={newHmoProvider.phone}
+                            onChange={(e) =>
+                              setNewHmoProvider({
+                                ...newHmoProvider,
+                                phone: e.target.value,
+                              })
+                            }
+                            required
+                          />
+                        </div>
+
+                        <Button
+                          type="submit"
+                          className="w-full"
+                          disabled={isSubmitting}
+                        >
+                          {isSubmitting && (
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          )}
+                          {isSubmitting
+                            ? "Adding Provider..."
+                            : "Add HMO Provider"}
+                        </Button>
+                      </fieldset>
                     </form>
                   </CardContent>
                 </Card>
@@ -1018,11 +1092,21 @@ export default function SettingsPage() {
                               <Button
                                 variant="ghost"
                                 size="sm"
+                                disabled={
+                                  pendingStatus[`department:${dept.id}`]
+                                }
                                 onClick={() =>
                                   handleToggleDepartmentStatus(dept.id)
                                 }
                               >
-                                {dept.isActive ? "Deactivate" : "Activate"}
+                                {pendingStatus[`department:${dept.id}`] && (
+                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                )}
+                                {pendingStatus[`department:${dept.id}`]
+                                  ? "Saving..."
+                                  : dept.isActive
+                                    ? "Deactivate"
+                                    : "Activate"}
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -1042,70 +1126,78 @@ export default function SettingsPage() {
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
-                    <form onSubmit={handleAddDepartment} className="space-y-4">
-                      <div className="space-y-2">
-                        <Label htmlFor="deptName">Department Name</Label>
-                        <Input
-                          id="deptName"
-                          value={newDepartment.name}
-                          onChange={(e) =>
-                            setNewDepartment({
-                              ...newDepartment,
-                              name: e.target.value,
-                            })
-                          }
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="deptHead">Department Head</Label>
-                        <div className="flex gap-2">
+                    <form onSubmit={handleAddDepartment}>
+                      <fieldset
+                        disabled={isSubmitting}
+                        className="space-y-4 border-0 p-0"
+                      >
+                        <div className="space-y-2">
+                          <Label htmlFor="deptName">Department Name</Label>
                           <Input
-                            id="deptHead"
-                            value={newDepartment.head}
-                            readOnly
-                            placeholder="Search for staff member"
-                            onClick={() => setStaffSearchOpen(true)}
-                            className="cursor-pointer"
+                            id="deptName"
+                            value={newDepartment.name}
+                            onChange={(e) =>
+                              setNewDepartment({
+                                ...newDepartment,
+                                name: e.target.value,
+                              })
+                            }
                             required
                           />
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="icon"
-                            onClick={() => setStaffSearchOpen(true)}
-                          >
-                            <Search className="h-4 w-4" />
-                          </Button>
-                          {newDepartment.head && (
+                        </div>
+
+                        <div className="space-y-2">
+                          <Label htmlFor="deptHead">Department Head</Label>
+                          <div className="flex gap-2">
+                            <Input
+                              id="deptHead"
+                              value={newDepartment.head}
+                              readOnly
+                              placeholder="Search for staff member"
+                              onClick={() => setStaffSearchOpen(true)}
+                              className="cursor-pointer"
+                              required
+                            />
                             <Button
                               type="button"
                               variant="outline"
                               size="icon"
-                              onClick={() =>
-                                setNewDepartment({
-                                  ...newDepartment,
-                                  head: "",
-                                  headId: "",
-                                })
-                              }
+                              onClick={() => setStaffSearchOpen(true)}
                             >
-                              <X className="h-4 w-4" />
+                              <Search className="h-4 w-4" />
                             </Button>
-                          )}
+                            {newDepartment.head && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="icon"
+                                onClick={() =>
+                                  setNewDepartment({
+                                    ...newDepartment,
+                                    head: "",
+                                    headId: "",
+                                  })
+                                }
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                      </div>
 
-                      <Button
-                        type="submit"
-                        className="w-full"
-                        disabled={isSubmitting}
-                      >
-                        {isSubmitting
-                          ? "Adding Department..."
-                          : "Add Department"}
-                      </Button>
+                        <Button
+                          type="submit"
+                          className="w-full"
+                          disabled={isSubmitting}
+                        >
+                          {isSubmitting && (
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          )}
+                          {isSubmitting
+                            ? "Adding Department..."
+                            : "Add Department"}
+                        </Button>
+                      </fieldset>
                     </form>
                   </CardContent>
                 </Card>
@@ -1122,176 +1214,179 @@ export default function SettingsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <form
-                  onSubmit={handleSaveHospitalSettings}
-                  className="space-y-6"
-                >
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <div className="space-y-2">
-                      <Label htmlFor="hospitalName">Hospital Name</Label>
-                      <Input
-                        id="hospitalName"
-                        value={editedHospitalSettings.hospitalName}
-                        onChange={(e) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            hospitalName: e.target.value,
-                          })
-                        }
-                        required
-                      />
-                    </div>
+                <form onSubmit={handleSaveHospitalSettings}>
+                  <fieldset
+                    disabled={isSubmitting}
+                    className="space-y-6 border-0 p-0"
+                  >
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                      <div className="space-y-2">
+                        <Label htmlFor="hospitalName">Hospital Name</Label>
+                        <Input
+                          id="hospitalName"
+                          value={editedHospitalSettings.hospitalName}
+                          onChange={(e) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              hospitalName: e.target.value,
+                            })
+                          }
+                          required
+                        />
+                      </div>
 
-                    <div className="space-y-2">
-                      <Label htmlFor="address">Address</Label>
-                      <Input
-                        id="address"
-                        value={editedHospitalSettings.address}
-                        onChange={(e) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            address: e.target.value,
-                          })
-                        }
-                        required
-                      />
-                    </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="address">Address</Label>
+                        <Input
+                          id="address"
+                          value={editedHospitalSettings.address}
+                          onChange={(e) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              address: e.target.value,
+                            })
+                          }
+                          required
+                        />
+                      </div>
 
-                    <div className="space-y-2">
-                      <Label htmlFor="phone">Phone Number</Label>
-                      <Input
-                        id="phone"
-                        value={editedHospitalSettings.phone}
-                        onChange={(e) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            phone: e.target.value,
-                          })
-                        }
-                        required
-                      />
-                    </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="phone">Phone Number</Label>
+                        <Input
+                          id="phone"
+                          value={editedHospitalSettings.phone}
+                          onChange={(e) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              phone: e.target.value,
+                            })
+                          }
+                          required
+                        />
+                      </div>
 
-                    <div className="space-y-2">
-                      <Label htmlFor="email">Email Address</Label>
-                      <Input
-                        id="email"
-                        type="email"
-                        value={editedHospitalSettings.email}
-                        onChange={(e) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            email: e.target.value,
-                          })
-                        }
-                        required
-                      />
-                    </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="email">Email Address</Label>
+                        <Input
+                          id="email"
+                          type="email"
+                          value={editedHospitalSettings.email}
+                          onChange={(e) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              email: e.target.value,
+                            })
+                          }
+                          required
+                        />
+                      </div>
 
-                    <div className="space-y-2">
-                      <Label htmlFor="taxId">Tax ID</Label>
-                      <Input
-                        id="taxId"
-                        value={editedHospitalSettings.taxId}
-                        onChange={(e) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            taxId: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="taxId">Tax ID</Label>
+                        <Input
+                          id="taxId"
+                          value={editedHospitalSettings.taxId}
+                          onChange={(e) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              taxId: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
 
-                    {/* Replace the single consultation fee field with these three fields */}
-                    <div className="space-y-4">
-                      <h3 className="text-lg font-medium">Consultation Fees</h3>
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        <div className="space-y-2">
-                          <Label htmlFor="generalMedicineFee">
-                            General Medicine Fee (₦)
-                          </Label>
-                          <Input
-                            id="generalMedicineFee"
-                            type="number"
-                            value={editedHospitalSettings.generalMedicineFee}
-                            onChange={(e) =>
-                              setEditedHospitalSettings({
-                                ...editedHospitalSettings,
-                                generalMedicineFee: Number(e.target.value),
-                                consultationFee: Number(e.target.value), // Update legacy field for backward compatibility
-                              })
-                            }
-                            required
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <Label htmlFor="pediatricsFee">
-                            Pediatrics Fee (₦)
-                          </Label>
-                          <Input
-                            id="pediatricsFee"
-                            type="number"
-                            value={editedHospitalSettings.pediatricsFee}
-                            onChange={(e) =>
-                              setEditedHospitalSettings({
-                                ...editedHospitalSettings,
-                                pediatricsFee: Number(e.target.value),
-                              })
-                            }
-                            required
-                          />
-                        </div>
-                        <div className="space-y-2">
-                          <Label htmlFor="specialistFee">
-                            Specialist Fee (₦)
-                          </Label>
-                          <Input
-                            id="specialistFee"
-                            type="number"
-                            value={editedHospitalSettings.specialistFee}
-                            onChange={(e) =>
-                              setEditedHospitalSettings({
-                                ...editedHospitalSettings,
-                                specialistFee: Number(e.target.value),
-                              })
-                            }
-                            required
-                          />
+                      {/* Replace the single consultation fee field with these three fields */}
+                      <div className="space-y-4">
+                        <h3 className="text-lg font-medium">
+                          Consultation Fees
+                        </h3>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                          <div className="space-y-2">
+                            <Label htmlFor="generalMedicineFee">
+                              General Medicine Fee (₦)
+                            </Label>
+                            <Input
+                              id="generalMedicineFee"
+                              type="number"
+                              value={editedHospitalSettings.generalMedicineFee}
+                              onChange={(e) =>
+                                setEditedHospitalSettings({
+                                  ...editedHospitalSettings,
+                                  generalMedicineFee: Number(e.target.value),
+                                  consultationFee: Number(e.target.value), // Update legacy field for backward compatibility
+                                })
+                              }
+                              required
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="pediatricsFee">
+                              Pediatrics Fee (₦)
+                            </Label>
+                            <Input
+                              id="pediatricsFee"
+                              type="number"
+                              value={editedHospitalSettings.pediatricsFee}
+                              onChange={(e) =>
+                                setEditedHospitalSettings({
+                                  ...editedHospitalSettings,
+                                  pediatricsFee: Number(e.target.value),
+                                })
+                              }
+                              required
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="specialistFee">
+                              Specialist Fee (₦)
+                            </Label>
+                            <Input
+                              id="specialistFee"
+                              type="number"
+                              value={editedHospitalSettings.specialistFee}
+                              onChange={(e) =>
+                                setEditedHospitalSettings({
+                                  ...editedHospitalSettings,
+                                  specialistFee: Number(e.target.value),
+                                })
+                              }
+                              required
+                            />
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Add staff discount settings */}
-                    <div className="space-y-4">
-                      <h3 className="text-lg font-medium">Staff Benefits</h3>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <Label htmlFor="staffDiscount">
-                            Staff Discount (%)
-                          </Label>
-                          <Input
-                            id="staffDiscount"
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={editedHospitalSettings.staffDiscount}
-                            onChange={(e) =>
-                              setEditedHospitalSettings({
-                                ...editedHospitalSettings,
-                                staffDiscount: Number(e.target.value),
-                              })
-                            }
-                            required
-                          />
-                          <p className="text-sm text-muted-foreground">
-                            Discount percentage applied to staff members when
-                            they are patients
-                          </p>
+                      {/* Add staff discount settings */}
+                      <div className="space-y-4">
+                        <h3 className="text-lg font-medium">Staff Benefits</h3>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <Label htmlFor="staffDiscount">
+                              Staff Discount (%)
+                            </Label>
+                            <Input
+                              id="staffDiscount"
+                              type="number"
+                              min="0"
+                              max="100"
+                              value={editedHospitalSettings.staffDiscount}
+                              onChange={(e) =>
+                                setEditedHospitalSettings({
+                                  ...editedHospitalSettings,
+                                  staffDiscount: Number(e.target.value),
+                                })
+                              }
+                              required
+                            />
+                            <p className="text-sm text-muted-foreground">
+                              Discount percentage applied to staff members when
+                              they are patients
+                            </p>
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Remove or comment out this block
+                      {/* Remove or comment out this block
                     <div className="space-y-2">
                       <Label htmlFor="consultationFee">Default Consultation Fee (₦)</Label>
                       <Input
@@ -1308,169 +1403,173 @@ export default function SettingsPage() {
                       />
                     </div>
                     */}
-                  </div>
-
-                  <div className="space-y-4">
-                    <h3 className="text-lg font-medium">
-                      Appointment Settings
-                    </h3>
-
-                    <div className="space-y-4">
-                      <Label>Consultation Types</Label>
-                      <div className="space-y-2">
-                        {(editedHospitalSettings.consultationTypes || []).map(
-                          (type, index) => (
-                            <div
-                              key={index}
-                              className="flex items-center gap-2"
-                            >
-                              <Input
-                                placeholder="Value (e.g. initial)"
-                                value={type.value}
-                                onChange={(e) =>
-                                  handleConsultationTypeChange(
-                                    index,
-                                    "value",
-                                    e.target.value,
-                                  )
-                                }
-                                className="flex-1"
-                              />
-                              <Input
-                                placeholder="Label (e.g. Initial Consultation)"
-                                value={type.label}
-                                onChange={(e) =>
-                                  handleConsultationTypeChange(
-                                    index,
-                                    "label",
-                                    e.target.value,
-                                  )
-                                }
-                                className="flex-1"
-                              />
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                onClick={() =>
-                                  handleRemoveConsultationType(index)
-                                }
-                              >
-                                <X className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          ),
-                        )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handleAddConsultationType}
-                          className="w-full"
-                        >
-                          Add Consultation Type
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="timeSlots">Appointment Time Slots</Label>
-                      <Textarea
-                        id="timeSlots"
-                        placeholder="Enter time slots, one per line (e.g. 08:00 AM)"
-                        value={(
-                          editedHospitalSettings.appointmentTimeSlots || []
-                        ).join("\n")}
-                        onChange={(e) => handleTimeSlotsChange(e.target.value)}
-                        className="min-h-37.5"
-                      />
-                      <p className="text-sm text-muted-foreground">
-                        Enter one time slot per line (e.g. 08:00 AM)
-                      </p>
                     </div>
 
                     <div className="space-y-4">
-                      <Label>Appointment Types</Label>
-                      <div className="space-y-2">
-                        {(editedHospitalSettings.appointmentTypes || []).map(
-                          (type, index) => (
-                            <div
-                              key={index}
-                              className="flex items-center gap-2"
-                            >
-                              <Input
-                                placeholder="Value (e.g. consultation)"
-                                value={type.value}
-                                onChange={(e) =>
-                                  handleAppointmentTypeChange(
-                                    index,
-                                    "value",
-                                    e.target.value,
-                                  )
-                                }
-                                className="flex-1"
-                              />
-                              <Input
-                                placeholder="Label (e.g. Consultation)"
-                                value={type.label}
-                                onChange={(e) =>
-                                  handleAppointmentTypeChange(
-                                    index,
-                                    "label",
-                                    e.target.value,
-                                  )
-                                }
-                                className="flex-1"
-                              />
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                onClick={() =>
-                                  handleRemoveAppointmentType(index)
-                                }
+                      <h3 className="text-lg font-medium">
+                        Appointment Settings
+                      </h3>
+
+                      <div className="space-y-4">
+                        <Label>Consultation Types</Label>
+                        <div className="space-y-2">
+                          {(editedHospitalSettings.consultationTypes || []).map(
+                            (type, index) => (
+                              <div
+                                key={index}
+                                className="flex items-center gap-2"
                               >
-                                <X className="h-4 w-4" />
-                              </Button>
-                            </div>
-                          ),
-                        )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={handleAddAppointmentType}
-                          className="w-full"
-                        >
-                          Add Appointment Type
-                        </Button>
+                                <Input
+                                  placeholder="Value (e.g. initial)"
+                                  value={type.value}
+                                  onChange={(e) =>
+                                    handleConsultationTypeChange(
+                                      index,
+                                      "value",
+                                      e.target.value,
+                                    )
+                                  }
+                                  className="flex-1"
+                                />
+                                <Input
+                                  placeholder="Label (e.g. Initial Consultation)"
+                                  value={type.label}
+                                  onChange={(e) =>
+                                    handleConsultationTypeChange(
+                                      index,
+                                      "label",
+                                      e.target.value,
+                                    )
+                                  }
+                                  className="flex-1"
+                                />
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  onClick={() =>
+                                    handleRemoveConsultationType(index)
+                                  }
+                                >
+                                  <X className="h-4 w-4" />
+                                </Button>
+                              </div>
+                            ),
+                          )}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleAddConsultationType}
+                            className="w-full"
+                          >
+                            Add Consultation Type
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                  </div>
 
-                  <div className="space-y-4">
-                    <h3 className="text-lg font-medium">System Settings</h3>
-
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <Label htmlFor="autoBackup">
-                          Automatic Daily Backup
+                      <div className="space-y-2">
+                        <Label htmlFor="timeSlots">
+                          Appointment Time Slots
                         </Label>
+                        <Textarea
+                          id="timeSlots"
+                          placeholder="Enter time slots, one per line (e.g. 08:00 AM)"
+                          value={(
+                            editedHospitalSettings.appointmentTimeSlots || []
+                          ).join("\n")}
+                          onChange={(e) =>
+                            handleTimeSlotsChange(e.target.value)
+                          }
+                          className="min-h-37.5"
+                        />
                         <p className="text-sm text-muted-foreground">
-                          Automatically backup the system database daily
+                          Enter one time slot per line (e.g. 08:00 AM)
                         </p>
                       </div>
-                      <Switch
-                        id="autoBackup"
-                        checked={editedHospitalSettings.autoBackup}
-                        onCheckedChange={(checked) =>
-                          setEditedHospitalSettings({
-                            ...editedHospitalSettings,
-                            autoBackup: checked,
-                          })
-                        }
-                      />
+
+                      <div className="space-y-4">
+                        <Label>Appointment Types</Label>
+                        <div className="space-y-2">
+                          {(editedHospitalSettings.appointmentTypes || []).map(
+                            (type, index) => (
+                              <div
+                                key={index}
+                                className="flex items-center gap-2"
+                              >
+                                <Input
+                                  placeholder="Value (e.g. consultation)"
+                                  value={type.value}
+                                  onChange={(e) =>
+                                    handleAppointmentTypeChange(
+                                      index,
+                                      "value",
+                                      e.target.value,
+                                    )
+                                  }
+                                  className="flex-1"
+                                />
+                                <Input
+                                  placeholder="Label (e.g. Consultation)"
+                                  value={type.label}
+                                  onChange={(e) =>
+                                    handleAppointmentTypeChange(
+                                      index,
+                                      "label",
+                                      e.target.value,
+                                    )
+                                  }
+                                  className="flex-1"
+                                />
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  onClick={() =>
+                                    handleRemoveAppointmentType(index)
+                                  }
+                                >
+                                  <X className="h-4 w-4" />
+                                </Button>
+                              </div>
+                            ),
+                          )}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={handleAddAppointmentType}
+                            className="w-full"
+                          >
+                            Add Appointment Type
+                          </Button>
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="flex items-center justify-between">
+                    <div className="space-y-4">
+                      <h3 className="text-lg font-medium">System Settings</h3>
+
+                      <div className="flex items-center justify-between">
+                        <div className="space-y-0.5">
+                          <Label htmlFor="autoBackup">
+                            Automatic Daily Backup
+                          </Label>
+                          <p className="text-sm text-muted-foreground">
+                            Automatically backup the system database daily
+                          </p>
+                        </div>
+                        <Switch
+                          id="autoBackup"
+                          checked={editedHospitalSettings.autoBackup}
+                          onCheckedChange={(checked) =>
+                            setEditedHospitalSettings({
+                              ...editedHospitalSettings,
+                              autoBackup: checked,
+                            })
+                          }
+                        />
+                      </div>
+
+                      {/* <div className="flex items-center justify-between">
                       <div className="space-y-0.5">
                         <Label htmlFor="emailNotifications">
                           Email Notifications
@@ -1489,12 +1588,16 @@ export default function SettingsPage() {
                           })
                         }
                       />
+                    </div> */}
                     </div>
-                  </div>
 
-                  <Button type="submit" disabled={isSubmitting}>
-                    {isSubmitting ? "Saving Settings..." : "Save Settings"}
-                  </Button>
+                    <Button type="submit" disabled={isSubmitting}>
+                      {isSubmitting && (
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      )}
+                      {isSubmitting ? "Saving Settings..." : "Save Settings"}
+                    </Button>
+                  </fieldset>
                 </form>
               </CardContent>
             </Card>
@@ -1519,7 +1622,9 @@ export default function SettingsPage() {
             />
             <CommandList>
               <CommandEmpty>
-                {staffSearchQuery.trim().length < 3 ? "Type at least 3 characters to search." : "No staff members found."}
+                {staffSearchQuery.trim().length < 3
+                  ? "Type at least 3 characters to search."
+                  : "No staff members found."}
               </CommandEmpty>
               <CommandGroup heading="Active Staff">
                 {staffSearchResults.map((staffMember) => (

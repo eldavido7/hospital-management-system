@@ -12,7 +12,7 @@ import { writeAudit } from "@/lib/server/audit";
 const createStaffSchema = z.object({
   name: z.string().trim().min(1).max(160),
   username: z.string().trim().min(3).max(80).regex(/^[a-zA-Z0-9._-]+$/),
-  password: z.string().min(12).max(200),
+  password: z.string().min(6).max(200),
   role: z.enum(staffRoles),
   email: z.email().max(254),
   phone: z.string().trim().max(40).optional().or(z.literal("")),

@@ -8,6 +8,7 @@ import { authorizeMedicationOrder } from "@/lib/server/pharmacy";
 const authorizationSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   reason: z.string().trim().min(1).max(1000),
+  itemIds: z.array(z.string().trim().min(1)).min(1).max(100),
 });
 
 type Context = { params: Promise<{ orderNumber: string }> };

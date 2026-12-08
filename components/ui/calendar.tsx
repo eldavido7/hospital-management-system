@@ -223,16 +223,16 @@ export function Calendar({
           <button
             key={`prev-${i}`}
             className={`
-              h-10 w-10 rounded-full text-gray-400 hover:bg-gray-100
-              ${isDateSelected(i, prevMonth, prevYear) ? "bg-blue-100" : ""}
+              inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent
+              ${isDateSelected(i, prevMonth, prevYear) ? "bg-primary/15 text-primary" : ""}
               ${
                 isRangeStart(i, prevMonth, prevYear)
-                  ? "bg-blue-600 text-white"
+                  ? "bg-primary text-primary-foreground"
                   : ""
               }
               ${
                 isRangeEnd(i, prevMonth, prevYear)
-                  ? "bg-blue-600 text-white"
+                  ? "bg-primary text-primary-foreground"
                   : ""
               }
             `}
@@ -264,16 +264,16 @@ export function Calendar({
         <button
           key={`current-${i}`}
           className={`
-            h-10 w-10 rounded-full flex items-center justify-center text-sm font-medium transition-colors
-            ${isToday(i, month, year) ? "border border-blue-400" : ""}
+          h-9 w-9 rounded-full flex items-center justify-center text-sm font-medium transition-colors
+            ${isToday(i, month, year) ? "border border-primary" : ""}
             ${
               isStart || isEnd
-                ? "bg-blue-600 text-white hover:bg-blue-700"
+                ? "bg-primary text-primary-foreground hover:bg-primary/90"
                 : isSelected
-                ? "bg-blue-100 text-blue-900 hover:bg-blue-200"
+                ? "bg-primary/15 text-primary hover:bg-primary/25"
                 : disabled
-                ? "text-gray-300 cursor-not-allowed"
-                : "text-gray-700 hover:bg-gray-100"
+                ? "text-muted-foreground/50 cursor-not-allowed"
+                : "text-foreground hover:bg-accent"
             }
           `}
           onClick={() => handleSelectDate(i, month, year)}
@@ -294,16 +294,16 @@ export function Calendar({
           <button
             key={`next-${i}`}
             className={`
-              h-10 w-10 rounded-full text-gray-400 hover:bg-gray-100
-              ${isDateSelected(i, nextMonth, nextYear) ? "bg-blue-100" : ""}
+              inline-flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground hover:bg-accent
+              ${isDateSelected(i, nextMonth, nextYear) ? "bg-primary/15 text-primary" : ""}
               ${
                 isRangeStart(i, nextMonth, nextYear)
-                  ? "bg-blue-600 text-white"
+                  ? "bg-primary text-primary-foreground"
                   : ""
               }
               ${
                 isRangeEnd(i, nextMonth, nextYear)
-                  ? "bg-blue-600 text-white"
+                  ? "bg-primary text-primary-foreground"
                   : ""
               }
             `}
@@ -326,7 +326,7 @@ export function Calendar({
     return (
       <div className="calendar-month">
         <div className="text-center mb-4">
-          <h2 className="font-semibold text-gray-800">
+          <h2 className="font-semibold text-foreground">
             {MONTHS[month]} {year}
           </h2>
         </div>
@@ -336,7 +336,7 @@ export function Calendar({
           {DAYS.map((day) => (
             <div
               key={day}
-              className="h-10 flex items-center justify-center text-xs font-medium text-gray-500"
+              className="h-9 w-9 flex items-center justify-center text-xs font-medium text-muted-foreground"
             >
               {day}
             </div>
@@ -351,24 +351,28 @@ export function Calendar({
 
   return (
     <div
-      className={`bg-white rounded-xl shadow-lg p-4 select-none ${className}`}
+      className={`w-full rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg select-none ${className}`}
     >
       {/* Calendar header */}
       <div className="flex items-center justify-between mb-4">
         <button
-          className="p-2 rounded-full hover:bg-gray-100 transition-colors"
+          type="button"
+          className="p-2 rounded-full hover:bg-accent transition-colors"
           onClick={goToPrevMonth}
           title="previous month"
+          aria-label="Previous month"
         >
-          <ChevronLeft size={20} className="text-gray-600" />
+          <ChevronLeft size={20} className="text-muted-foreground" />
         </button>
 
         <button
-          className="p-2 rounded-full hover:bg-gray-100 transition-colors"
+          type="button"
+          className="p-2 rounded-full hover:bg-accent transition-colors"
           onClick={goToNextMonth}
           title="next month"
+          aria-label="Next month"
         >
-          <ChevronRight size={20} className="text-gray-600" />
+          <ChevronRight size={20} className="text-muted-foreground" />
         </button>
       </div>
 
@@ -386,7 +390,8 @@ export function Calendar({
       {/* Today button */}
       <div className="mt-4 flex justify-center">
         <button
-          className="px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+          type="button"
+          className="px-4 py-2 text-sm font-medium text-primary hover:bg-accent rounded-lg transition-colors"
           onClick={() => {
             const today = new Date();
             setCurrentDate(startOfMonth(today));
@@ -452,23 +457,23 @@ export function DatePicker({
   }, []);
 
   return (
-    <div className={`relative ${className}`} ref={containerRef}>
+    <div className={`relative min-w-0 ${className}`} ref={containerRef}>
       <div
-        className="flex items-center border border-gray-300 rounded-lg bg-white cursor-pointer hover:border-blue-400 transition-colors"
+        className="flex min-w-0 items-center rounded-lg border border-border bg-background px-2 hover:border-primary transition-colors"
         onClick={() => setIsOpen(!isOpen)}
       >
-        <CalendarIcon size={18} className="text-gray-500 mr-2" />
+        <CalendarIcon size={18} className="text-muted-foreground mr-2" />
         <input
           type="text"
           readOnly
           placeholder={placeholder}
           value={formatDate(selectedDate)}
-          className="flex-grow outline-none text-gray-700 placeholder-gray-400"
+          className="min-w-0 flex-grow bg-transparent py-2 text-foreground placeholder:text-muted-foreground outline-none"
         />
       </div>
 
       {isOpen && (
-        <div className="absolute z-10 mt-1 w-72">
+        <div className="absolute z-10 mt-1 w-80 max-w-[calc(100vw-1rem)]">
           <Calendar
             mode="single"
             selected={selectedDate}

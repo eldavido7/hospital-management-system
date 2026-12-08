@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ClipboardList, UserRound } from "lucide-react";
+import { ClipboardList, Loader2, RefreshCw, UserRound } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,6 +40,16 @@ export default function VitalsPage() {
   const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
   const [vitals, setVitals] = useState(emptyVitals);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingReviews, setPendingReviews] = useState<Record<string, boolean>>({});
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const pageSize = 5;
+  const [queuePage, setQueuePage] = useState(1);
+  const [vaccinationPage, setVaccinationPage] = useState(1);
+  const visibleVisits = visits.slice((queuePage - 1) * pageSize, queuePage * pageSize);
+  const visibleVaccinationOrders = vaccinationOrders.slice(
+    (vaccinationPage - 1) * pageSize,
+    vaccinationPage * pageSize,
+  );
 
   useEffect(() => {
     void loadQueue("vitals").catch(() => undefined);
@@ -90,6 +101,7 @@ export default function VitalsPage() {
   }
 
   async function submitVaccinationReview(orderNumber: string, decision: "approve" | "deny") {
+    setPendingReviews((current) => ({ ...current, [orderNumber]: true }));
     try {
       await reviewVaccination({
         orderNumber,
@@ -105,6 +117,23 @@ export default function VitalsPage() {
         description: reviewError instanceof Error ? reviewError.message : "Please review the required details.",
         variant: "destructive",
       });
+    } finally {
+      setPendingReviews((current) => ({ ...current, [orderNumber]: false }));
+    }
+  }
+
+  async function refreshQueue() {
+    setIsRefreshing(true);
+    try {
+      await Promise.all([loadQueue("vitals", true), loadVaccinations("awaiting_review", true)]);
+    } catch (refreshError) {
+      toast({
+        title: "Unable to refresh queue",
+        description: refreshError instanceof Error ? refreshError.message : "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsRefreshing(false);
     }
   }
 
@@ -127,8 +156,9 @@ export default function VitalsPage() {
               {error ? (
                 <div className="space-y-2 text-sm text-destructive">
                   <p>{error}</p>
-                  <Button variant="outline" size="sm" onClick={() => void loadQueue("vitals", true).catch(() => undefined)}>
-                    Retry
+                  <Button variant="outline" size="sm" disabled={isRefreshing || isLoading} onClick={() => void refreshQueue()}>
+                    {isRefreshing || isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                    {isRefreshing || isLoading ? "Refreshing..." : "Retry"}
                   </Button>
                 </div>
               ) : null}
@@ -138,7 +168,7 @@ export default function VitalsPage() {
                   <p>No patients are waiting for vitals.</p>
                 </div>
               ) : null}
-              {visits.map((visit) => (
+              {visibleVisits.map((visit) => (
                 <button
                   key={visit.id}
                   type="button"
@@ -162,6 +192,7 @@ export default function VitalsPage() {
                   <p className="mt-1 line-clamp-2 text-sm">{visit.presentingComplaints || "Consultation"}</p>
                 </button>
               ))}
+              <PaginationControls page={queuePage} pageSize={pageSize} totalItems={visits.length} onPageChange={setQueuePage} />
             </CardContent>
           </Card>
 
@@ -183,31 +214,31 @@ export default function VitalsPage() {
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                     <div className="space-y-2">
                       <Label htmlFor="bloodPressure">Blood Pressure (mmHg) *</Label>
-                      <Input id="bloodPressure" required placeholder="120/80" value={vitals.bloodPressure} onChange={(event) => updateVital("bloodPressure", event.target.value)} />
+                      <Input id="bloodPressure" required disabled={isSubmitting} placeholder="120/80" value={vitals.bloodPressure} onChange={(event) => updateVital("bloodPressure", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="temperature">Temperature (°C) *</Label>
-                      <Input id="temperature" required type="number" step="0.1" min="25" max="45" placeholder="36.8" value={vitals.temperature} onChange={(event) => updateVital("temperature", event.target.value)} />
+                      <Input id="temperature" required disabled={isSubmitting} type="number" step="0.1" min="25" max="45" placeholder="36.8" value={vitals.temperature} onChange={(event) => updateVital("temperature", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="heartRate">Heart Rate (bpm) *</Label>
-                      <Input id="heartRate" required type="number" min="20" max="250" placeholder="72" value={vitals.heartRate} onChange={(event) => updateVital("heartRate", event.target.value)} />
+                      <Input id="heartRate" required disabled={isSubmitting} type="number" min="20" max="250" placeholder="72" value={vitals.heartRate} onChange={(event) => updateVital("heartRate", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="respiratoryRate">Respiratory Rate (rpm)</Label>
-                      <Input id="respiratoryRate" type="number" min="4" max="80" placeholder="16" value={vitals.respiratoryRate} onChange={(event) => updateVital("respiratoryRate", event.target.value)} />
+                      <Input id="respiratoryRate" disabled={isSubmitting} type="number" min="4" max="80" placeholder="16" value={vitals.respiratoryRate} onChange={(event) => updateVital("respiratoryRate", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="oxygenSaturation">Oxygen Saturation (%)</Label>
-                      <Input id="oxygenSaturation" type="number" min="0" max="100" step="0.1" placeholder="98" value={vitals.oxygenSaturation} onChange={(event) => updateVital("oxygenSaturation", event.target.value)} />
+                      <Input id="oxygenSaturation" disabled={isSubmitting} type="number" min="0" max="100" step="0.1" placeholder="98" value={vitals.oxygenSaturation} onChange={(event) => updateVital("oxygenSaturation", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="weight">Weight (kg)</Label>
-                      <Input id="weight" type="number" min="0.1" max="500" step="0.1" placeholder="70" value={vitals.weight} onChange={(event) => updateVital("weight", event.target.value)} />
+                      <Input id="weight" disabled={isSubmitting} type="number" min="0.1" max="500" step="0.1" placeholder="70" value={vitals.weight} onChange={(event) => updateVital("weight", event.target.value)} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="height">Height (cm)</Label>
-                      <Input id="height" type="number" min="1" max="300" step="0.1" placeholder="170" value={vitals.height} onChange={(event) => updateVital("height", event.target.value)} />
+                      <Input id="height" disabled={isSubmitting} type="number" min="1" max="300" step="0.1" placeholder="170" value={vitals.height} onChange={(event) => updateVital("height", event.target.value)} />
                     </div>
                   </div>
 
@@ -221,6 +252,7 @@ export default function VitalsPage() {
                       Cancel
                     </Button>
                     <Button type="submit" disabled={isSubmitting}>
+                      {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                       {isSubmitting ? "Saving…" : "Record Vitals"}
                     </Button>
                   </div>
@@ -236,7 +268,7 @@ export default function VitalsPage() {
             <CardDescription>Eligibility exceptions require a recorded clinical override reason. Approved appointments still require payment or HMO authorization before administration.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {vaccinationOrders.map((order) => (
+            {visibleVaccinationOrders.map((order) => (
               <article key={order.id} className="space-y-3 rounded-md border p-4">
                 <div className="flex flex-wrap justify-between gap-2">
                   <div>
@@ -248,18 +280,19 @@ export default function VitalsPage() {
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
                   <Label>Clinical note / denial reason
-                    <Input value={vaccinationReasons[order.id] ?? ""} onChange={(event) => setVaccinationReasons((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Optional clinical note" />
+                    <Input disabled={pendingReviews[order.id]} value={vaccinationReasons[order.id] ?? ""} onChange={(event) => setVaccinationReasons((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Optional clinical note" />
                   </Label>
                   {order.eligibilityIssue ? <Label>Eligibility override reason
-                    <Input required value={eligibilityOverrides[order.id] ?? ""} onChange={(event) => setEligibilityOverrides((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Clinical justification required" />
+                    <Input required disabled={pendingReviews[order.id]} value={eligibilityOverrides[order.id] ?? ""} onChange={(event) => setEligibilityOverrides((current) => ({ ...current, [order.id]: event.target.value }))} placeholder="Clinical justification required" />
                   </Label> : null}
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" onClick={() => void submitVaccinationReview(order.id, "approve")}>Approve</Button>
-                  <Button size="sm" variant="destructive" disabled={!vaccinationReasons[order.id]?.trim()} onClick={() => void submitVaccinationReview(order.id, "deny")}>Deny</Button>
+                  <Button size="sm" disabled={pendingReviews[order.id]} onClick={() => void submitVaccinationReview(order.id, "approve")}>{pendingReviews[order.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingReviews[order.id] ? "Saving..." : "Approve"}</Button>
+                  <Button size="sm" variant="destructive" disabled={pendingReviews[order.id] || !vaccinationReasons[order.id]?.trim()} onClick={() => void submitVaccinationReview(order.id, "deny")}>{pendingReviews[order.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingReviews[order.id] ? "Saving..." : "Deny"}</Button>
                 </div>
               </article>
             ))}
+            <PaginationControls page={vaccinationPage} pageSize={pageSize} totalItems={vaccinationOrders.length} onPageChange={setVaccinationPage} />
             {vaccinationOrders.length === 0 ? <p className="py-4 text-center text-muted-foreground">No vaccinations are waiting for clinical review.</p> : null}
           </CardContent>
         </Card>
