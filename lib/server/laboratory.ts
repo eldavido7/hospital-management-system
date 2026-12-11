@@ -36,6 +36,7 @@ export const labRequestInclude = {
       doctor: { select: { staffCode: true, name: true } },
     },
   },
+  admission: { select: { admissionNumber: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } } },
   originalHmoRequest: { select: { requestNumber: true } },
   requestedBy: { select: { staffCode: true, name: true } },
   patientPayConsentBy: { select: { staffCode: true, name: true } },
@@ -170,6 +171,9 @@ export function toLabRequestDto(request: LabRequestRecord) {
     patientType: request.patient.patientType,
     hmoProvider: request.patient.hmoProvider?.name ?? request.patient.hmoProviderLabel ?? undefined,
     visitId: request.visit?.visitNumber,
+    admissionNumber: request.admission?.admissionNumber,
+    admissionWard: request.admission?.bed.ward.name,
+    admissionBed: request.admission?.bed.bedNumber,
     originalHmoRequestId: request.originalHmoRequest?.requestNumber,
     doctorId: request.visit?.doctor?.staffCode,
     doctorName: request.visit?.doctor?.name ?? request.requestedBy.name,
@@ -385,6 +389,7 @@ export async function createLabRequest(
   input: {
     patientNumber: string;
     visitNumber?: string;
+    admissionNumber?: string;
     testIds: string[];
     notes?: string;
     idempotencyKey: string;
@@ -981,6 +986,7 @@ export async function createLabRequestInTransaction(
   input: {
     patientNumber: string;
     visitNumber?: string;
+    admissionNumber?: string;
     testIds: string[];
     notes?: string;
     actorId: string;
@@ -998,6 +1004,7 @@ export async function createLabRequestInTransaction(
   const signature = JSON.stringify({
     patientNumber: input.patientNumber,
     visitNumber: input.visitNumber ?? null,
+    admissionNumber: input.admissionNumber ?? null,
     testIds: [...testIds].sort(),
     notes: input.notes?.trim() ?? "",
     originalHmoRequestId: input.originalHmoRequestId ?? null,
@@ -1011,6 +1018,7 @@ export async function createLabRequestInTransaction(
       const previousSignature = JSON.stringify({
         patientNumber: previous.patient.patientNumber,
         visitNumber: previous.visit?.visitNumber ?? null,
+        admissionNumber: previous.admission?.admissionNumber ?? null,
         testIds: previous.items.map((item) => item.labTest.testCode).sort(),
         notes: previous.notes,
         originalHmoRequestId: previous.originalHmoRequest?.requestNumber ?? null,
@@ -1028,6 +1036,18 @@ export async function createLabRequestInTransaction(
   });
   if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
   const patientPayConsentReason = input.patientPayConsentReason?.trim();
+  const admission = input.admissionNumber
+    ? await tx.admission.findUnique({
+        where: { admissionNumber: input.admissionNumber },
+        select: { id: true, patientId: true, visitId: true, billId: true, status: true },
+      })
+    : null;
+  if (input.admissionNumber && (!admission || admission.patientId !== patient.id)) {
+    throw new ApiError(404, "Inpatient admission not found for this patient.", "ADMISSION_NOT_FOUND");
+  }
+  if (admission && !["admitted", "discharge_initiated"].includes(admission.status)) {
+    throw new ApiError(409, "Laboratory orders require an active admission.", "INVALID_ADMISSION_STATE");
+  }
   const visit = input.visitNumber
     ? await tx.visit.findFirst({
         where: { visitNumber: input.visitNumber, patientId: patient.id },
@@ -1062,7 +1082,7 @@ export async function createLabRequestInTransaction(
   if (input.hmoPatientPayConsent && (!isHmoPatient || !patientPayConsentReason)) {
     throw new ApiError(400, "HMO patient-pay conversion requires documented consent and a reason.", "HMO_PATIENT_PAY_CONSENT_REQUIRED");
   }
-  const hmo = paymentMode === "hmo" && !input.hmoPatientPayConsent;
+  const hmo = paymentMode === "hmo" && !input.hmoPatientPayConsent && !admission;
   const consentAt = input.hmoPatientPayConsent ? new Date() : visit?.patientPayConsentAt;
   const consentById = input.hmoPatientPayConsent ? input.actorId : visit?.patientPayConsentById;
   const consentReason = input.hmoPatientPayConsent ? patientPayConsentReason : visit?.patientPayConsentReason;
@@ -1071,9 +1091,10 @@ export async function createLabRequestInTransaction(
       requestNumber: newLabRequestNumber(),
       patientId: patient.id,
       visitId: visit?.id,
+      admissionId: admission?.id,
       originalHmoRequestId: input.originalHmoRequestId,
       requestedById: input.actorId,
-      status: hmo ? "awaiting_authorization" : "awaiting_payment",
+      status: admission ? "authorized" : hmo ? "awaiting_authorization" : "awaiting_payment",
       ...(consentAt
         ? {
             patientPayConsentAt: consentAt,
@@ -1104,7 +1125,30 @@ export async function createLabRequestInTransaction(
     },
   });
 
-  if (!hmo) {
+  if (admission) {
+    const items = await tx.labRequestItem.findMany({
+      where: { labRequestId: request.id },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, nameSnapshot: true, priceSnapshot: true },
+    });
+    const subtotal = money(items.reduce((sum, item) => sum.add(item.priceSnapshot), new Prisma.Decimal(0)));
+    if (!admission.billId) throw new ApiError(409, "The admission does not have a linked bill.", "INPATIENT_BILL_NOT_FOUND");
+    await tx.billItem.createMany({
+      data: items.map((item) => ({
+        billId: admission.billId!,
+        description: item.nameSnapshot,
+        quantity: 1,
+        unitPrice: item.priceSnapshot,
+        lineTotal: item.priceSnapshot,
+        sourceDepartment: "laboratory",
+        sourceId: item.id,
+      })),
+    });
+    await tx.bill.update({
+      where: { id: admission.billId },
+      data: { subtotal: { increment: subtotal }, total: { increment: subtotal } },
+    });
+  } else if (!hmo) {
     const items = await tx.labRequestItem.findMany({
       where: { labRequestId: request.id },
       orderBy: { createdAt: "asc" },
@@ -1149,6 +1193,7 @@ export async function createLabRequestInTransaction(
       requestNumber: request.requestNumber,
       patientNumber: input.patientNumber,
       visitNumber: input.visitNumber ?? null,
+      admissionNumber: input.admissionNumber ?? null,
       tests: testIds,
     },
   }, tx);

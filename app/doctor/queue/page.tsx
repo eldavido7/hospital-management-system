@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
+import OrderAdmissionDialog from "@/components/order-admission-dialog";
 import { useClinicalStore } from "@/lib/client/stores/clinical-store";
 import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
 
@@ -525,6 +526,7 @@ export default function DoctorQueuePage() {
                     ) : null}
 
                     <div className="flex flex-wrap justify-end gap-2">
+                      <OrderAdmissionDialog patientId={activeVisit.patient.id} patientName={activeVisit.patient.name} visitNumber={activeVisit.id} />
                       <Button type="button" disabled={isSubmitting || !canEditConsultation} onClick={() => void submitConsultation(consultationAction)}>
                         {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
                         {isSubmitting

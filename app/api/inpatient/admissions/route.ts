@@ -12,6 +12,15 @@ const admitSchema = z.object({
   visitNumber: z.string().trim().max(100).optional(),
   diagnosis: z.string().trim().min(1).max(5000),
   notes: z.string().trim().max(5000).optional(),
+  depositAmount: z.number().finite().nonnegative().optional(),
+  emergencyBypassReason: z.string().trim().max(1000).optional(),
+  hmoPreAuthCode: z.string().trim().max(100).optional(),
+  hmoApprovedTier: z.string().trim().max(100).optional(),
+  hmoApprovedDays: z.number().int().positive().optional(),
+  hmoAuthorizationReason: z.string().trim().max(1000).optional(),
+  patientPayConsent: z.boolean().optional(),
+  patientPayConsentReason: z.string().trim().max(1000).optional(),
+  requestNumber: z.string().trim().max(100).optional(),
   idempotencyKey: z.uuid(),
 });
 

@@ -38,6 +38,9 @@ export type InventoryProduct = {
 export type PharmacyPrescription = {
   prescriptionId: string;
   visitNumber: string;
+  admissionNumber?: string;
+  admissionWard?: string;
+  admissionBed?: string;
   date: string;
   doctorName: string;
   patient: {
@@ -54,6 +57,9 @@ export type MedicationOrder = {
   status: "awaiting_payment" | "awaiting_authorization" | "authorization_denied" | "authorized" | "in_progress" | "partially_fulfilled" | "completed" | "cancelled";
   patient: { id: string; name: string; type: "cash" | "hmo"; hmoProvider?: string };
   visitNumber: string;
+  admissionNumber?: string;
+  admissionWard?: string;
+  admissionBed?: string;
   visitStatus: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
   doctorName: string;
   prescription: Array<{ medication: string; instructions: string }>;
@@ -127,7 +133,7 @@ type PharmacyStore = {
   deactivateProduct: (code: string) => Promise<void>;
   receiveStock: (input: { productCode: string; batchNumber: string; expiresAt?: string; quantity: number; reason: string }) => Promise<void>;
   adjustStock: (input: { productCode: string; batchNumber: string; type: "return" | "wastage" | "adjustment"; quantity: number; reason: string }) => Promise<void>;
-  createOrder: (input: { visitNumber: string; visitPrescriptionId: string; items: Array<{ productId: string; quantity: number; dosesOrdered?: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string; bundleForProductId?: string; consumableRole?: "syringe" | "water_for_injection" | "cannula" }> }) => Promise<MedicationOrder>;
+  createOrder: (input: { visitNumber: string; admissionNumber?: string; visitPrescriptionId: string; items: Array<{ productId: string; quantity: number; dosesOrdered?: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string; bundleForProductId?: string; consumableRole?: "syringe" | "water_for_injection" | "cannula" }> }) => Promise<MedicationOrder>;
   startOrder: (orderNumber: string) => Promise<MedicationOrder>;
   fulfillItem: (input: { orderNumber: string; itemId: string; quantity: number; doses?: number; dose?: string; route?: string; site?: string; notes?: string }) => Promise<MedicationOrder>;
   authorizeOrder: (orderNumber: string, decision: "approve" | "reject", reason: string, itemIds: string[]) => Promise<MedicationOrder>;

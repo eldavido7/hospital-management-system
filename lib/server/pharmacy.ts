@@ -37,6 +37,7 @@ export const medicationOrderInclude = {
       doctor: { select: { name: true, staffCode: true } },
     },
   },
+  admission: { select: { admissionNumber: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } } },
   visitPrescription: {
     select: {
       id: true,
@@ -98,6 +99,9 @@ function orderDto(order: MedicationOrderRecord) {
       hmoProvider: order.patient.hmoProvider?.name ?? order.patient.hmoProviderLabel ?? undefined,
     },
     visitNumber: order.visit.visitNumber,
+    admissionNumber: order.admission?.admissionNumber,
+    admissionWard: order.admission?.bed.ward.name,
+    admissionBed: order.admission?.bed.bedNumber,
     visitStatus: order.visit.status,
     doctorName: order.visit.doctor?.name ?? "",
     prescription: order.visitPrescription?.items ?? [],
@@ -299,6 +303,7 @@ export async function createMedicationOrder(
   actor: AuthenticatedUser,
   input: {
     visitNumber: string;
+    admissionNumber?: string;
     visitPrescriptionId: string;
     items: Array<{
       productId: string;
@@ -317,6 +322,7 @@ export async function createMedicationOrder(
 ) {
   const signature = JSON.stringify({
     visitNumber: input.visitNumber,
+    admissionNumber: input.admissionNumber ?? null,
     visitPrescriptionId: input.visitPrescriptionId,
     items: input.items.map((item) => ({
       productId: item.productId,
@@ -348,6 +354,18 @@ export async function createMedicationOrder(
       include: { patient: true },
     });
     if (!visit || visit.patient.archivedAt) throw new ApiError(404, "Encounter not found.", "VISIT_NOT_FOUND");
+    const admission = input.admissionNumber
+      ? await tx.admission.findUnique({
+          where: { admissionNumber: input.admissionNumber },
+          select: { id: true, patientId: true, visitId: true, billId: true, status: true },
+        })
+      : null;
+    if (input.admissionNumber && (!admission || admission.patientId !== visit.patientId || admission.visitId !== visit.id)) {
+      throw new ApiError(404, "Inpatient admission not found for this encounter.", "ADMISSION_NOT_FOUND");
+    }
+    if (admission && !["admitted", "discharge_initiated"].includes(admission.status)) {
+      throw new ApiError(409, "Inpatient medication orders require an active admission.", "INVALID_ADMISSION_STATE");
+    }
     if (visit.status !== "in_progress" && visit.status !== "ongoing_treatment" && visit.status !== "completed") {
       throw new ApiError(409, "Medication orders require a saved doctor encounter.", "VISIT_NOT_READY_FOR_PRESCRIPTION");
     }
@@ -445,7 +463,8 @@ export async function createMedicationOrder(
         visitId: visit.id,
         visitPrescriptionId: prescription.id,
         createdById: actor.id,
-        status: paymentMode === "cash" ? "awaiting_payment" : "awaiting_authorization",
+        status: admission ? "authorized" : paymentMode === "cash" ? "awaiting_payment" : "awaiting_authorization",
+        admissionId: admission?.id,
         patientPayConsentAt: visit.patientPayConsentAt,
         patientPayConsentById: visit.patientPayConsentById,
         patientPayConsentReason: visit.patientPayConsentReason,
@@ -475,7 +494,7 @@ export async function createMedicationOrder(
           notes: item.notes?.trim() ?? "",
           bundleRole: item.consumableRole,
           bundleForItemId: parent?.id,
-          authorizationStatus: paymentMode === "hmo" ? "pending" : "not_required",
+          authorizationStatus: admission || paymentMode !== "hmo" ? "not_required" : "pending",
         },
       });
       createdItems.push({ id: created.id, productCode: product.code });
@@ -490,34 +509,54 @@ export async function createMedicationOrder(
       (total, { item, product }) => total.add(product.price.mul(item.quantity)),
       new Prisma.Decimal(0),
     ));
-    const billNumber = await nextBillNumber(tx);
-    const bill = await tx.bill.create({
-      data: {
-        billNumber,
-        patientId: visit.patientId,
-        visitId: visit.id,
-        sourceKey: `pharmacy:${order.id}`,
-        type: "pharmacy",
-        status: paymentMode === "cash" ? "pending" : "hmo_pending",
-        patientPayConsentAt: visit.patientPayConsentAt,
-        patientPayConsentById: visit.patientPayConsentById,
-        patientPayConsentReason: visit.patientPayConsentReason,
-        subtotal,
-        total: subtotal,
-        createdById: actor.id,
-        items: {
+    let billNumber: string | undefined;
+    if (admission) {
+      if (!admission.billId) throw new ApiError(409, "The admission does not have a linked bill.", "INPATIENT_BILL_NOT_FOUND");
+      await tx.billItem.createMany({
+        data: orderedItemProducts.map(({ item, product }, index) => ({
+          billId: admission.billId!,
+          description: `${product.code} - ${product.name}${item.dosage?.trim() ? ` ${item.dosage.trim()}` : ""}${item.consumableRole ? ` (${item.consumableRole.replaceAll("_", " ")})` : ""}`,
+          quantity: new Prisma.Decimal(item.quantity),
+          unitPrice: product.price,
+          lineTotal: money(product.price.mul(item.quantity)),
+          sourceDepartment: product.form.toLowerCase() === "injection" ? "injection_room" : "pharmacy",
+          sourceId: createdItems[index].id,
+        })),
+      });
+      await tx.bill.update({
+        where: { id: admission.billId },
+        data: { subtotal: { increment: subtotal }, total: { increment: subtotal } },
+      });
+    } else {
+      billNumber = await nextBillNumber(tx);
+      const bill = await tx.bill.create({
+        data: {
+          billNumber,
+          patientId: visit.patientId,
+          visitId: visit.id,
+          sourceKey: `pharmacy:${order.id}`,
+          type: "pharmacy",
+          status: paymentMode === "cash" ? "pending" : "hmo_pending",
+          patientPayConsentAt: visit.patientPayConsentAt,
+          patientPayConsentById: visit.patientPayConsentById,
+          patientPayConsentReason: visit.patientPayConsentReason,
+          subtotal,
+          total: subtotal,
+          createdById: actor.id,
+          items: {
             create: orderedItemProducts.map(({ item, product }, index) => ({
-            description: `${product.code} - ${product.name}${item.dosage?.trim() ? ` ${item.dosage.trim()}` : ""}${item.consumableRole ? ` (${item.consumableRole.replaceAll("_", " ")})` : ""}`,
-            quantity: new Prisma.Decimal(item.quantity),
-            unitPrice: product.price,
-            lineTotal: money(product.price.mul(item.quantity)),
-            sourceDepartment: product.form.toLowerCase() === "injection" ? "injection_room" : "pharmacy",
-            sourceId: createdItems[index].id,
-          })),
+              description: `${product.code} - ${product.name}${item.dosage?.trim() ? ` ${item.dosage.trim()}` : ""}${item.consumableRole ? ` (${item.consumableRole.replaceAll("_", " ")})` : ""}`,
+              quantity: new Prisma.Decimal(item.quantity),
+              unitPrice: product.price,
+              lineTotal: money(product.price.mul(item.quantity)),
+              sourceDepartment: product.form.toLowerCase() === "injection" ? "injection_room" : "pharmacy",
+              sourceId: createdItems[index].id,
+            })),
+          },
         },
-      },
-    });
-    await tx.medicationOrder.update({ where: { id: order.id }, data: { billId: bill.id } });
+      });
+      await tx.medicationOrder.update({ where: { id: order.id }, data: { billId: bill.id } });
+    }
     await writeAudit({
       actorId: actor.id,
       action: "pharmacy.order_created",

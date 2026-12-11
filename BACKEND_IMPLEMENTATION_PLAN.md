@@ -2,8 +2,8 @@
 
 ## Project status
 
-- **Status:** Backend phases 0–7 complete; post-completion injection payment extension implemented, with live workflow acceptance pending.
-- **Completed:** 2026-12-07.
+- **Status:** Backend phases 0–7 complete; inpatient production workflow extension implemented, with authenticated browser acceptance pending.
+- **Completed:** 2026-12-12.
 - **Database:** Neon PostgreSQL through Prisma.
 - **Runtime authority:** The application reads and writes live database state through authenticated Next.js Route Handlers and domain services.
 - **Client state:** Zustand stores are bounded, cache-first views of server data. They do not contain mock operational records or simulated mutations.
@@ -196,3 +196,109 @@ The following items track corrections raised during end-to-end use. They do not 
 - Cash Point can load and redeem account balances for cash and explicitly converted patient-pay bills even when the patient's master profile is HMO. Balance redemption may partially pay a regular bill; the remainder stays due and Lab/Pharmacy/Vaccination services do not release until fully paid. Injection per-dose payments remain whole-dose allocations and include first-dose consumable pricing.
 - **Verification:** `npx.cmd prisma generate`, `npx.cmd prisma validate`, `npx.cmd tsc --noEmit`, and `git diff --check` completed successfully for this extension. No production build was run, matching the user's preference. The repository has no test script configured.
 - **Data and acceptance limits:** No seed was run, no business record was modified, and `prisma db push` was not run. The new schema has not been synchronized to a live database. No authenticated browser/runtime or visual acceptance was performed; the user should confirm the changed Cash Point and Appointments screens. This extension is statically checked, not live-acceptance complete.
+
+### Post-completion extension — production inpatient / ward management workflow
+
+The user approved a Phase 2 implementation on 2026-12-11, including the proportional bed-day allocation rule:
+
+- Billable stay days are `max(1, ceil(totalElapsedDays))`.
+- Those days are allocated across chronological transfer segments proportionally to segment elapsed time.
+- Allocation uses largest-remainder rounding with chronological segment-index tie-breaking.
+
+The implementation must preserve the existing roles, permissions, workflow rules, and user-facing behavior unless the explicit inpatient requirements below say otherwise.
+
+#### Approved requirements
+
+1. **Dual admission pathways**
+   - Doctor Consultation / Queue has an `"Order Admission"` modal that captures provisional diagnosis, recommended ward or ward type, urgency (`routine | emergency`), and clinical notes.
+   - Admission requests are stored in a dedicated queue on `/inpatient`.
+   - Direct/Emergency admission is mounted on `/inpatient` and `/inpatient/patients` with 3-character debounced patient and doctor search.
+   - A direct admission without a visit automatically creates and links a Visit with the patient's Cash/HMO payment mode.
+
+2. **Financial clearance**
+   - Cash admissions support Ward-configurable deposit defaults, optional deposit collection into patient balance/escrow, and a reasoned emergency bypass.
+   - HMO admissions record pre-authorisation code, approved tier, and approved days.
+   - HMO denial supports consented patient-pay conversion or explicit cancellation with a reason.
+
+3. **Bed billing and transfers**
+   - Opening-day billing is reconciled so Day 1 is not double-billed.
+   - Final bed charges are calculated across exact transfer segments and the current bed.
+   - Transfer history retains source, destination, actor, reason, and timestamp.
+   - Cash Point can apply available patient balance to the running inpatient bill during admission/checkout.
+
+4. **HMO approved-days/tier overrun**
+   - At discharge/claim generation, actual stay days over `approvedDays` or a transfer to a ward tier outside the approved tier are flagged.
+   - Staff can update HMO authorization or convert the uncovered portion to patient-pay cash with consent.
+
+5. **Active ward care**
+   - `/inpatient/room/[admissionNumber]` provides chronological Ward Notes with `DOCTOR_ROUND`, `NURSING_MORNING`, `NURSING_AFTERNOON`, `NURSING_NIGHT`, and `INCIDENT_PROCEDURE`.
+   - Treatment entry uses 3-character debounced inventory search, passes `productId`, captures dosage, route, frequency, duration, quantity, and instructions, reserves stock, and posts real prices.
+   - Injection treatments show required/optional consumables, pre-check required syringe and configured Water for Injection, and support optional cannula.
+   - Treatment administration records dose-by-dose quantity, nurse, route, site, timestamp, and inventory consumption.
+   - Inpatient Lab and Pharmacy orders link to the admission's `visitId` and `admissionId`, post to the running inpatient bill, and display `INPATIENT · [Ward] / Bed [Number]` in downstream queues.
+
+6. **Two-step discharge, settlement, cancellation, and history**
+   - Step 1 — Doctor Clinical Discharge: capture discharge summary, final diagnosis, and optional take-home medications.
+   - Take-home medications create standard outpatient medication orders linked to the visit, routed through Outpatient Pharmacy -> Cash Point -> Dispense rather than the inpatient bill.
+   - Step 2 — Final Checkout: finalize bed segments, cancel remaining unadministered treatments, release reservations, settle cash balance/deposit, prepare the inpatient HMO claim, and enforce the cash outstanding-balance guardrail.
+   - Cash final checkout blocks `netBalanceDue > 0` unless settled or explicitly overridden by super-admin/manager with an audit reason.
+   - HMO patient-pay conversion items are considered in the final checkout guardrail.
+   - A cancelled admission frees the bed, releases inventory reservations, cancels the linked visit when no clinical service was rendered, and credits unused paid opening/deposit value to Patient Balance.
+   - `/inpatient/patients` contains Active, Discharge Pending, Discharged, and Cancelled tabs; discharged/cancelled records remain read-only.
+
+7. **Ward and bed administration**
+   - Super-admin/manager UI and APIs create/edit wards, set default deposit, add/edit beds, update daily rates, and toggle unoccupied beds between available, maintenance, and cleaning.
+   - A discharged admission releases the bed to cleaning by default, with a quick Mark Ready control.
+
+8. **Database and seed guardrails**
+   - Use `npx prisma generate` and `npx prisma db push`; do not create or run Prisma Migrate files.
+   - Expand seed setup to 16 beds across 5 wards:
+     - Male General Ward — 4 beds
+     - Female General Ward — 4 beds
+     - Private Ward — 4 beds
+     - VIP / Executive Suite — 2 beds
+     - ICU — 2 beds
+   - Include one maintenance bed and one cleaning bed.
+   - Seed realistic records for active Cash/HMO admissions, observations, ward notes, inventory-linked treatments/consumables, partial/completed administration, a transfer across different rates, pending routine/emergency Cash/HMO admission requests, a discharge-pending admission, two discharged admissions, and one cancelled admission.
+   - Run the seed only after `db push`, with explicit demo-seed consent.
+
+#### Implemented in the current repository
+
+- Prisma schema now includes Admission Request, Ward Note, discharge-pending lifecycle, cleaning bed status, Ward deposit/tier fields, admission payment/deposit/HMO/pre-auth/overrun/bypass/cancellation fields, admission links from Lab/Medication orders, and treatment frequency/instructions/bundle relationships.
+- Authenticated inpatient API routes now cover admission requests, HMO authorization/resolution, direct admission, ward-note capture, clinical discharge initiation, final checkout, cancellation, HMO overrun handling, ward/bed CRUD, bed-ready transition, and inpatient medication ordering.
+- The existing admission, transfer, observation, treatment, administration, and discharge server paths are coordinated with the new lifecycle.
+- Direct admission UI is mounted on `/inpatient` and `/inpatient/patients`; patient and doctor searches are 3-character debounced.
+- Doctor Consultation / Queue has an `"Order Admission"` modal.
+- `/inpatient` displays pending Admission Requests and role-gated Ward & Bed Administration.
+- `/inpatient/patients` uses Active, Discharge Pending, Discharged, and Cancelled tabs.
+- `/inpatient/room/[admissionNumber]` includes ward notes, inventory-backed treatment search, consumables, treatment administration history, inpatient lab/pharmacy order controls, two-step discharge, checkout, cancellation, and read-only history.
+- Lab and Pharmacy queues display the inpatient ward/bed badge.
+- Seed data now creates 5 wards, 16 beds, and records for all requested inpatient workflow states.
+
+#### Verification completed
+
+- `npx prisma generate` passed.
+- `npx prisma db push --accept-data-loss` passed against the configured Neon database.
+- `npm run db:seed` passed after using the direct database endpoint for the seed adapter.
+- `npx prisma validate` passed.
+- `npx tsc --noEmit` passed.
+- `git diff --check` passed.
+- Seed verification counted:
+  - 5 wards
+  - 16 beds
+  - 2 admitted
+  - 1 discharge_initiated
+  - 2 discharged
+  - 1 cancelled
+  - 4 pending admission requests
+  - 3 ward notes
+  - 5 inpatient treatment orders
+  - 1 observation
+  - 1 admission transfer
+- No Prisma Migrate files were created.
+
+#### Acceptance boundary
+
+- Authenticated browser acceptance was not run.
+- The user should confirm direct/admission-request flows, HMO authorization/conversion, deposit/emergency bypass, ward/bed administration, inventory search/consumables, inpatient Lab/Pharmacy queues, clinical discharge/final checkout, cancellation, and read-only history in the running app.
+- The current implementation is statically verified and database-seeded, but it is not browser-acceptance complete.

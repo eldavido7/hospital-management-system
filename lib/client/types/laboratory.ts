@@ -24,6 +24,9 @@ export type LabRequestDto = {
   patientType: "cash" | "hmo";
   hmoProvider?: string;
   visitId?: string;
+  admissionNumber?: string;
+  admissionWard?: string;
+  admissionBed?: string;
   doctorId?: string;
   doctorName: string;
   requestedBy: string;

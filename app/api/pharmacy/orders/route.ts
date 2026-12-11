@@ -7,6 +7,7 @@ import { createMedicationOrder, listMedicationOrders } from "@/lib/server/pharma
 
 const orderSchema = z.object({
   visitNumber: z.string().trim().min(1).max(100),
+  admissionNumber: z.string().trim().max(100).optional(),
   visitPrescriptionId: z.string().trim().min(1).max(100),
   items: z.array(z.object({
     productId: z.string().trim().min(1).max(100),

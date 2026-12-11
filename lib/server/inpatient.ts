@@ -6,15 +6,22 @@ import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { ApiError } from "@/lib/server/api";
 import { writeAudit } from "@/lib/server/audit";
-import { money, nextBillNumber } from "@/lib/server/billing";
+import { money, nextBillNumber, payBillInTransaction } from "@/lib/server/billing";
 import {
   consumeInpatientTreatmentReservations,
   releaseReservations,
   reserveInpatientTreatment,
 } from "@/lib/server/inventory";
 import { prisma } from "@/lib/server/prisma";
+import { createMedicationOrder } from "@/lib/server/pharmacy";
+import { createAndSubmitHmoClaim } from "@/lib/server/hmo";
+import { newVisitNumber } from "@/lib/server/appointments";
 
 type DbWriter = PrismaTypes.TransactionClient;
+
+function accountTransactionNumber() {
+  return `ACCT-${randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`;
+}
 
 const admissionInclude = {
   patient: {
@@ -25,13 +32,37 @@ const admissionInclude = {
       dateOfBirth: true,
       gender: true,
       patientType: true,
+      hmoProvider: { select: { name: true } },
     },
   },
   bed: { include: { ward: true } },
   doctor: { select: { name: true, staffCode: true } },
   admittedBy: { select: { name: true, staffCode: true } },
   dischargedBy: { select: { name: true, staffCode: true } },
-  bill: { select: { billNumber: true, status: true, subtotal: true, discountAmount: true, total: true } },
+  visit: { select: { id: true, visitNumber: true } },
+  bill: {
+    select: {
+      billNumber: true,
+      status: true,
+      subtotal: true,
+      discountAmount: true,
+      total: true,
+      items: {
+        orderBy: { createdAt: "asc" as const },
+        select: {
+          id: true,
+          description: true,
+          quantity: true,
+          unitPrice: true,
+          lineTotal: true,
+          sourceDepartment: true,
+          sourceId: true,
+          status: true,
+        },
+      },
+      payments: { select: { amount: true, method: true, paidAt: true } },
+    },
+  },
   observations: {
     orderBy: { recordedAt: "desc" as const },
     take: 100,
@@ -42,6 +73,16 @@ const admissionInclude = {
     take: 200,
     include: {
       orderedBy: { select: { name: true, staffCode: true } },
+      product: { select: { code: true, name: true, form: true } },
+      consumables: {
+        include: {
+          product: { select: { code: true, name: true, form: true } },
+          administrations: {
+            orderBy: { administeredAt: "asc" as const },
+            include: { administeredBy: { select: { name: true, staffCode: true } } },
+          },
+        },
+      },
       administrations: {
         orderBy: { administeredAt: "asc" as const },
         include: { administeredBy: { select: { name: true, staffCode: true } } },
@@ -54,6 +95,23 @@ const admissionInclude = {
       fromBed: { include: { ward: true } },
       toBed: { include: { ward: true } },
       actor: { select: { name: true, staffCode: true } },
+    },
+  },
+  wardNotes: {
+    orderBy: { recordedAt: "desc" as const },
+    include: { author: { select: { name: true, staffCode: true, role: true } } },
+  },
+  admissionRequest: {
+    select: {
+      requestNumber: true,
+      status: true,
+      urgency: true,
+      provisionalDiagnosis: true,
+      clinicalNotes: true,
+      recommendedWardType: true,
+      hmoPreAuthCode: true,
+      hmoApprovedTier: true,
+      hmoApprovedDays: true,
     },
   },
 } satisfies PrismaTypes.AdmissionInclude;
@@ -76,10 +134,26 @@ function admissionDto(admission: AdmissionRecord) {
     age: ageAt(admission.patient.dateOfBirth),
     gender: admission.patient.gender,
     patientType: admission.patient.patientType,
+    visitNumber: admission.visit?.visitNumber,
+    hmoProvider: admission.patient.hmoProvider?.name,
     status: admission.status,
+    paymentMode: admission.paymentMode ?? admission.patient.patientType,
+    isHmoConverted: admission.isHmoConverted,
+    depositAmount: Number(admission.depositAmount),
+    depositApplied: Number(admission.depositApplied),
+    balancePaid: Number(admission.balancePaid),
+    netBalanceDue: Number(admission.netBalanceDue),
+    hmoPreAuthCode: admission.hmoPreAuthCode ?? undefined,
+    hmoApprovedTier: admission.hmoApprovedTier ?? undefined,
+    hmoApprovedDays: admission.hmoApprovedDays ?? undefined,
+    hmoOverrunFlag: admission.hmoOverrunFlag,
+    hmoOverrunReason: admission.hmoOverrunReason ?? undefined,
+    emergencyBypassReason: admission.emergencyBypassReason ?? undefined,
     diagnosis: admission.diagnosis,
     admissionNotes: admission.admissionNotes,
     dischargeSummary: admission.dischargeSummary ?? undefined,
+    finalDiagnosis: admission.finalDiagnosis,
+    dischargeInitiatedAt: admission.dischargeInitiatedAt?.toISOString(),
     admittedAt: admission.admittedAt.toISOString(),
     dischargedAt: admission.dischargedAt?.toISOString(),
     doctor: admission.doctor.name,
@@ -91,14 +165,31 @@ function admissionDto(admission: AdmissionRecord) {
       number: admission.bed.bedNumber,
       type: admission.bed.type,
       dailyRate: Number(admission.bed.dailyRate),
+      status: admission.bed.status,
       wardId: admission.bed.wardId,
       wardName: admission.bed.ward.name,
       wardCode: admission.bed.ward.code,
+      wardTier: admission.bed.ward.tier,
     },
     billNumber: admission.bill?.billNumber,
     billStatus: admission.bill?.status,
     billSubtotal: admission.bill ? Number(admission.bill.subtotal) : undefined,
     billTotal: admission.bill ? Number(admission.bill.total) : undefined,
+    billItems: admission.bill?.items.map((item) => ({
+      id: item.id,
+      description: item.description,
+      quantity: Number(item.quantity),
+      unitPrice: Number(item.unitPrice),
+      lineTotal: Number(item.lineTotal),
+      sourceDepartment: item.sourceDepartment ?? undefined,
+      sourceId: item.sourceId ?? undefined,
+      status: item.status,
+    })) ?? [],
+    billPayments: admission.bill?.payments.map((payment) => ({
+      amount: Number(payment.amount),
+      method: payment.method,
+      paidAt: payment.paidAt.toISOString(),
+    })) ?? [],
     observations: admission.observations.map((observation) => ({
       id: observation.id,
       temperature: observation.temperature ? Number(observation.temperature) : undefined,
@@ -122,6 +213,11 @@ function admissionDto(admission: AdmissionRecord) {
       route: order.route,
       dosage: order.dosage,
       duration: order.duration,
+      frequency: order.frequency,
+      instructions: order.instructions,
+      productCode: order.product?.code,
+      productName: order.product?.name,
+      bundleRole: order.bundleRole || undefined,
       quantity: Number(order.quantity),
       unitPrice: Number(order.unitPrice),
       lineTotal: Number(order.lineTotal),
@@ -138,7 +234,50 @@ function admissionDto(admission: AdmissionRecord) {
         administeredBy: entry.administeredBy.name,
         administeredAt: entry.administeredAt.toISOString(),
       })),
+      consumables: order.consumables.map((consumable) => ({
+        id: consumable.orderNumber,
+        internalId: consumable.id,
+        description: consumable.description,
+        productCode: consumable.product?.code,
+        productName: consumable.product?.name,
+        quantity: Number(consumable.quantity),
+        unitPrice: Number(consumable.unitPrice),
+        lineTotal: Number(consumable.lineTotal),
+        status: consumable.status,
+        bundleRole: consumable.bundleRole || undefined,
+        administrations: consumable.administrations.map((entry) => ({
+          id: entry.id,
+          quantity: Number(entry.quantity),
+          dose: entry.dose,
+          route: entry.route,
+          site: entry.site,
+          notes: entry.notes,
+          administeredBy: entry.administeredBy.name,
+          administeredAt: entry.administeredAt.toISOString(),
+        })),
+      })),
     })),
+    wardNotes: admission.wardNotes.map((note) => ({
+      id: note.id,
+      category: note.category,
+      note: note.note,
+      author: note.author.name,
+      authorRole: note.authorRole,
+      recordedAt: note.recordedAt.toISOString(),
+    })),
+    admissionRequest: admission.admissionRequest
+      ? {
+          requestNumber: admission.admissionRequest.requestNumber,
+          status: admission.admissionRequest.status,
+          urgency: admission.admissionRequest.urgency,
+          provisionalDiagnosis: admission.admissionRequest.provisionalDiagnosis,
+          clinicalNotes: admission.admissionRequest.clinicalNotes,
+          recommendedWardType: admission.admissionRequest.recommendedWardType,
+          hmoPreAuthCode: admission.admissionRequest.hmoPreAuthCode ?? undefined,
+          hmoApprovedTier: admission.admissionRequest.hmoApprovedTier ?? undefined,
+          hmoApprovedDays: admission.admissionRequest.hmoApprovedDays ?? undefined,
+        }
+      : undefined,
     transfers: admission.transfers.map((transfer) => ({
       id: transfer.id,
       from: `${transfer.fromBed.ward.name} ${transfer.fromBed.bedNumber}`,
@@ -151,7 +290,7 @@ function admissionDto(admission: AdmissionRecord) {
 }
 
 export async function listInpatientSummary() {
-  const [wards, beds, admissions] = await Promise.all([
+  const [wards, beds, admissions, admissionRequests] = await Promise.all([
     prisma.ward.findMany({
       where: { active: true },
       include: { beds: { orderBy: [{ bedNumber: "asc" }] } },
@@ -162,10 +301,20 @@ export async function listInpatientSummary() {
       orderBy: [{ ward: { name: "asc" } }, { bedNumber: "asc" }],
     }),
     prisma.admission.findMany({
-      where: { status: "admitted" },
       include: admissionInclude,
       orderBy: [{ admittedAt: "desc" }],
       take: 500,
+    }),
+    prisma.admissionRequest.findMany({
+      where: { status: { in: ["pending_admission", "hmo_pending"] } },
+      include: {
+        patient: { select: { patientNumber: true, firstName: true, lastName: true, patientType: true } },
+        visit: { select: { visitNumber: true } },
+        recommendedWard: { select: { id: true, name: true, code: true } },
+        requestedBy: { select: { name: true, staffCode: true } },
+      },
+      orderBy: [{ createdAt: "desc" }],
+      take: 200,
     }),
   ]);
   const occupied = beds.filter((bed) => bed.status === "occupied").length;
@@ -175,11 +324,14 @@ export async function listInpatientSummary() {
       name: ward.name,
       code: ward.code,
       location: ward.location,
+      tier: ward.tier,
+      depositAmount: Number(ward.depositAmount),
       beds: ward.beds.map((bed) => ({
         id: bed.id,
         number: bed.bedNumber,
         type: bed.type,
         dailyRate: Number(bed.dailyRate),
+        depositAmount: Number(ward.depositAmount),
         status: bed.status,
       })),
     })),
@@ -192,8 +344,29 @@ export async function listInpatientSummary() {
       wardId: bed.wardId,
       wardName: bed.ward.name,
       wardCode: bed.ward.code,
+      wardTier: bed.ward.tier,
     })),
     admissions: admissions.map(admissionDto),
+    admissionRequests: admissionRequests.map((request) => ({
+      id: request.requestNumber,
+      patientId: request.patient.patientNumber,
+      patientName: `${request.patient.firstName} ${request.patient.lastName}`.trim(),
+      patientType: request.patient.patientType,
+      visitNumber: request.visit?.visitNumber,
+      requestedBy: request.requestedBy.name,
+      recommendedWardId: request.recommendedWard?.id,
+      recommendedWardName: request.recommendedWard?.name,
+      recommendedWardType: request.recommendedWardType,
+      provisionalDiagnosis: request.provisionalDiagnosis,
+      clinicalNotes: request.clinicalNotes,
+      urgency: request.urgency,
+      status: request.status,
+      hmoPreAuthCode: request.hmoPreAuthCode ?? undefined,
+      hmoApprovedTier: request.hmoApprovedTier ?? undefined,
+      hmoApprovedDays: request.hmoApprovedDays ?? undefined,
+      hmoDecisionReason: request.hmoDecisionReason ?? undefined,
+      createdAt: request.createdAt.toISOString(),
+    })),
     stats: {
       totalBeds: beds.length,
       occupiedBeds: occupied,
@@ -212,6 +385,15 @@ export async function admitInpatient(
     visitNumber?: string;
     diagnosis: string;
     notes?: string;
+    depositAmount?: number;
+    emergencyBypassReason?: string;
+    hmoPreAuthCode?: string;
+    hmoApprovedTier?: string;
+    hmoApprovedDays?: number;
+    hmoAuthorizationReason?: string;
+    patientPayConsent?: boolean;
+    patientPayConsentReason?: string;
+    requestNumber?: string;
     idempotencyKey: string;
   },
 ) {
@@ -222,6 +404,15 @@ export async function admitInpatient(
     visitNumber: input.visitNumber ?? "",
     diagnosis: input.diagnosis.trim(),
     notes: input.notes?.trim() ?? "",
+    depositAmount: input.depositAmount ?? 0,
+    emergencyBypassReason: input.emergencyBypassReason?.trim() ?? "",
+    hmoPreAuthCode: input.hmoPreAuthCode?.trim() ?? "",
+    hmoApprovedTier: input.hmoApprovedTier?.trim() ?? "",
+    hmoApprovedDays: input.hmoApprovedDays ?? 0,
+    hmoAuthorizationReason: input.hmoAuthorizationReason?.trim() ?? "",
+    patientPayConsent: input.patientPayConsent ?? false,
+    patientPayConsentReason: input.patientPayConsentReason?.trim() ?? "",
+    requestNumber: input.requestNumber ?? "",
   });
   return prisma.$transaction(async (tx) => {
     const previous = await tx.admission.findFirst({
@@ -239,7 +430,7 @@ export async function admitInpatient(
     });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
     const activeAdmission = await tx.admission.findFirst({
-      where: { patientId: patient.id, status: "admitted" },
+      where: { patientId: patient.id, status: { in: ["admitted", "discharge_initiated"] } },
       select: { admissionNumber: true },
     });
     if (activeAdmission) {
@@ -253,11 +444,52 @@ export async function admitInpatient(
     const bed = await tx.bed.findUnique({ where: { id: input.bedId }, include: { ward: true } });
     if (!bed) throw new ApiError(404, "Bed not found.", "BED_NOT_FOUND");
     if (bed.status !== "available") throw new ApiError(409, "The selected bed is no longer available.", "BED_NOT_AVAILABLE");
-    const visit = input.visitNumber
+    let visit = input.visitNumber
       ? await tx.visit.findUnique({ where: { visitNumber: input.visitNumber } })
       : null;
     if (input.visitNumber && (!visit || visit.patientId !== patient.id)) {
       throw new ApiError(400, "Select a visit belonging to this patient.", "INVALID_VISIT");
+    }
+    const isHmoConverted = patient.patientType === "hmo" && input.patientPayConsent === true;
+    if (isHmoConverted && !input.patientPayConsentReason?.trim()) {
+      throw new ApiError(400, "Patient-pay conversion requires a consent reason.", "PATIENT_PAY_CONSENT_REQUIRED");
+    }
+    const paymentMode = isHmoConverted ? "cash" : patient.patientType;
+    if (visit && visit.paymentMode !== paymentMode) {
+      visit = await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          paymentMode,
+          isHmoConverted,
+          patientPayConsentAt: isHmoConverted ? new Date() : null,
+          patientPayConsentById: isHmoConverted ? actor.id : null,
+          patientPayConsentReason: isHmoConverted ? input.patientPayConsentReason?.trim() : null,
+        },
+      });
+    }
+    if (!visit) {
+      visit = await tx.visit.create({
+        data: {
+          visitNumber: newVisitNumber(),
+          patientId: patient.id,
+          paymentMode,
+          status: "ongoing_treatment",
+          doctorId: doctor.id,
+          type: "inpatient",
+          presentingComplaints: input.diagnosis.trim(),
+          notes: input.notes?.trim() || undefined,
+        },
+      });
+    }
+    const depositAmount = money(input.depositAmount ?? 0);
+    if (depositAmount.lt(0)) throw new ApiError(400, "Deposit amount cannot be negative.", "INVALID_DEPOSIT");
+    if (patient.patientType === "hmo" && !isHmoConverted && (!input.hmoPreAuthCode?.trim() || !input.hmoApprovedTier?.trim() || !input.hmoApprovedDays || input.hmoApprovedDays < 1)) {
+      throw new ApiError(400, "HMO admissions require a pre-authorization code, approved tier, and approved days.", "HMO_PREAUTH_REQUIRED");
+    }
+    if (depositAmount.isZero() && input.emergencyBypassReason?.trim()) {
+      // The reason is recorded on the admission below; no deposit is required for an emergency bypass.
+    } else if (depositAmount.isZero() && bed.ward.depositAmount.gt(0)) {
+      throw new ApiError(400, `A deposit of ${bed.ward.depositAmount.toString()} is required for this ward.`, "ADMISSION_DEPOSIT_REQUIRED");
     }
     const bedUpdate = await tx.bed.updateMany({
       where: { id: bed.id, status: "available" },
@@ -275,6 +507,22 @@ export async function admitInpatient(
         doctorId: doctor.id,
         admittedById: actor.id,
         status: "admitted",
+        paymentMode,
+        isHmoConverted,
+        depositAmount,
+        depositApplied: depositAmount,
+        hmoPreAuthCode: patient.patientType === "hmo" && !isHmoConverted ? input.hmoPreAuthCode?.trim() : null,
+        hmoApprovedTier: patient.patientType === "hmo" && !isHmoConverted ? input.hmoApprovedTier?.trim() : null,
+        hmoApprovedDays: patient.patientType === "hmo" && !isHmoConverted ? input.hmoApprovedDays : null,
+        hmoAuthorizedAt: patient.patientType === "hmo" && !isHmoConverted ? new Date() : null,
+        hmoAuthorizedById: patient.patientType === "hmo" && !isHmoConverted ? actor.id : null,
+        hmoAuthorizationReason: patient.patientType === "hmo" && !isHmoConverted ? input.hmoAuthorizationReason?.trim() : null,
+        patientPayConsentAt: isHmoConverted ? new Date() : null,
+        patientPayConsentById: isHmoConverted ? actor.id : null,
+        patientPayConsentReason: isHmoConverted ? input.patientPayConsentReason?.trim() : null,
+        emergencyBypassReason: input.emergencyBypassReason?.trim() || null,
+        emergencyBypassAt: input.emergencyBypassReason?.trim() ? new Date() : null,
+        emergencyBypassById: input.emergencyBypassReason?.trim() ? actor.id : null,
         diagnosis: input.diagnosis.trim(),
         admissionNotes: input.notes?.trim() ?? "",
         idempotencyKey: input.idempotencyKey,
@@ -289,10 +537,10 @@ export async function admitInpatient(
       data: {
         billNumber,
         patientId: patient.id,
-        visitId: visit?.id,
+        visitId: visit.id,
         sourceKey: `admission:${admission.id}`,
         type: "inpatient",
-        status: patient.patientType === "hmo" ? "hmo_pending" : "pending",
+        status: paymentMode === "hmo" ? "hmo_pending" : "pending",
         subtotal: openingCharge,
         total: openingCharge,
         createdById: actor.id,
@@ -309,6 +557,32 @@ export async function admitInpatient(
       },
     });
     await tx.admission.update({ where: { id: admission.id }, data: { billId: bill.id } });
+    if (depositAmount.gt(0)) {
+      const account = await tx.patientAccount.upsert({
+        where: { patientId: patient.id },
+        create: { patientId: patient.id, balance: depositAmount },
+        update: { balance: { increment: depositAmount } },
+      });
+      await tx.patientAccountTransaction.create({
+        data: {
+          transactionNumber: accountTransactionNumber(),
+          patientId: patient.id,
+          accountId: account.id,
+          type: "deposit_credit",
+          amount: depositAmount,
+          balanceAfter: account.balance,
+          actorId: actor.id,
+          reason: `Admission deposit for ${admissionNumber}`,
+          idempotencyKey: `${input.idempotencyKey}:deposit`,
+        },
+      });
+    }
+    if (input.requestNumber) {
+      await tx.admissionRequest.updateMany({
+        where: { requestNumber: input.requestNumber, status: { in: ["pending_admission", "hmo_pending"] } },
+        data: { status: "admitted", admissionId: admission.id },
+      });
+    }
     await writeAudit({
       actorId: actor.id,
       action: "inpatient.admitted",
@@ -446,7 +720,10 @@ export async function orderInpatientTreatment(
     route?: string;
     dosage?: string;
     duration?: string;
+    frequency?: string;
+    instructions?: string;
     quantity: number;
+    consumables?: Array<{ productId: string; quantity: number; role: "syringe" | "water_for_injection" | "cannula" }>;
     idempotencyKey: string;
   },
 ) {
@@ -459,7 +736,10 @@ export async function orderInpatientTreatment(
     route: input.route?.trim() ?? "",
     dosage: input.dosage?.trim() ?? "",
     duration: input.duration?.trim() ?? "",
+    frequency: input.frequency?.trim() ?? "",
+    instructions: input.instructions?.trim() ?? "",
     quantity: input.quantity,
+    consumables: (input.consumables ?? []).map((item) => ({ productId: item.productId, quantity: item.quantity, role: item.role })).sort((a, b) => a.productId.localeCompare(b.productId)),
   });
   return prisma.$transaction(async (tx) => {
     const previous = await tx.inpatientTreatmentOrder.findUnique({
@@ -483,12 +763,26 @@ export async function orderInpatientTreatment(
     if (!Number.isFinite(input.quantity) || quantity.lte(0)) {
       throw new ApiError(400, "Treatment quantity must be positive.", "INVALID_TREATMENT_QUANTITY");
     }
-    let product = null as { id: string; name: string; price: Prisma.Decimal; form: string } | null;
+    let product = null as { id: string; name: string; price: Prisma.Decimal; form: string; requiresWaterForInjection: boolean } | null;
     if (input.productId) {
       product = await tx.inventoryProduct.findFirst({
         where: { code: input.productId, active: true },
       });
       if (!product) throw new ApiError(404, "Inventory product not found.", "PRODUCT_NOT_FOUND");
+    }
+    if (product?.form.toLowerCase() === "injection") {
+      const roles = (input.consumables ?? []).map((item) => item.role);
+      if (!roles.includes("syringe")) {
+        throw new ApiError(400, "A required syringe must be selected for an injection treatment.", "REQUIRED_SYRINGE_MISSING");
+      }
+      if (product.requiresWaterForInjection && !roles.includes("water_for_injection")) {
+        throw new ApiError(400, "Water for Injection is required for this injection treatment.", "REQUIRED_WATER_FOR_INJECTION_MISSING");
+      }
+      if (roles.includes("cannula") && input.route?.trim().toUpperCase() !== "IV") {
+        throw new ApiError(400, "Cannulas can only be selected for IV injections.", "INVALID_CANNULA_ROUTE");
+      }
+    } else if ((input.consumables ?? []).length > 0) {
+      throw new ApiError(400, "Consumables can only be selected for injection treatments.", "INVALID_CONSUMABLE_SELECTION");
     }
     const unitPrice = product ? money(product.price) : new Prisma.Decimal(0);
     const lineTotal = money(unitPrice.mul(quantity));
@@ -503,6 +797,8 @@ export async function orderInpatientTreatment(
         route: input.route?.trim() ?? "",
         dosage: input.dosage?.trim() ?? "",
         duration: input.duration?.trim() ?? "",
+        frequency: input.frequency?.trim() ?? "",
+        instructions: input.instructions?.trim() ?? "",
         quantity,
         unitPrice,
         lineTotal,
@@ -518,6 +814,42 @@ export async function orderInpatientTreatment(
         quantity,
       });
     }
+    const consumables = [];
+    for (const selected of input.consumables ?? []) {
+      const consumable = await tx.inventoryProduct.findFirst({
+        where: { code: selected.productId, active: true, type: "consumable" },
+      });
+      if (!consumable) throw new ApiError(404, "Consumable product not found.", "CONSUMABLE_NOT_FOUND");
+      const quantity = new Prisma.Decimal(selected.quantity);
+      if (!Number.isFinite(selected.quantity) || quantity.lte(0)) {
+        throw new ApiError(400, "Consumable quantity must be positive.", "INVALID_CONSUMABLE_QUANTITY");
+      }
+      const unitPrice = money(consumable.price);
+      const lineTotal = money(unitPrice.mul(quantity));
+      const consumableOrder = await tx.inpatientTreatmentOrder.create({
+        data: {
+          orderNumber: `TREAT-${randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+          admissionId: admission.id,
+          productId: consumable.id,
+          description: `${consumable.name} - ${selected.role.replaceAll("_", " ")}`,
+          medicationType: consumable.form,
+          quantity,
+          unitPrice,
+          lineTotal,
+          orderedById: actor.id,
+          bundleRole: selected.role,
+          bundleForTreatmentOrderId: treatmentOrder.id,
+          idempotencyKey: `${input.idempotencyKey}:${selected.role}`,
+          requestSignature: signature,
+        },
+      });
+      await reserveInpatientTreatment(tx, {
+        orderId: consumableOrder.id,
+        productId: consumable.id,
+        quantity,
+      });
+      consumables.push({ order: consumableOrder, quantity, unitPrice, lineTotal });
+    }
     if (admission.billId) {
       await tx.billItem.create({
         data: {
@@ -530,16 +862,30 @@ export async function orderInpatientTreatment(
           sourceId: orderNumber,
         },
       });
+      for (const consumable of consumables) {
+        await tx.billItem.create({
+          data: {
+            billId: admission.billId,
+            description: consumable.order.description,
+            quantity: consumable.quantity,
+            unitPrice: consumable.unitPrice,
+            lineTotal: consumable.lineTotal,
+            sourceDepartment: "inpatient",
+            sourceId: consumable.order.orderNumber,
+          },
+        });
+      }
+      const consumableTotal = consumables.reduce(
+        (sum, consumable) => sum.add(consumable.lineTotal),
+        new Prisma.Decimal(0),
+      );
       await tx.bill.update({
         where: { id: admission.billId },
         data: {
-          subtotal: { increment: lineTotal },
-          total: { increment: lineTotal },
+          subtotal: { increment: lineTotal.add(consumableTotal) },
+          total: { increment: lineTotal.add(consumableTotal) },
         },
       });
-    }
-    for (const treatmentOrder of admission.treatmentOrders) {
-      await releaseReservations(tx, { inpatientTreatmentOrderId: treatmentOrder.id });
     }
     await writeAudit({
       actorId: actor.id,
@@ -669,7 +1015,11 @@ export async function dischargeInpatient(
         throw new ApiError(409, "This discharge key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
       }
       const repeated = await tx.admission.findUniqueOrThrow({ where: { id: initial.id }, include: admissionInclude });
-      return admissionDto(repeated);
+      return {
+        dto: admissionDto(repeated),
+        paymentMode: repeated.paymentMode,
+        admissionNumber: repeated.admissionNumber,
+      };
     }
     await tx.$queryRaw`SELECT "id" FROM "admissions" WHERE "id" = ${initial.id} FOR UPDATE`;
     const admission = await tx.admission.findUnique({ where: { id: initial.id }, include: admissionInclude });
@@ -723,4 +1073,1009 @@ export async function dischargeInpatient(
     const updated = await tx.admission.findUniqueOrThrow({ where: { id: admission.id }, include: admissionInclude });
     return admissionDto(updated);
   }, { maxWait: 10000, timeout: 20000 });
+}
+
+function admissionRequestDto(request: {
+  requestNumber: string;
+  patient: { patientNumber: string; firstName: string; lastName: string; patientType: "cash" | "hmo" };
+  visit?: { visitNumber: string } | null;
+  requestedBy: { name: string; staffCode: string };
+  recommendedWard?: { id: string; name: string; code: string } | null;
+  recommendedWardType: string;
+  provisionalDiagnosis: string;
+  clinicalNotes: string;
+  urgency: "routine" | "emergency";
+  status: "pending_admission" | "hmo_pending" | "admitted" | "cancelled";
+  hmoPreAuthCode?: string | null;
+  hmoApprovedTier?: string | null;
+  hmoApprovedDays?: number | null;
+  hmoDecisionReason?: string | null;
+  createdAt: Date;
+}) {
+  return {
+    id: request.requestNumber,
+    patientId: request.patient.patientNumber,
+    patientName: `${request.patient.firstName} ${request.patient.lastName}`.trim(),
+    patientType: request.patient.patientType,
+    visitNumber: request.visit?.visitNumber,
+    requestedBy: request.requestedBy.name,
+    recommendedWardId: request.recommendedWard?.id,
+    recommendedWardName: request.recommendedWard?.name,
+    recommendedWardType: request.recommendedWardType,
+    provisionalDiagnosis: request.provisionalDiagnosis,
+    clinicalNotes: request.clinicalNotes,
+    urgency: request.urgency,
+    status: request.status,
+    hmoPreAuthCode: request.hmoPreAuthCode ?? undefined,
+    hmoApprovedTier: request.hmoApprovedTier ?? undefined,
+    hmoApprovedDays: request.hmoApprovedDays ?? undefined,
+    hmoDecisionReason: request.hmoDecisionReason ?? undefined,
+    createdAt: request.createdAt.toISOString(),
+  };
+}
+
+export async function createAdmissionRequest(
+  actor: AuthenticatedUser,
+  input: {
+    patientNumber: string;
+    visitNumber?: string;
+    recommendedWardId?: string;
+    recommendedWardType?: string;
+    provisionalDiagnosis: string;
+    clinicalNotes?: string;
+    urgency: "routine" | "emergency";
+    idempotencyKey: string;
+  },
+) {
+  const signature = JSON.stringify({
+    patientNumber: input.patientNumber,
+    visitNumber: input.visitNumber ?? "",
+    recommendedWardId: input.recommendedWardId ?? "",
+    recommendedWardType: input.recommendedWardType?.trim() ?? "",
+    provisionalDiagnosis: input.provisionalDiagnosis.trim(),
+    clinicalNotes: input.clinicalNotes?.trim() ?? "",
+    urgency: input.urgency,
+  });
+  return prisma.$transaction(async (tx) => {
+    const previous = await tx.admissionRequest.findUnique({
+      where: { idempotencyKey: input.idempotencyKey },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    if (previous) {
+      if (previous.requestSignature !== signature) {
+        throw new ApiError(409, "This admission request key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+      }
+      return admissionRequestDto(previous);
+    }
+    const patient = await tx.patient.findFirst({
+      where: { patientNumber: input.patientNumber, archivedAt: null },
+    });
+    if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+    const visit = input.visitNumber
+      ? await tx.visit.findFirst({ where: { visitNumber: input.visitNumber, patientId: patient.id } })
+      : null;
+    if (input.visitNumber && !visit) throw new ApiError(404, "Encounter not found for this patient.", "VISIT_NOT_FOUND");
+    const ward = input.recommendedWardId
+      ? await tx.ward.findUnique({ where: { id: input.recommendedWardId } })
+      : null;
+    if (input.recommendedWardId && !ward) throw new ApiError(404, "Recommended ward not found.", "WARD_NOT_FOUND");
+    const request = await tx.admissionRequest.create({
+      data: {
+        requestNumber: `ADMR-${randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`,
+        patientId: patient.id,
+        visitId: visit?.id,
+        requestedById: actor.id,
+        recommendedWardId: ward?.id,
+        recommendedWardType: input.recommendedWardType?.trim() ?? "",
+        provisionalDiagnosis: input.provisionalDiagnosis.trim(),
+        clinicalNotes: input.clinicalNotes?.trim() ?? "",
+        urgency: input.urgency,
+        status: patient.patientType === "hmo" ? "hmo_pending" : "pending_admission",
+        idempotencyKey: input.idempotencyKey,
+        requestSignature: signature,
+      },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.admission_request_created",
+      entityType: "admission_request",
+      entityId: request.id,
+      metadata: { requestNumber: request.requestNumber, patientNumber: patient.patientNumber, urgency: input.urgency },
+    }, tx);
+    return admissionRequestDto(request);
+  });
+}
+
+export async function recordAdmissionRequestHmoAuthorization(
+  actor: AuthenticatedUser,
+  input: {
+    requestNumber: string;
+    preAuthCode: string;
+    approvedTier: string;
+    approvedDays: number;
+    reason?: string;
+  },
+) {
+  if (!input.preAuthCode.trim() || !input.approvedTier.trim() || input.approvedDays < 1) {
+    throw new ApiError(400, "HMO pre-authorization code, tier, and approved days are required.", "HMO_PREAUTH_REQUIRED");
+  }
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.admissionRequest.findUnique({
+      where: { requestNumber: input.requestNumber },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    if (!request || request.status !== "hmo_pending") {
+      throw new ApiError(409, "Only pending HMO admission requests can be authorized.", "INVALID_ADMISSION_REQUEST_STATE");
+    }
+    const updated = await tx.admissionRequest.update({
+      where: { id: request.id },
+      data: {
+        status: "pending_admission",
+        hmoPreAuthCode: input.preAuthCode.trim(),
+        hmoApprovedTier: input.approvedTier.trim(),
+        hmoApprovedDays: input.approvedDays,
+        hmoDecisionReason: input.reason?.trim() || "HMO pre-authorization recorded",
+      },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.admission_request_hmo_authorized",
+      entityType: "admission_request",
+      entityId: request.id,
+      metadata: { requestNumber: request.requestNumber, preAuthCode: input.preAuthCode.trim(), approvedTier: input.approvedTier.trim(), approvedDays: input.approvedDays },
+    }, tx);
+    return admissionRequestDto(updated);
+  });
+}
+
+export async function resolveAdmissionRequest(
+  actor: AuthenticatedUser,
+  input: {
+    requestNumber: string;
+    resolution: "patient_pay" | "cancel";
+    reason: string;
+    patientConsent?: boolean;
+  },
+) {
+  if (!input.reason.trim()) throw new ApiError(400, "A resolution reason is required.", "RESOLUTION_REASON_REQUIRED");
+  if (input.resolution === "patient_pay" && !input.patientConsent) {
+    throw new ApiError(400, "Patient consent is required for patient-pay conversion.", "PATIENT_PAY_CONSENT_REQUIRED");
+  }
+  return prisma.$transaction(async (tx) => {
+    const request = await tx.admissionRequest.findUnique({
+      where: { requestNumber: input.requestNumber },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    if (!request || request.status !== "hmo_pending") {
+      throw new ApiError(409, "Only pending HMO admission requests can be resolved.", "INVALID_ADMISSION_REQUEST_STATE");
+    }
+    const updated = await tx.admissionRequest.update({
+      where: { id: request.id },
+      data: input.resolution === "patient_pay"
+        ? { status: "pending_admission", hmoDecisionReason: input.reason.trim() }
+        : {
+            status: "cancelled",
+            cancellationReason: input.reason.trim(),
+            cancelledAt: new Date(),
+            cancelledById: actor.id,
+          },
+      include: {
+        patient: true,
+        visit: true,
+        recommendedWard: true,
+        requestedBy: true,
+      },
+    });
+    await writeAudit({
+      actorId: actor.id,
+      action: input.resolution === "patient_pay"
+        ? "inpatient.admission_request_converted_to_patient_pay"
+        : "inpatient.admission_request_cancelled",
+      entityType: "admission_request",
+      entityId: request.id,
+      metadata: { requestNumber: request.requestNumber, reason: input.reason.trim(), patientConsent: input.patientConsent ?? false },
+    }, tx);
+    return admissionRequestDto(updated);
+  });
+}
+
+export async function createWard(
+  actor: AuthenticatedUser,
+  input: { name: string; code: string; location?: string; tier?: string; depositAmount: number },
+) {
+  if (!input.name.trim() || !input.code.trim()) throw new ApiError(400, "Ward name and code are required.", "WARD_DETAILS_REQUIRED");
+  const ward = await prisma.ward.create({
+    data: {
+      name: input.name.trim(),
+      code: input.code.trim().toUpperCase(),
+      location: input.location?.trim() ?? "",
+      tier: input.tier?.trim() || "general",
+      depositAmount: money(input.depositAmount),
+    },
+  });
+  await writeAudit({ actorId: actor.id, action: "inpatient.ward_created", entityType: "ward", entityId: ward.id, metadata: { code: ward.code } });
+  return ward;
+}
+
+export async function updateWard(
+  actor: AuthenticatedUser,
+  input: { wardId: string; name?: string; location?: string; tier?: string; depositAmount?: number; active?: boolean },
+) {
+  const ward = await prisma.ward.update({
+    where: { id: input.wardId },
+    data: {
+      ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+      ...(input.location !== undefined ? { location: input.location.trim() } : {}),
+      ...(input.tier?.trim() ? { tier: input.tier.trim() } : {}),
+      ...(input.depositAmount !== undefined ? { depositAmount: money(input.depositAmount) } : {}),
+      ...(input.active !== undefined ? { active: input.active } : {}),
+    },
+  });
+  await writeAudit({ actorId: actor.id, action: "inpatient.ward_updated", entityType: "ward", entityId: ward.id, metadata: { code: ward.code } });
+  return ward;
+}
+
+export async function createInpatientBed(
+  actor: AuthenticatedUser,
+  input: { wardId: string; bedNumber: string; type?: string; dailyRate: number; status?: "available" | "maintenance" | "cleaning" },
+) {
+  if (!input.bedNumber.trim() || input.dailyRate < 0) throw new ApiError(400, "Bed number and a non-negative daily rate are required.", "BED_DETAILS_REQUIRED");
+  const bed = await prisma.bed.create({
+    data: {
+      wardId: input.wardId,
+      bedNumber: input.bedNumber.trim(),
+      type: input.type?.trim() || "Standard",
+      dailyRate: money(input.dailyRate),
+      status: input.status ?? "available",
+    },
+  });
+  await writeAudit({ actorId: actor.id, action: "inpatient.bed_created", entityType: "bed", entityId: bed.id, metadata: { bedNumber: bed.bedNumber } });
+  return bed;
+}
+
+export async function updateInpatientBed(
+  actor: AuthenticatedUser,
+  input: { bedId: string; bedNumber?: string; type?: string; dailyRate?: number; status?: "available" | "maintenance" | "cleaning" },
+) {
+  const bed = await prisma.bed.findUnique({ where: { id: input.bedId } });
+  if (!bed) throw new ApiError(404, "Bed not found.", "BED_NOT_FOUND");
+  if (bed.status === "occupied" && input.status) {
+    throw new ApiError(409, "An occupied bed cannot be changed to maintenance or cleaning.", "BED_OCCUPIED");
+  }
+  const updated = await prisma.bed.update({
+    where: { id: input.bedId },
+    data: {
+      ...(input.bedNumber?.trim() ? { bedNumber: input.bedNumber.trim() } : {}),
+      ...(input.type?.trim() ? { type: input.type.trim() } : {}),
+      ...(input.dailyRate !== undefined ? { dailyRate: money(input.dailyRate) } : {}),
+      ...(input.status ? { status: input.status } : {}),
+    },
+  });
+  await writeAudit({ actorId: actor.id, action: "inpatient.bed_updated", entityType: "bed", entityId: bed.id, metadata: { status: updated.status } });
+  return updated;
+}
+
+export async function recordWardNote(
+  actor: AuthenticatedUser,
+  input: {
+    admissionNumber: string;
+    category: "DOCTOR_ROUND" | "NURSING_MORNING" | "NURSING_AFTERNOON" | "NURSING_NIGHT" | "INCIDENT_PROCEDURE";
+    note: string;
+  },
+) {
+  if (!input.note.trim()) throw new ApiError(400, "Ward note text is required.", "WARD_NOTE_REQUIRED");
+  return prisma.$transaction(async (tx) => {
+    const admission = await tx.admission.findUnique({ where: { admissionNumber: input.admissionNumber }, select: { id: true, status: true } });
+    if (!admission || !["admitted", "discharge_initiated"].includes(admission.status)) {
+      throw new ApiError(409, "Ward notes require an active admission.", "INVALID_ADMISSION_STATE");
+    }
+    await tx.wardNote.create({
+      data: {
+        admissionId: admission.id,
+        category: input.category,
+        note: input.note.trim(),
+        authorId: actor.id,
+        authorRole: actor.role,
+      },
+    });
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.ward_note_recorded",
+      entityType: "admission",
+      entityId: admission.id,
+      metadata: { admissionNumber: input.admissionNumber, category: input.category },
+    }, tx);
+    const updated = await tx.admission.findUniqueOrThrow({ where: { id: admission.id }, include: admissionInclude });
+    return admissionDto(updated);
+  });
+}
+
+type BedSegment = {
+  bedId: string;
+  bedNumber: string;
+  wardName: string;
+  wardTier: string;
+  dailyRate: Prisma.Decimal;
+  start: Date;
+  end: Date;
+};
+
+function bedSegments(admission: AdmissionRecord, dischargedAt: Date): BedSegment[] {
+  const transfers = [...admission.transfers].sort(
+    (left, right) => left.transferredAt.getTime() - right.transferredAt.getTime(),
+  );
+  let currentBed = transfers[0]?.fromBed ?? admission.bed;
+  let cursor = admission.admittedAt;
+  const segments: BedSegment[] = [];
+  for (const transfer of transfers) {
+    segments.push({
+      bedId: currentBed.id,
+      bedNumber: currentBed.bedNumber,
+      wardName: currentBed.ward.name,
+      wardTier: currentBed.ward.tier,
+      dailyRate: currentBed.dailyRate,
+      start: cursor,
+      end: transfer.transferredAt,
+    });
+    cursor = transfer.transferredAt;
+    currentBed = transfer.toBed;
+  }
+  segments.push({
+    bedId: currentBed.id,
+    bedNumber: currentBed.bedNumber,
+    wardName: currentBed.ward.name,
+    wardTier: currentBed.ward.tier,
+    dailyRate: currentBed.dailyRate,
+    start: cursor,
+    end: dischargedAt,
+  });
+  return segments;
+}
+
+function allocateBedDays(segments: BedSegment[], dischargedAt: Date) {
+  const elapsedDays = segments.reduce(
+    (sum, segment) => sum + Math.max(0, segment.end.getTime() - segment.start.getTime()) / 86400000,
+    0,
+  );
+  const billableDays = Math.max(1, Math.ceil(elapsedDays));
+  if (elapsedDays <= 0) {
+    return { billableDays, allocations: segments.map((_, index) => index === 0 ? billableDays : 0) };
+  }
+  const exact = segments.map((segment) =>
+    billableDays * Math.max(0, segment.end.getTime() - segment.start.getTime()) / 86400000 / elapsedDays,
+  );
+  const allocations = exact.map(Math.floor);
+  let remaining = billableDays - allocations.reduce((sum, value) => sum + value, 0);
+  const order = exact
+    .map((value, index) => ({ index, remainder: value - Math.floor(value) }))
+    .sort((left, right) => right.remainder - left.remainder || left.index - right.index);
+  for (let index = 0; index < remaining; index += 1) {
+    allocations[order[index % order.length].index] += 1;
+  }
+  return { billableDays, allocations };
+}
+
+async function reconcileInpatientBedCharges(
+  tx: DbWriter,
+  admission: AdmissionRecord,
+  dischargedAt: Date,
+) {
+  if (!admission.billId || !admission.bill) {
+    throw new ApiError(409, "The admission does not have a linked inpatient bill.", "INPATIENT_BILL_NOT_FOUND");
+  }
+  const segments = bedSegments(admission, dischargedAt);
+  const allocation = allocateBedDays(segments, dischargedAt);
+  const charges = segments.map((segment, index) => ({
+    segment,
+    days: allocation.allocations[index],
+    amount: money(segment.dailyRate.mul(allocation.allocations[index])),
+  }));
+  const roomCharge = charges.reduce(
+    (sum, charge) => sum.add(charge.amount),
+    new Prisma.Decimal(0),
+  );
+  const openingItem = admission.bill.items.find((item) => item.sourceId === admission.id);
+  const previousOpeningCharge = openingItem ? money(openingItem.lineTotal) : new Prisma.Decimal(0);
+  const first = charges[0];
+  if (openingItem) {
+    await tx.billItem.update({
+      where: { id: openingItem.id },
+      data: {
+        description: `Inpatient bed ${first.segment.wardName} ${first.segment.bedNumber} - ${first.days} day(s)`,
+        quantity: first.days,
+        unitPrice: first.segment.dailyRate,
+        lineTotal: first.amount,
+      },
+    });
+  } else {
+    await tx.billItem.create({
+      data: {
+        billId: admission.billId,
+        description: `Inpatient bed ${first.segment.wardName} ${first.segment.bedNumber} - ${first.days} day(s)`,
+        quantity: first.days,
+        unitPrice: first.segment.dailyRate,
+        lineTotal: first.amount,
+        sourceDepartment: "inpatient",
+        sourceId: admission.id,
+      },
+    });
+  }
+  for (const charge of charges.slice(1)) {
+    await tx.billItem.create({
+      data: {
+        billId: admission.billId,
+        description: `Inpatient bed ${charge.segment.wardName} ${charge.segment.bedNumber} - ${charge.days} day(s)`,
+        quantity: charge.days,
+        unitPrice: charge.segment.dailyRate,
+        lineTotal: charge.amount,
+        sourceDepartment: "inpatient",
+        sourceId: `${admission.id}:bed:${charge.segment.bedId}:${charge.segment.start.toISOString()}`,
+      },
+    });
+  }
+  const delta = money(roomCharge.sub(previousOpeningCharge));
+  await tx.bill.update({
+    where: { id: admission.billId },
+    data: {
+      subtotal: { increment: delta },
+      total: { increment: delta },
+      ...(delta.gt(0) && admission.paymentMode === "cash" ? { status: "pending" as const } : {}),
+    },
+  });
+  return {
+    billableDays: allocation.billableDays,
+    roomCharge,
+    segments: charges,
+  };
+}
+
+export async function initiateClinicalDischarge(
+  actor: AuthenticatedUser,
+  input: {
+    admissionNumber: string;
+    dischargeSummary: string;
+    finalDiagnosis: string;
+    takeHomeMedications?: Array<{
+      productId: string;
+      medication: string;
+      quantity: number;
+      dosage?: string;
+      route?: string;
+      frequency?: string;
+      duration?: string;
+      notes?: string;
+    }>;
+    idempotencyKey: string;
+  },
+) {
+  if (!input.dischargeSummary.trim() || !input.finalDiagnosis.trim()) {
+    throw new ApiError(400, "Discharge summary and final diagnosis are required.", "CLINICAL_DISCHARGE_DETAILS_REQUIRED");
+  }
+  const signature = JSON.stringify({
+    admissionNumber: input.admissionNumber,
+    dischargeSummary: input.dischargeSummary.trim(),
+    finalDiagnosis: input.finalDiagnosis.trim(),
+    takeHomeMedications: (input.takeHomeMedications ?? []).map((item) => ({
+      productId: item.productId,
+      medication: item.medication,
+      quantity: item.quantity,
+      dosage: item.dosage?.trim() ?? "",
+      route: item.route?.trim() ?? "",
+      frequency: item.frequency?.trim() ?? "",
+      duration: item.duration?.trim() ?? "",
+      notes: item.notes?.trim() ?? "",
+    })),
+  });
+  const result = await prisma.$transaction(async (tx) => {
+    const initial = await tx.admission.findUnique({
+      where: { admissionNumber: input.admissionNumber },
+      select: { id: true, clinicalDischargeKey: true, clinicalDischargeSignature: true },
+    });
+    if (!initial) throw new ApiError(404, "Admission not found.", "ADMISSION_NOT_FOUND");
+    if (initial.clinicalDischargeKey === input.idempotencyKey) {
+      if (initial.clinicalDischargeSignature !== signature) {
+        throw new ApiError(409, "This clinical discharge key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+      }
+      const repeated = await tx.admission.findUniqueOrThrow({ where: { id: initial.id }, include: admissionInclude });
+      return { admission: repeated, prescriptionId: null as string | null };
+    }
+    await tx.$queryRaw`SELECT "id" FROM "admissions" WHERE "id" = ${initial.id} FOR UPDATE`;
+    const admission = await tx.admission.findUnique({ where: { id: initial.id }, include: admissionInclude });
+    if (!admission || admission.status !== "admitted") {
+      throw new ApiError(409, "Only active admissions can initiate clinical discharge.", "INVALID_ADMISSION_STATE");
+    }
+    if (!admission.visit) throw new ApiError(409, "The admission is not linked to a visit.", "ADMISSION_VISIT_NOT_FOUND");
+    let prescriptionId: string | null = null;
+    if ((input.takeHomeMedications ?? []).length > 0) {
+      const prescription = await tx.visitPrescription.create({
+        data: {
+          visitId: admission.visit.id,
+          authoredById: actor.id,
+          status: "active",
+          items: {
+            create: input.takeHomeMedications!.map((item) => ({
+              medication: item.medication.trim(),
+              instructions: [
+                item.dosage?.trim(),
+                item.route?.trim(),
+                item.frequency?.trim(),
+                item.duration?.trim(),
+                item.notes?.trim(),
+              ].filter(Boolean).join(" · "),
+            })),
+          },
+        },
+      });
+      prescriptionId = prescription.id;
+    }
+    await tx.admission.update({
+      where: { id: admission.id },
+      data: {
+        status: "discharge_initiated",
+        dischargeSummary: input.dischargeSummary.trim(),
+        finalDiagnosis: input.finalDiagnosis.trim(),
+        dischargeInitiatedAt: new Date(),
+        dischargeInitiatedById: actor.id,
+        clinicalDischargeKey: input.idempotencyKey,
+        clinicalDischargeSignature: signature,
+      },
+    });
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.clinical_discharge_initiated",
+      entityType: "admission",
+      entityId: admission.id,
+      metadata: {
+        admissionNumber: admission.admissionNumber,
+        finalDiagnosis: input.finalDiagnosis.trim(),
+        takeHomeMedicationCount: input.takeHomeMedications?.length ?? 0,
+      },
+    }, tx);
+    const updated = await tx.admission.findUniqueOrThrow({ where: { id: admission.id }, include: admissionInclude });
+    return { admission: updated, prescriptionId };
+  });
+  if (result.prescriptionId && input.takeHomeMedications?.length) {
+    await createMedicationOrder(actor, {
+      visitNumber: result.admission.visit!.visitNumber,
+      visitPrescriptionId: result.prescriptionId,
+      items: input.takeHomeMedications.map((item) => ({
+        productId: item.productId,
+        quantity: item.quantity,
+        dosage: item.dosage,
+        route: item.route,
+        frequency: item.frequency,
+        duration: item.duration,
+        notes: item.notes,
+      })),
+      idempotencyKey: `${input.idempotencyKey}:take-home`,
+    });
+  }
+  return admissionDto(result.admission);
+}
+
+export async function finalizeInpatientDischarge(
+  actor: AuthenticatedUser,
+  input: {
+    admissionNumber: string;
+    idempotencyKey: string;
+    overrideReason?: string;
+  },
+) {
+  const signature = JSON.stringify({
+    admissionNumber: input.admissionNumber,
+    overrideReason: input.overrideReason?.trim() ?? "",
+  });
+  const result = await prisma.$transaction(async (tx) => {
+    const initial = await tx.admission.findUnique({
+      where: { admissionNumber: input.admissionNumber },
+      select: { id: true, checkoutKey: true, checkoutSignature: true },
+    });
+    if (!initial) throw new ApiError(404, "Admission not found.", "ADMISSION_NOT_FOUND");
+    if (initial.checkoutKey === input.idempotencyKey) {
+      if (initial.checkoutSignature !== signature) {
+        throw new ApiError(409, "This checkout key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+      }
+      const repeated = await tx.admission.findUniqueOrThrow({ where: { id: initial.id }, include: admissionInclude });
+      return {
+        dto: admissionDto(repeated),
+        paymentMode: repeated.paymentMode,
+        admissionNumber: repeated.admissionNumber,
+      };
+    }
+    await tx.$queryRaw`SELECT "id" FROM "admissions" WHERE "id" = ${initial.id} FOR UPDATE`;
+    const admission = await tx.admission.findUnique({ where: { id: initial.id }, include: admissionInclude });
+    if (!admission || admission.status !== "discharge_initiated") {
+      throw new ApiError(409, "Only discharge-pending admissions can be finalized.", "INVALID_ADMISSION_STATE");
+    }
+    const dischargedAt = new Date();
+    const charge = await reconcileInpatientBedCharges(tx, admission, dischargedAt);
+    let netBalanceDue = new Prisma.Decimal(0);
+    let balancePaid = new Prisma.Decimal(0);
+    if (admission.paymentMode === "cash") {
+      const account = await tx.patientAccount.findUnique({ where: { patientId: admission.patientId }, select: { balance: true } });
+      const currentBill = await tx.bill.findUnique({ where: { id: admission.billId! }, select: { status: true } });
+      if (account && account.balance.gt(0) && currentBill?.status === "pending") {
+        await payBillInTransaction(tx, {
+          billNumber: admission.bill!.billNumber,
+          method: "balance",
+          idempotencyKey: `${input.idempotencyKey}:balance`,
+          actorId: actor.id,
+        });
+      }
+      const bill = await tx.bill.findUniqueOrThrow({
+        where: { id: admission.billId! },
+        include: { payments: true },
+      });
+      balancePaid = bill.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0));
+      netBalanceDue = money(bill.total.sub(balancePaid));
+    } else {
+      const patientPayBills = await tx.bill.findMany({
+        where: {
+          visitId: admission.visitId,
+          status: "pending",
+          patientPayConsentAt: { not: null },
+        },
+        include: { payments: true },
+      });
+      netBalanceDue = patientPayBills.reduce(
+        (sum, bill) => sum.add(bill.total.sub(
+          bill.payments.reduce((paid, payment) => paid.add(payment.amount), new Prisma.Decimal(0)),
+        )),
+        new Prisma.Decimal(0),
+      );
+    }
+    if (netBalanceDue.gt(0)) {
+      if (!input.overrideReason?.trim() || !["super_admin", "manager"].includes(actor.role)) {
+        throw new ApiError(409, "Final checkout requires settlement of the outstanding balance.", "INPATIENT_BALANCE_DUE");
+      }
+      await writeAudit({
+        actorId: actor.id,
+        action: "inpatient.final_checkout_override",
+        entityType: "admission",
+        entityId: admission.id,
+        metadata: { admissionNumber: admission.admissionNumber, netBalanceDue: netBalanceDue.toString(), reason: input.overrideReason.trim() },
+      }, tx);
+    }
+    const hmoOverrunParts: string[] = [];
+    if (admission.paymentMode === "hmo" && admission.hmoApprovedDays && charge.billableDays > admission.hmoApprovedDays) {
+      hmoOverrunParts.push(`actual ${charge.billableDays} days exceeds approved ${admission.hmoApprovedDays} days`);
+    }
+    if (admission.paymentMode === "hmo" && admission.hmoApprovedTier) {
+      const uncovered = charge.segments.filter(({ segment }) => segment.wardTier !== admission.hmoApprovedTier);
+      if (uncovered.length > 0) {
+        hmoOverrunParts.push(`bed tier ${uncovered.map(({ segment }) => segment.wardTier).join(", ")} exceeds approved tier ${admission.hmoApprovedTier}`);
+      }
+    }
+    const hmoOverrunReason = hmoOverrunParts.length > 0 ? hmoOverrunParts.join("; ") : null;
+    await tx.admission.update({
+      where: { id: admission.id },
+      data: {
+        status: "discharged",
+        dischargedById: actor.id,
+        dischargedAt,
+        netBalanceDue: money(netBalanceDue),
+        balancePaid,
+        depositApplied: money(Math.min(Number(admission.depositAmount), Number(balancePaid))),
+        hmoOverrunFlag: Boolean(hmoOverrunReason),
+        hmoOverrunReason,
+        checkoutKey: input.idempotencyKey,
+        checkoutSignature: signature,
+      },
+    });
+    await tx.bed.update({ where: { id: admission.bedId }, data: { status: "cleaning" } });
+    if (admission.visitId) {
+      await tx.visit.update({ where: { id: admission.visitId }, data: { status: "completed", completedAt: dischargedAt } });
+    }
+    for (const treatmentOrder of admission.treatmentOrders) {
+      if (treatmentOrder.status === "ordered") {
+        await tx.inpatientTreatmentOrder.update({
+          where: { id: treatmentOrder.id },
+          data: { status: "cancelled", cancelledAt: dischargedAt, cancellationReason: "Unadministered at final discharge" },
+        });
+        await releaseReservations(tx, { inpatientTreatmentOrderId: treatmentOrder.id });
+      }
+    }
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.final_checkout_completed",
+      entityType: "admission",
+      entityId: admission.id,
+      metadata: {
+        admissionNumber: admission.admissionNumber,
+        billableDays: charge.billableDays,
+        roomCharge: charge.roomCharge.toString(),
+        netBalanceDue: netBalanceDue.toString(),
+        hmoOverrunReason,
+      },
+    }, tx);
+    const updated = await tx.admission.findUniqueOrThrow({ where: { id: admission.id }, include: admissionInclude });
+    return {
+      dto: admissionDto(updated),
+      paymentMode: updated.paymentMode,
+      admissionNumber: updated.admissionNumber,
+    };
+  });
+  if (result.paymentMode === "hmo") {
+    await createAndSubmitHmoClaim(actor, {
+      sourceType: "inpatient",
+      sourceId: result.admissionNumber,
+      idempotencyKey: `${input.idempotencyKey}:hmo-claim`,
+    });
+  }
+  return result.dto;
+}
+
+export async function cancelInpatientAdmission(
+  actor: AuthenticatedUser,
+  input: { admissionNumber: string; reason: string; idempotencyKey: string },
+) {
+  if (!input.reason.trim()) throw new ApiError(400, "A cancellation reason is required.", "CANCELLATION_REASON_REQUIRED");
+  const signature = JSON.stringify({ admissionNumber: input.admissionNumber, reason: input.reason.trim() });
+  return prisma.$transaction(async (tx) => {
+    const initial = await tx.admission.findUnique({
+      where: { admissionNumber: input.admissionNumber },
+      select: { id: true, cancelKey: true, cancelSignature: true },
+    });
+    if (!initial) throw new ApiError(404, "Admission not found.", "ADMISSION_NOT_FOUND");
+    if (initial.cancelKey === input.idempotencyKey) {
+      if (initial.cancelSignature !== signature) {
+        throw new ApiError(409, "This cancellation key was already used with different details.", "IDEMPOTENCY_KEY_REUSED");
+      }
+      const repeated = await tx.admission.findUniqueOrThrow({ where: { id: initial.id }, include: admissionInclude });
+      return admissionDto(repeated);
+    }
+    await tx.$queryRaw`SELECT "id" FROM "admissions" WHERE "id" = ${initial.id} FOR UPDATE`;
+    const admission = await tx.admission.findUnique({ where: { id: initial.id }, include: admissionInclude });
+    if (!admission || !["admitted", "discharge_initiated"].includes(admission.status)) {
+      throw new ApiError(409, "Only active admissions can be cancelled.", "INVALID_ADMISSION_STATE");
+    }
+    const [labCount, medicationCount] = await Promise.all([
+      tx.labRequest.count({ where: { admissionId: admission.id } }),
+      tx.medicationOrder.count({ where: { admissionId: admission.id } }),
+    ]);
+    const clinicalServicesRendered =
+      admission.observations.length > 0 ||
+      admission.treatmentOrders.some((order) => order.administrations.length > 0) ||
+      labCount > 0 ||
+      medicationCount > 0;
+    for (const treatmentOrder of admission.treatmentOrders) {
+      await releaseReservations(tx, { inpatientTreatmentOrderId: treatmentOrder.id });
+      await tx.inpatientTreatmentOrder.update({
+        where: { id: treatmentOrder.id },
+        data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
+      });
+    }
+    if (admission.billId && admission.bill) {
+      const paidAmount = admission.bill.payments.reduce(
+        (sum, payment) => sum.add(payment.amount),
+        new Prisma.Decimal(0),
+      );
+      const openingItem = admission.bill.items.find((item) => item.sourceId === admission.id);
+      if (paidAmount.gt(0) && openingItem) {
+        const creditAmount = money(Prisma.Decimal.min(paidAmount, openingItem.lineTotal));
+        const account = await tx.patientAccount.upsert({
+          where: { patientId: admission.patientId },
+          create: { patientId: admission.patientId, balance: creditAmount },
+          update: { balance: { increment: creditAmount } },
+        });
+        await tx.patientAccountTransaction.create({
+          data: {
+            transactionNumber: accountTransactionNumber(),
+            patientId: admission.patientId,
+            accountId: account.id,
+            type: "CREDIT_UNUSED_SERVICE",
+            amount: creditAmount,
+            balanceAfter: account.balance,
+            billId: admission.billId,
+            billItemId: openingItem.id,
+            actorId: actor.id,
+            reason: input.reason.trim(),
+            idempotencyKey: `${input.idempotencyKey}:credit`,
+          },
+        });
+        await tx.billItem.update({
+          where: { id: openingItem.id },
+          data: {
+            status: "cancelled_credited",
+            cancelledAt: new Date(),
+            cancellationReason: input.reason.trim(),
+          },
+        });
+      }
+      await tx.bill.update({
+        where: { id: admission.billId },
+        data: { status: "cancelled", cancellationReason: input.reason.trim(), cancelledById: actor.id, cancelledAt: new Date() },
+      });
+    }
+    await tx.bed.update({ where: { id: admission.bedId }, data: { status: "available" } });
+    await tx.admission.update({
+      where: { id: admission.id },
+      data: {
+        status: "cancelled",
+        cancelledAt: new Date(),
+        cancelledById: actor.id,
+        cancellationReason: input.reason.trim(),
+        cancelKey: input.idempotencyKey,
+        cancelSignature: signature,
+      },
+    });
+    if (!clinicalServicesRendered && admission.visitId) {
+      await tx.visit.update({
+        where: { id: admission.visitId },
+        data: { status: "cancelled", cancellationReason: input.reason.trim() },
+      });
+    }
+    await writeAudit({
+      actorId: actor.id,
+      action: "inpatient.admission_cancelled",
+      entityType: "admission",
+      entityId: admission.id,
+      metadata: { admissionNumber: admission.admissionNumber, reason: input.reason.trim(), clinicalServicesRendered },
+    }, tx);
+    const updated = await tx.admission.findUniqueOrThrow({ where: { id: admission.id }, include: admissionInclude });
+    return admissionDto(updated);
+  });
+}
+
+export async function updateAdmissionHmoAuthorization(
+  actor: AuthenticatedUser,
+  input: {
+    admissionNumber: string;
+    preAuthCode: string;
+    approvedTier: string;
+    approvedDays: number;
+    reason?: string;
+  },
+) {
+  const admission = await prisma.admission.update({
+    where: { admissionNumber: input.admissionNumber },
+    data: {
+      hmoPreAuthCode: input.preAuthCode.trim(),
+      hmoApprovedTier: input.approvedTier.trim(),
+      hmoApprovedDays: input.approvedDays,
+      hmoAuthorizationReason: input.reason?.trim() || "Updated HMO authorization",
+      hmoAuthorizedAt: new Date(),
+      hmoAuthorizedById: actor.id,
+      hmoOverrunFlag: false,
+      hmoOverrunReason: null,
+      hmoOverrunResolvedAt: new Date(),
+      hmoOverrunResolvedById: actor.id,
+      hmoOverrunResolutionReason: input.reason?.trim() || "Updated HMO authorization",
+    },
+  });
+  await writeAudit({
+    actorId: actor.id,
+    action: "inpatient.hmo_authorization_updated",
+    entityType: "admission",
+    entityId: admission.id,
+    metadata: { admissionNumber: input.admissionNumber, approvedTier: input.approvedTier, approvedDays: input.approvedDays },
+  });
+  return admission;
+}
+
+export async function convertAdmissionHmoOverrunToPatientPay(
+  actor: AuthenticatedUser,
+  input: { admissionNumber: string; reason: string; patientConsent: boolean },
+) {
+  if (!input.reason.trim() || !input.patientConsent) {
+    throw new ApiError(400, "Consent and a reason are required for patient-pay conversion.", "PATIENT_PAY_CONSENT_REQUIRED");
+  }
+  const admission = await prisma.admission.findUnique({ where: { admissionNumber: input.admissionNumber } });
+  if (!admission) throw new ApiError(404, "Admission not found.", "ADMISSION_NOT_FOUND");
+  const updated = await prisma.admission.update({
+    where: { id: admission.id },
+    data: {
+      paymentMode: "cash",
+      isHmoConverted: true,
+      patientPayConsentAt: new Date(),
+      patientPayConsentById: actor.id,
+      patientPayConsentReason: input.reason.trim(),
+      hmoOverrunFlag: false,
+      hmoOverrunResolvedAt: new Date(),
+      hmoOverrunResolvedById: actor.id,
+      hmoOverrunResolutionReason: input.reason.trim(),
+    },
+  });
+  if (admission.visitId) {
+    await prisma.visit.update({
+      where: { id: admission.visitId },
+      data: {
+        paymentMode: "cash",
+        isHmoConverted: true,
+        patientPayConsentAt: new Date(),
+        patientPayConsentById: actor.id,
+        patientPayConsentReason: input.reason.trim(),
+      },
+    });
+  }
+  await writeAudit({
+    actorId: actor.id,
+    action: "inpatient.hmo_overrun_converted_to_patient_pay",
+    entityType: "admission",
+    entityId: admission.id,
+    metadata: { admissionNumber: input.admissionNumber, reason: input.reason.trim() },
+  });
+  return updated;
+}
+
+export async function orderInpatientMedication(
+  actor: AuthenticatedUser,
+  input: {
+    admissionNumber: string;
+    items: Array<{
+      productId: string;
+      quantity: number;
+      dosage?: string;
+      route?: string;
+      frequency?: string;
+      duration?: string;
+      notes?: string;
+    }>;
+    idempotencyKey: string;
+  },
+) {
+  if (input.items.length === 0) throw new ApiError(400, "Add at least one medication.", "EMPTY_MEDICATION_ORDER");
+  const result = await prisma.$transaction(async (tx) => {
+    const admission = await tx.admission.findUnique({
+      where: { admissionNumber: input.admissionNumber },
+      include: { visit: { select: { visitNumber: true } } },
+    });
+    if (!admission || !["admitted", "discharge_initiated"].includes(admission.status) || !admission.visit) {
+      throw new ApiError(409, "Medication orders require an active admission with a linked visit.", "INVALID_ADMISSION_STATE");
+    }
+    const prescription = await tx.visitPrescription.create({
+      data: {
+        visitId: admission.visitId!,
+        authoredById: actor.id,
+        status: "active",
+        items: {
+          create: input.items.map((item) => ({
+            medication: item.productId,
+            instructions: [
+              item.dosage?.trim(),
+              item.route?.trim(),
+              item.frequency?.trim(),
+              item.duration?.trim(),
+              item.notes?.trim(),
+            ].filter(Boolean).join(" · "),
+          })),
+        },
+      },
+    });
+    return { visitNumber: admission.visit.visitNumber, prescriptionId: prescription.id };
+  });
+  return createMedicationOrder(actor, {
+    visitNumber: result.visitNumber,
+    admissionNumber: input.admissionNumber,
+    visitPrescriptionId: result.prescriptionId,
+    items: input.items,
+    idempotencyKey: input.idempotencyKey,
+  });
 }

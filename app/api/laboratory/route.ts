@@ -8,6 +8,7 @@ import { assertFeatureRole } from "@/lib/server/permissions";
 const requestSchema = z.object({
   patientId: z.string().trim().min(1),
   visitId: z.string().trim().min(1).optional(),
+  admissionNumber: z.string().trim().min(1).optional(),
   testIds: z.array(z.string().trim().min(1).max(100)).min(1).max(50),
   notes: z.string().trim().max(5000).optional(),
   idempotencyKey: z.uuid(),
@@ -50,6 +51,7 @@ export async function POST(request: Request) {
     const labRequest = await createLabRequest(actor, {
       patientNumber: input.patientId,
       visitNumber: input.visitId,
+      admissionNumber: input.admissionNumber,
       testIds: input.testIds,
       notes: input.notes,
       idempotencyKey: input.idempotencyKey,

@@ -508,6 +508,7 @@ export default function LaboratoryPage() {
                     {request.patientId} · {request.id} ·{" "}
                     {request.patientType.toUpperCase()}
                   </p>
+                  {request.admissionNumber ? <Badge variant="outline">INPATIENT · {request.admissionWard} / Bed {request.admissionBed}</Badge> : null}
                   <p className="mt-1 text-sm">
                     {request.tests.map((test) => test.name).join(", ")}
                   </p>

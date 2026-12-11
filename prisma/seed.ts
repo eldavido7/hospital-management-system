@@ -113,9 +113,12 @@ async function resetDatabase() {
   await prisma.hmoClaimItem.deleteMany();
   await prisma.hmoClaim.deleteMany();
   await prisma.inpatientTreatmentAdministration.deleteMany();
+  await prisma.inventoryReservation.deleteMany();
   await prisma.inpatientTreatmentOrder.deleteMany();
   await prisma.inpatientObservation.deleteMany();
+  await prisma.wardNote.deleteMany();
   await prisma.admissionTransfer.deleteMany();
+  await prisma.admissionRequest.deleteMany();
   await prisma.admission.deleteMany();
   await prisma.bed.deleteMany();
   await prisma.ward.deleteMany();
@@ -123,7 +126,6 @@ async function resetDatabase() {
   await prisma.vaccinationOrder.deleteMany();
   await prisma.medicationFulfillment.deleteMany();
   await prisma.inventoryMovement.deleteMany();
-  await prisma.inventoryReservation.deleteMany();
   await prisma.medicationOrderItem.deleteMany();
   await prisma.medicationOrder.deleteMany();
   await prisma.inventoryBatch.deleteMany();
@@ -1006,7 +1008,10 @@ async function seedDemoRecords(
       enteredById: labStaff.id,
       finalizedAt: inDays(-1, 13),
       parameters: {
-        create: fbcTest.parameters.map((parameter, sortOrder) => {
+        create: (fbcTest.parameters.length > 0
+          ? fbcTest.parameters
+          : [{ name: "WBC count", normalRange: "4,000-11,000", unit: "/µL", category: "Hematology" }]
+        ).map((parameter, sortOrder) => {
           const value = resultValueByName[parameter.name] ?? "0";
           return {
             name: parameter.name,
@@ -1174,6 +1179,7 @@ async function seedInventoryAndWards() {
     ["CONS-013", "Cotton Wool", "cotton", 80, 100],
     ["CONS-014", "Surgical Tape", "tape", 120, 80],
     ["CONS-015", "Gauze Swabs", "gauze", 50, 200],
+    ["CONS-016", "Water for Injection", "water_for_injection", 30, 200],
   ] as const;
   const vaccines = [
     ["vaccine-001", "COVID-19 Vaccine", "COVID-19", 0, 100, 2, 21, true, null, null],
@@ -1187,8 +1193,8 @@ async function seedInventoryAndWards() {
   for (const [code, name, dosage, form, price, quantity] of medicines) {
     const product = await prisma.inventoryProduct.upsert({
       where: { code },
-      update: { name, dosage, form, price, active: true },
-      create: { code, name, description: `${name} inventory product`, category: "medicine", type: "medicine", dosage, form, price, active: true },
+      update: { name, dosage, form, price, active: true, requiresWaterForInjection: code === "MED-1008" },
+      create: { code, name, description: `${name} inventory product`, category: "medicine", type: "medicine", dosage, form, price, active: true, requiresWaterForInjection: code === "MED-1008" },
     });
     const batch = await prisma.inventoryBatch.upsert({
       where: { productId_batchNumber: { productId: product.id, batchNumber: `SEED-${code}` } },
@@ -1239,33 +1245,532 @@ async function seedInventoryAndWards() {
   }
 
   const wards = [
-    { name: "General Ward", code: "GENERAL", location: "Block A", beds: [
-      { bedNumber: "101", type: "Standard", dailyRate: 5000 },
-      { bedNumber: "102", type: "Standard", dailyRate: 5000 },
-      { bedNumber: "103", type: "Standard", dailyRate: 5000 },
+    { name: "Male General Ward", code: "MALE-GEN", location: "Block A", tier: "general", depositAmount: 20000, beds: [
+      { bedNumber: "101", type: "Standard", dailyRate: 5000, status: "available" },
+      { bedNumber: "102", type: "Standard", dailyRate: 5000, status: "available" },
+      { bedNumber: "103", type: "Standard", dailyRate: 5000, status: "available" },
+      { bedNumber: "104", type: "Standard", dailyRate: 5000, status: "maintenance" },
     ] },
-    { name: "Private Ward", code: "PRIVATE", location: "Block B", beds: [
-      { bedNumber: "104", type: "Private", dailyRate: 8000 },
-      { bedNumber: "105", type: "Private", dailyRate: 8000 },
+    { name: "Female General Ward", code: "FEMALE-GEN", location: "Block A", tier: "general", depositAmount: 20000, beds: [
+      { bedNumber: "201", type: "Standard", dailyRate: 5500, status: "available" },
+      { bedNumber: "202", type: "Standard", dailyRate: 5500, status: "available" },
+      { bedNumber: "203", type: "Standard", dailyRate: 5500, status: "available" },
+      { bedNumber: "204", type: "Standard", dailyRate: 5500, status: "cleaning" },
     ] },
-    { name: "ICU", code: "ICU", location: "Block C", beds: [
-      { bedNumber: "201", type: "ICU", dailyRate: 15000 },
-      { bedNumber: "202", type: "ICU", dailyRate: 15000 },
+    { name: "Private Ward", code: "PRIVATE", location: "Block B", tier: "private", depositAmount: 50000, beds: [
+      { bedNumber: "301", type: "Private", dailyRate: 12000, status: "available" },
+      { bedNumber: "302", type: "Private", dailyRate: 12000, status: "available" },
+      { bedNumber: "303", type: "Private", dailyRate: 12000, status: "available" },
+      { bedNumber: "304", type: "Private", dailyRate: 12000, status: "available" },
+    ] },
+    { name: "VIP / Executive Suite", code: "VIP", location: "Block C", tier: "vip", depositAmount: 100000, beds: [
+      { bedNumber: "401", type: "VIP", dailyRate: 25000, status: "available" },
+      { bedNumber: "402", type: "VIP", dailyRate: 25000, status: "available" },
+    ] },
+    { name: "ICU", code: "ICU", location: "Block D", tier: "icu", depositAmount: 150000, beds: [
+      { bedNumber: "501", type: "ICU", dailyRate: 40000, status: "available" },
+      { bedNumber: "502", type: "ICU", dailyRate: 40000, status: "available" },
     ] },
   ];
   for (const wardSeed of wards) {
     const ward = await prisma.ward.upsert({
       where: { code: wardSeed.code },
-      update: { name: wardSeed.name, location: wardSeed.location, active: true },
-      create: { name: wardSeed.name, code: wardSeed.code, location: wardSeed.location, active: true },
+      update: { name: wardSeed.name, location: wardSeed.location, tier: wardSeed.tier, depositAmount: wardSeed.depositAmount, active: true },
+      create: { name: wardSeed.name, code: wardSeed.code, location: wardSeed.location, tier: wardSeed.tier, depositAmount: wardSeed.depositAmount, active: true },
     });
     for (const bedSeed of wardSeed.beds) {
       await prisma.bed.upsert({
         where: { wardId_bedNumber: { wardId: ward.id, bedNumber: bedSeed.bedNumber } },
-        update: { type: bedSeed.type, dailyRate: bedSeed.dailyRate },
-        create: { wardId: ward.id, bedNumber: bedSeed.bedNumber, type: bedSeed.type, dailyRate: bedSeed.dailyRate, status: "available" },
+        update: { type: bedSeed.type, dailyRate: bedSeed.dailyRate, status: bedSeed.status as "available" | "maintenance" | "cleaning" },
+        create: { wardId: ward.id, bedNumber: bedSeed.bedNumber, type: bedSeed.type, dailyRate: bedSeed.dailyRate, status: bedSeed.status as "available" | "maintenance" | "cleaning" },
       });
     }
+  }
+}
+
+async function seedInpatientRecords(staffByUsername: Map<string, { id: string; username: string; name: string }>) {
+  const requiredStaff = (username: string) => {
+    const staff = staffByUsername.get(username);
+    if (!staff) throw new Error(`Missing seeded demo account: ${username}`);
+    return staff;
+  };
+  const doctor = requiredStaff("doctor");
+  const nurse = requiredStaff("nurse");
+  const cashier = requiredStaff("cashier");
+  const registration = requiredStaff("reception");
+  const manager = requiredStaff("manager");
+  const now = new Date();
+  const daysAgo = (days: number) => new Date(now.getTime() - days * 86400000);
+
+  const extraPatient = await prisma.patient.upsert({
+    where: { patientNumber: "P-1006" },
+    update: {},
+    create: {
+      patientNumber: "P-1006",
+      firstName: "Grace",
+      lastName: "Walkout",
+      dateOfBirth: new Date("1988-07-19T00:00:00.000Z"),
+      gender: "Female",
+      phone: "08010006006",
+      normalizedPhone: "08010006006",
+      email: "grace.walkout@example.com",
+      address: "14 Seed Street, Lagos",
+      patientType: "cash",
+      bloodGroup: "A-",
+      nextOfKinName: "Peter Walkout",
+      nextOfKinPhone: "08010006016",
+      nextOfKinRelationship: "Spouse",
+      registeredById: registration.id,
+    },
+  });
+
+  const bed = async (wardCode: string, bedNumber: string) => {
+    const found = await prisma.bed.findFirst({
+      where: { ward: { code: wardCode }, bedNumber },
+      include: { ward: true },
+    });
+    if (!found) throw new Error(`Missing seeded bed ${wardCode}-${bedNumber}`);
+    return found;
+  };
+  const patient = async (patientNumber: string) => {
+    const found = await prisma.patient.findUnique({ where: { patientNumber } });
+    if (!found) throw new Error(`Missing seeded patient ${patientNumber}`);
+    return found;
+  };
+
+  type AdmissionStatus = "admitted" | "discharge_initiated" | "discharged" | "cancelled";
+  type BillStatus = "pending" | "hmo_pending" | "paid" | "cancelled";
+  const createAdmission = async (input: {
+    key: string;
+    patientNumber: string;
+    bedCode: string;
+    bedNumber: string;
+    status: AdmissionStatus;
+    billStatus: BillStatus;
+    admittedAt: Date;
+    dischargedAt?: Date;
+    depositAmount?: number;
+    hmoPreAuthCode?: string;
+    hmoApprovedTier?: string;
+    hmoApprovedDays?: number;
+    diagnosis: string;
+    dischargeSummary?: string;
+    finalDiagnosis?: string;
+    cancellationReason?: string;
+  }) => {
+    const currentPatient = input.patientNumber === extraPatient.patientNumber
+      ? extraPatient
+      : await patient(input.patientNumber);
+    const currentBed = await bed(input.bedCode, input.bedNumber);
+    const visit = await prisma.visit.create({
+      data: {
+        visitNumber: `V-SEED-INPATIENT-${input.key}`,
+        patientId: currentPatient.id,
+        paymentMode: currentPatient.patientType,
+        status: input.status === "discharged"
+          ? "completed"
+          : input.status === "cancelled"
+            ? "cancelled"
+            : "ongoing_treatment",
+        doctorId: doctor.id,
+        type: "inpatient",
+        presentingComplaints: input.diagnosis,
+        completedAt: input.status === "discharged" ? input.dischargedAt : null,
+        cancellationReason: input.status === "cancelled" ? input.cancellationReason : null,
+      },
+    });
+    const admission = await prisma.admission.create({
+      data: {
+        admissionNumber: `ADM-SEED-${input.key}`,
+        patientId: currentPatient.id,
+        visitId: visit.id,
+        bedId: currentBed.id,
+        doctorId: doctor.id,
+        admittedById: manager.id,
+        status: input.status,
+        paymentMode: currentPatient.patientType,
+        depositAmount: input.depositAmount ?? 0,
+        depositApplied: input.depositAmount ?? 0,
+        balancePaid: input.billStatus === "paid" ? Number(currentBed.dailyRate) : 0,
+        netBalanceDue: 0,
+        hmoPreAuthCode: input.hmoPreAuthCode,
+        hmoApprovedTier: input.hmoApprovedTier,
+        hmoApprovedDays: input.hmoApprovedDays,
+        hmoAuthorizedAt: input.hmoPreAuthCode ? new Date() : null,
+        hmoAuthorizedById: input.hmoPreAuthCode ? manager.id : null,
+        hmoAuthorizationReason: input.hmoPreAuthCode ? "Seeded HMO pre-authorisation" : null,
+        diagnosis: input.diagnosis,
+        admissionNotes: "Seeded realistic inpatient admission",
+        dischargeSummary: input.dischargeSummary,
+        finalDiagnosis: input.finalDiagnosis ?? "",
+        dischargeInitiatedAt: input.status === "discharge_initiated" ? new Date() : null,
+        dischargeInitiatedById: input.status === "discharge_initiated" ? doctor.id : null,
+        dischargedAt: input.dischargedAt,
+        dischargedById: input.status === "discharged" ? doctor.id : null,
+        cancelledAt: input.status === "cancelled" ? input.dischargedAt : null,
+        cancelledById: input.status === "cancelled" ? manager.id : null,
+        cancellationReason: input.cancellationReason,
+        admittedAt: input.admittedAt,
+        idempotencyKey: `seed-admission-${input.key}`,
+        requestSignature: `seed-admission-${input.key}`,
+      },
+    });
+    const bill = await prisma.bill.create({
+      data: {
+        billNumber: `BILL-SEED-${input.key}`,
+        patientId: currentPatient.id,
+        visitId: visit.id,
+        sourceKey: `seed-admission:${admission.id}`,
+        type: "inpatient",
+        status: input.billStatus,
+        subtotal: currentBed.dailyRate,
+        total: currentBed.dailyRate,
+        createdById: manager.id,
+        items: {
+          create: {
+            description: `Inpatient bed ${currentBed.ward.name} ${currentBed.bedNumber} - opening day`,
+            quantity: 1,
+            unitPrice: currentBed.dailyRate,
+            lineTotal: currentBed.dailyRate,
+            sourceDepartment: "inpatient",
+            sourceId: admission.id,
+          },
+        },
+      },
+    });
+    await prisma.admission.update({ where: { id: admission.id }, data: { billId: bill.id } });
+    if (input.billStatus === "paid") {
+      await prisma.billPayment.create({
+        data: {
+          paymentNumber: `PAY-SEED-${input.key}`,
+          billId: bill.id,
+          amount: currentBed.dailyRate,
+          method: "cash",
+          cashierId: cashier.id,
+          idempotencyKey: `seed-payment-${input.key}`,
+        },
+      });
+    }
+    if (input.depositAmount && input.depositAmount > 0) {
+      const account = await prisma.patientAccount.upsert({
+        where: { patientId: currentPatient.id },
+        create: { patientId: currentPatient.id, balance: input.depositAmount },
+        update: { balance: { increment: input.depositAmount } },
+      });
+      await prisma.patientAccountTransaction.create({
+        data: {
+          transactionNumber: `ACCT-SEED-${input.key}`,
+          patientId: currentPatient.id,
+          accountId: account.id,
+          type: "deposit_credit",
+          amount: input.depositAmount,
+          balanceAfter: account.balance,
+          actorId: cashier.id,
+          reason: "Seeded inpatient admission deposit",
+          idempotencyKey: `seed-deposit-${input.key}`,
+        },
+      });
+    }
+    if (["admitted", "discharge_initiated"].includes(input.status)) {
+      await prisma.bed.update({ where: { id: currentBed.id }, data: { status: "occupied" } });
+    }
+    return { admission, bill, visit, bed: currentBed };
+  };
+
+  const createTreatment = async (input: {
+    admissionId: string;
+    billId: string;
+    key: string;
+    productCode: string;
+    quantity: number;
+    administeredQuantity: number;
+    status: "ordered" | "administered";
+  }) => {
+    const product = await prisma.inventoryProduct.findUnique({ where: { code: input.productCode } });
+    if (!product) throw new Error(`Missing treatment product ${input.productCode}`);
+    const batch = await prisma.inventoryBatch.findFirst({ where: { productId: product.id } });
+    if (!batch) throw new Error(`Missing batch for ${input.productCode}`);
+    const unitPrice = product.price;
+    const lineTotal = unitPrice.mul(input.quantity);
+    const order = await prisma.inpatientTreatmentOrder.create({
+      data: {
+        orderNumber: `TREAT-SEED-${input.key}`,
+        admissionId: input.admissionId,
+        productId: product.id,
+        description: `${product.name} - seeded inpatient treatment`,
+        medicationType: product.form,
+        route: "IV",
+        dosage: product.dosage,
+        duration: "3 days",
+        frequency: "Every 8 hours",
+        instructions: "Monitor for adverse reaction",
+        quantity: input.quantity,
+        unitPrice,
+        lineTotal,
+        status: input.status,
+        orderedById: doctor.id,
+        idempotencyKey: `seed-treatment-${input.key}`,
+        requestSignature: `seed-treatment-${input.key}`,
+      },
+    });
+    await prisma.inventoryReservation.create({
+      data: {
+        batchId: batch.id,
+        inpatientTreatmentOrderId: order.id,
+        quantity: input.quantity,
+        status: input.status === "administered" ? "fulfilled" : "reserved",
+      },
+    });
+    await prisma.billItem.create({
+      data: {
+        billId: input.billId,
+        description: order.description,
+        quantity: input.quantity,
+        unitPrice,
+        lineTotal,
+        sourceDepartment: "inpatient",
+        sourceId: order.orderNumber,
+      },
+    });
+    await prisma.bill.update({
+      where: { id: input.billId },
+      data: { subtotal: { increment: lineTotal }, total: { increment: lineTotal } },
+    });
+    let administered = 0;
+    while (administered < input.administeredQuantity) {
+      const amount = Math.min(1, input.administeredQuantity - administered);
+      await prisma.inpatientTreatmentAdministration.create({
+        data: {
+          orderId: order.id,
+          quantity: amount,
+          dose: product.dosage,
+          route: "IV",
+          site: "Left arm",
+          notes: "Seeded ward administration",
+          administeredById: nurse.id,
+          idempotencyKey: `seed-administration-${input.key}-${administered}`,
+          requestSignature: `seed-administration-${input.key}-${administered}`,
+        },
+      });
+      administered += amount;
+    }
+    const consumableCodes = product.requiresWaterForInjection
+      ? ["CONS-001", "CONS-016"]
+      : ["CONS-001"];
+    for (const [index, consumableCode] of consumableCodes.entries()) {
+      const consumable = await prisma.inventoryProduct.findUnique({ where: { code: consumableCode } });
+      if (!consumable) throw new Error(`Missing consumable ${consumableCode}`);
+      const consumableBatch = await prisma.inventoryBatch.findFirst({ where: { productId: consumable.id } });
+      if (!consumableBatch) throw new Error(`Missing consumable batch ${consumableCode}`);
+      const consumableOrder = await prisma.inpatientTreatmentOrder.create({
+        data: {
+          orderNumber: `TREAT-SEED-${input.key}-C${index + 1}`,
+          admissionId: input.admissionId,
+          productId: consumable.id,
+          description: `${consumable.name} - seeded consumable`,
+          medicationType: consumable.form,
+          quantity: input.administeredQuantity,
+          unitPrice: consumable.price,
+          lineTotal: consumable.price.mul(input.administeredQuantity),
+          status: input.status,
+          orderedById: doctor.id,
+          bundleRole: consumableCode === "CONS-001" ? "syringe" : "water_for_injection",
+          bundleForTreatmentOrderId: order.id,
+          idempotencyKey: `seed-treatment-${input.key}-c${index + 1}`,
+          requestSignature: `seed-treatment-${input.key}-c${index + 1}`,
+        },
+      });
+      await prisma.inventoryReservation.create({
+        data: {
+          batchId: consumableBatch.id,
+          inpatientTreatmentOrderId: consumableOrder.id,
+          quantity: input.administeredQuantity,
+          status: input.status === "administered" ? "fulfilled" : "reserved",
+        },
+      });
+      await prisma.billItem.create({
+        data: {
+          billId: input.billId,
+          description: consumableOrder.description,
+          quantity: input.administeredQuantity,
+          unitPrice: consumable.price,
+          lineTotal: consumable.price.mul(input.administeredQuantity),
+          sourceDepartment: "inpatient",
+          sourceId: consumableOrder.orderNumber,
+        },
+      });
+      await prisma.bill.update({
+        where: { id: input.billId },
+        data: {
+          subtotal: { increment: consumable.price.mul(input.administeredQuantity) },
+          total: { increment: consumable.price.mul(input.administeredQuantity) },
+        },
+      });
+    }
+  };
+
+  const cashActive = await createAdmission({
+    key: "CASH-ACTIVE",
+    patientNumber: "P-1001",
+    bedCode: "MALE-GEN",
+    bedNumber: "101",
+    status: "admitted",
+    billStatus: "pending",
+    admittedAt: daysAgo(3),
+    depositAmount: 20000,
+    diagnosis: "Severe dehydration with electrolyte imbalance",
+  });
+  await prisma.inpatientObservation.create({
+    data: {
+      admissionId: cashActive.admission.id,
+      temperature: 37.8,
+      bloodPressure: "118/76",
+      pulseRate: 92,
+      respiratoryRate: 18,
+      oxygenSaturation: 97,
+      weight: 72,
+      height: 170,
+      bmi: 24.9,
+      bmiInterpretation: "Normal weight",
+      remarks: "Improving after IV fluids",
+      nurseId: nurse.id,
+    },
+  });
+  await prisma.wardNote.create({
+    data: { admissionId: cashActive.admission.id, category: "DOCTOR_ROUND", note: "Continue IV fluids and reassess electrolytes.", authorId: doctor.id, authorRole: "doctor" },
+  });
+  await createTreatment({
+    admissionId: cashActive.admission.id,
+    billId: cashActive.bill.id,
+    key: "CASH-PARTIAL",
+    productCode: "MED-1008",
+    quantity: 3,
+    administeredQuantity: 1,
+    status: "ordered",
+  });
+
+  const hmoActive = await createAdmission({
+    key: "HMO-ACTIVE",
+    patientNumber: "P-1002",
+    bedCode: "MALE-GEN",
+    bedNumber: "102",
+    status: "admitted",
+    billStatus: "hmo_pending",
+    admittedAt: daysAgo(4),
+    hmoPreAuthCode: "HMO-SEED-PA-1002",
+    hmoApprovedTier: "general",
+    hmoApprovedDays: 5,
+    diagnosis: "Asthma exacerbation requiring monitoring",
+  });
+  const privateBed = await bed("PRIVATE", "301");
+  await prisma.admissionTransfer.create({
+    data: {
+      admissionId: hmoActive.admission.id,
+      fromBedId: hmoActive.bed.id,
+      toBedId: privateBed.id,
+      actorId: manager.id,
+      reason: "Escalated to private ward for closer monitoring",
+      transferredAt: daysAgo(1),
+    },
+  });
+  await prisma.bed.update({ where: { id: hmoActive.bed.id }, data: { status: "available" } });
+  await prisma.bed.update({ where: { id: privateBed.id }, data: { status: "occupied" } });
+  await prisma.admission.update({ where: { id: hmoActive.admission.id }, data: { bedId: privateBed.id } });
+  await prisma.wardNote.create({
+    data: { admissionId: hmoActive.admission.id, category: "NURSING_NIGHT", note: "SpO2 stable; nebulisation completed.", authorId: nurse.id, authorRole: "vitals" },
+  });
+  await createTreatment({
+    admissionId: hmoActive.admission.id,
+    billId: hmoActive.bill.id,
+    key: "HMO-COMPLETE",
+    productCode: "MED-1007",
+    quantity: 2,
+    administeredQuantity: 2,
+    status: "administered",
+  });
+
+  const dischargePending = await createAdmission({
+    key: "DISCHARGE-PENDING",
+    patientNumber: "P-1003",
+    bedCode: "ICU",
+    bedNumber: "501",
+    status: "discharge_initiated",
+    billStatus: "hmo_pending",
+    admittedAt: daysAgo(6),
+    hmoPreAuthCode: "HMO-SEED-PA-1003",
+    hmoApprovedTier: "icu",
+    hmoApprovedDays: 7,
+    diagnosis: "Severe pneumonia",
+    dischargeSummary: "Clinical improvement; continue oral antibiotics at home.",
+    finalDiagnosis: "Community-acquired pneumonia, resolved",
+  });
+  await prisma.wardNote.create({
+    data: { admissionId: dischargePending.admission.id, category: "DOCTOR_ROUND", note: "Clinically stable for discharge; pending billing clearance.", authorId: doctor.id, authorRole: "doctor" },
+  });
+
+  await createAdmission({
+    key: "DISCHARGED-ONE",
+    patientNumber: "P-1004",
+    bedCode: "FEMALE-GEN",
+    bedNumber: "201",
+    status: "discharged",
+    billStatus: "paid",
+    admittedAt: daysAgo(10),
+    dischargedAt: daysAgo(7),
+    diagnosis: "Acute gastroenteritis",
+    dischargeSummary: "Symptoms resolved; hydration and diet advice given.",
+    finalDiagnosis: "Gastroenteritis",
+  });
+  await createAdmission({
+    key: "DISCHARGED-TWO",
+    patientNumber: "P-1005",
+    bedCode: "PRIVATE",
+    bedNumber: "302",
+    status: "discharged",
+    billStatus: "paid",
+    admittedAt: daysAgo(8),
+    dischargedAt: daysAgo(6),
+    diagnosis: "Post-operative observation",
+    dischargeSummary: "No complications; follow-up in one week.",
+    finalDiagnosis: "Post-operative recovery",
+  });
+  await createAdmission({
+    key: "CANCELLED",
+    patientNumber: extraPatient.patientNumber,
+    bedCode: "VIP",
+    bedNumber: "401",
+    status: "cancelled",
+    billStatus: "cancelled",
+    admittedAt: daysAgo(2),
+    dischargedAt: daysAgo(2),
+    diagnosis: "Erroneous admission",
+    cancellationReason: "Patient left before ward care started",
+  });
+
+  const requestRows = [
+    { key: "REQ-CASH-ROUTINE", patientNumber: "P-1001", status: "pending_admission" as const, urgency: "routine" as const, diagnosis: "Persistent fever requiring observation", wardCode: "MALE-GEN" },
+    { key: "REQ-CASH-EMERGENCY", patientNumber: "P-1004", status: "pending_admission" as const, urgency: "emergency" as const, diagnosis: "Acute respiratory distress", wardCode: "ICU" },
+    { key: "REQ-HMO-ROUTINE", patientNumber: "P-1002", status: "hmo_pending" as const, urgency: "routine" as const, diagnosis: "Elective monitoring", wardCode: "PRIVATE" },
+    { key: "REQ-HMO-EMERGENCY", patientNumber: "P-1003", status: "hmo_pending" as const, urgency: "emergency" as const, diagnosis: "Sepsis requiring ICU", wardCode: "ICU" },
+  ];
+  for (const row of requestRows) {
+    const currentPatient = await patient(row.patientNumber);
+    const requestedWard = await prisma.ward.findUnique({ where: { code: row.wardCode } });
+    await prisma.admissionRequest.create({
+      data: {
+        requestNumber: `ADMR-SEED-${row.key}`,
+        patientId: currentPatient.id,
+        requestedById: doctor.id,
+        recommendedWardId: requestedWard?.id,
+        recommendedWardType: requestedWard?.tier ?? "",
+        provisionalDiagnosis: row.diagnosis,
+        clinicalNotes: "Seeded admission request for workflow testing",
+        urgency: row.urgency,
+        status: row.status,
+        idempotencyKey: `seed-request-${row.key}`,
+        requestSignature: `seed-request-${row.key}`,
+      },
+    });
   }
 }
 
@@ -1279,6 +1784,7 @@ async function seed() {
   const { staffByUsername, providerIdByName } = await seedMasterData();
   await seedDemoRecords(staffByUsername, providerIdByName);
   await seedInventoryAndWards();
+  await seedInpatientRecords(staffByUsername);
   console.info(`Demo login: ${DEMO_ADMIN_USERNAME} / ${DEMO_PASSWORD}`);
   console.info("All seeded staff usernames use the same demo password.");
 }
