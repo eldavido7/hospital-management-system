@@ -302,3 +302,22 @@ The implementation must preserve the existing roles, permissions, workflow rules
 - Authenticated browser acceptance was not run.
 - The user should confirm direct/admission-request flows, HMO authorization/conversion, deposit/emergency bypass, ward/bed administration, inventory search/consumables, inpatient Lab/Pharmacy queues, clinical discharge/final checkout, cancellation, and read-only history in the running app.
 - The current implementation is statically verified and database-seeded, but it is not browser-acceptance complete.
+
+### Follow-up correction — inpatient bed amount DTO
+
+- The shared `AdmitPatientDialog` crashed while rendering bed choices because the inpatient summary DTO omitted `depositAmount`; the bed option called `toLocaleString()` on `undefined`.
+- The inpatient summary and admission DTOs now include `depositAmount` from the ward, matching the `InpatientBed` client type.
+- The shared dialog also formats bed daily rates and deposit amounts through a defensive formatter that falls back to `0`, preventing the same render crash if a bed amount is absent.
+- This shared component is used by both `/inpatient` and `/inpatient/patients`, so the correction applies to both inpatient entry pages without separate page-specific fixes.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No seed, Prisma schema synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The updated dialog still needs browser confirmation on `/inpatient` and `/inpatient/patients`.
+
+### Follow-up UI refactor — inpatient / ward management layout
+
+- Refactored `/inpatient` into a dashboard header, four-card KPI row, and two-tab workspace for pending admission requests and the live ward/bed board.
+- Moved ward and bed administration to `/inpatient/wards`, with modal create/edit actions and an occupied-bed locked badge/link instead of an empty status select.
+- Added clear dashboard-back navigation to `/inpatient/patients`, retained the status tabs, and added search-clear and `Open Chart` actions.
+- Refactored `/inpatient/room/[admissionNumber]` with dashboard/patient breadcrumbs, a sticky patient summary banner, and four tabs for clinical notes/vitals, treatments/MAR, Labs/Pharmacy, and billing/transfer/discharge.
+- Existing inpatient store methods remain the UI action authority; no backend business logic, Prisma schema, seed, or live-data operation was changed for this refactor.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No production build or authenticated browser/runtime acceptance was run. The updated dashboard, ward administration, patient directory, and room tabs/modals require visual and interaction confirmation in the running app.

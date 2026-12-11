@@ -1,19 +1,227 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { ArrowRight, BedDouble, Loader2, RefreshCw, Users } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
-import { PaginationControls } from "@/components/pagination-controls";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import AdmitPatientDialog from "@/components/admit-patient-dialog";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
 import { useAuth } from "@/context/auth-context";
-import AdmitPatientDialog from "@/components/admit-patient-dialog";
-import { ArrowRight, BedDouble, Loader2, RefreshCw, Users } from "lucide-react";
+import {
+  useInpatientStore,
+  type AdmissionRequest,
+} from "@/lib/client/stores/inpatient-store";
+
+type RequestAction = "authorize" | "convert" | "cancel";
+
+function AdmissionRequestActionDialog({
+  request,
+  action,
+}: {
+  request: AdmissionRequest;
+  action: RequestAction;
+}) {
+  const { toast } = useToast();
+  const { authorizeAdmissionRequest, resolveAdmissionRequest } =
+    useInpatientStore();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [preAuthCode, setPreAuthCode] = useState("");
+  const [approvedTier, setApprovedTier] = useState("");
+  const [approvedDays, setApprovedDays] = useState("");
+  const [reason, setReason] = useState("");
+  const [consent, setConsent] = useState(false);
+
+  const title =
+    action === "authorize"
+      ? "Record HMO authorization"
+      : action === "convert"
+        ? "Convert request to cash"
+        : "Cancel admission request";
+  const triggerLabel =
+    action === "authorize"
+      ? "Record HMO Authorization"
+      : action === "convert"
+        ? "Convert to Cash"
+        : "Cancel Request";
+
+  async function submit() {
+    setPending(true);
+    try {
+      if (action === "authorize") {
+        await authorizeAdmissionRequest(request.id, {
+          preAuthCode: preAuthCode.trim(),
+          approvedTier: approvedTier.trim(),
+          approvedDays: Number(approvedDays),
+          reason: reason.trim() || undefined,
+        });
+      } else {
+        await resolveAdmissionRequest(request.id, {
+          resolution: action === "convert" ? "patient_pay" : "cancel",
+          reason: reason.trim(),
+          patientConsent: action === "convert" ? consent : undefined,
+        });
+      }
+      toast({
+        title:
+          action === "authorize"
+            ? "HMO authorization recorded"
+            : action === "convert"
+              ? "Request converted to cash"
+              : "Admission request cancelled",
+      });
+      setOpen(false);
+    } catch (error) {
+      toast({
+        title: "Unable to update admission request",
+        description:
+          error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const canSubmit =
+    action === "authorize"
+      ? Boolean(
+          preAuthCode.trim() &&
+            approvedTier.trim() &&
+            Number(approvedDays) > 0,
+        )
+      : Boolean(reason.trim()) &&
+        (action === "cancel" || consent);
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button
+          size="sm"
+          variant={action === "cancel" ? "destructive" : "outline"}
+        >
+          {triggerLabel}
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            {request.patientName} · {request.patientId}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4 py-2">
+          {action === "authorize" ? (
+            <>
+              <div className="space-y-2">
+                <Label>HMO pre-authorisation code</Label>
+                <Input
+                  value={preAuthCode}
+                  onChange={(event) => setPreAuthCode(event.target.value)}
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>Approved ward tier</Label>
+                  <Input
+                    value={approvedTier}
+                    onChange={(event) => setApprovedTier(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Approved days</Label>
+                  <Input
+                    type="number"
+                    min="1"
+                    value={approvedDays}
+                    onChange={(event) => setApprovedDays(event.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label>Authorization reason</Label>
+                <Textarea
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <Label>Reason</Label>
+                <Textarea
+                  value={reason}
+                  onChange={(event) => setReason(event.target.value)}
+                />
+              </div>
+              {action === "convert" && (
+                <label className="flex items-start gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(event) => setConsent(event.target.checked)}
+                    className="mt-1"
+                  />
+                  Confirm patient or representative consent to private cash
+                  payment.
+                </label>
+              )}
+            </>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={pending}
+            onClick={() => setOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant={action === "cancel" ? "destructive" : "default"}
+            disabled={pending || !canSubmit}
+            onClick={() => void submit()}
+          >
+            {pending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            {pending ? "Saving..." : triggerLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export default function InpatientDashboard() {
   const router = useRouter();
@@ -23,127 +231,331 @@ export default function InpatientDashboard() {
     admissions,
     admissionRequests,
     wards,
-    beds,
     stats,
     isLoaded,
     isLoading,
     error,
     load,
-    authorizeAdmissionRequest,
-    resolveAdmissionRequest,
-    createWard,
-    updateWard,
-    createBed,
-    updateBed,
+    markBedReady,
   } = useInpatientStore();
-  const [wardForm, setWardForm] = useState({ name: "", code: "", location: "", tier: "general", depositAmount: "0" });
-  const [bedForm, setBedForm] = useState({ wardId: "", bedNumber: "", type: "Standard", dailyRate: "5000", status: "available" as "available" | "maintenance" | "cleaning" });
-  const [bedPage, setBedPage] = useState(1);
-  const pageSize = 5;
-  const visibleBeds = beds.slice((bedPage - 1) * pageSize, bedPage * pageSize);
+  const [pendingBedId, setPendingBedId] = useState<string | null>(null);
 
   useEffect(() => {
-    void load().catch((loadError) => toast({
-      title: "Unable to load inpatient dashboard",
-      description: loadError instanceof Error ? loadError.message : "Please retry.",
-      variant: "destructive",
-    }));
+    void load().catch((loadError) =>
+      toast({
+        title: "Unable to load inpatient dashboard",
+        description:
+          loadError instanceof Error ? loadError.message : "Please retry.",
+        variant: "destructive",
+      }),
+    );
   }, [load, toast]);
+
+  const activeAdmissions = useMemo(
+    () =>
+      admissions.filter(
+        (admission) =>
+          admission.status === "admitted" ||
+          admission.status === "discharge_initiated",
+      ),
+    [admissions],
+  );
+  const canManageWards = ["super_admin", "manager"].includes(
+    user?.role ?? "",
+  );
+
+  async function markAvailable(bedId: string) {
+    setPendingBedId(bedId);
+    try {
+      await markBedReady(bedId);
+      toast({ title: "Bed marked available" });
+    } catch (markError) {
+      toast({
+        title: "Unable to mark bed available",
+        description:
+          markError instanceof Error ? markError.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingBedId(null);
+    }
+  }
 
   return (
     <MainLayout>
       <div className="space-y-6">
-        <div className="flex items-center justify-between gap-3">
-          <div><h1 className="text-3xl font-bold tracking-tight">Inpatient Dashboard</h1><p className="text-muted-foreground">Persisted admissions, bed occupancy, observations and treatment records.</p></div>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => void load(true)} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
-            <Button onClick={() => router.push("/inpatient/patients")}>Admitted Patients <ArrowRight className="ml-2 h-4 w-4" /></Button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight">
+              Inpatient Dashboard
+            </h1>
+            <p className="text-muted-foreground">
+              Admission requests, live ward occupancy, and bed assignment.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {canManageWards && (
+              <Button variant="outline" onClick={() => router.push("/inpatient/wards")}>
+                Manage Wards &amp; Beds
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => router.push("/inpatient/patients")}>
+              Admitted Patients <ArrowRight className="ml-2 h-4 w-4" />
+            </Button>
             <AdmitPatientDialog />
           </div>
         </div>
-        {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" disabled={isLoading} onClick={() => void load(true)}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button></div>}
-        {isLoading && !isLoaded && <p className="text-sm text-muted-foreground">Loading inpatient data...</p>}
-        <div className="grid gap-4 md:grid-cols-3">
-          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Total beds</CardTitle></CardHeader><CardContent className="flex items-center justify-between text-2xl font-bold"><span>{stats.totalBeds}</span><BedDouble className="h-6 w-6 text-muted-foreground" /></CardContent></Card>
-          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Occupied beds</CardTitle></CardHeader><CardContent className="flex items-center justify-between text-2xl font-bold"><span>{stats.occupiedBeds}</span><Users className="h-6 w-6 text-muted-foreground" /></CardContent></Card>
-          <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Occupancy</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{stats.occupancyRate.toFixed(1)}%</CardContent></Card>
+
+        {error && (
+          <div role="alert" className="space-y-2 text-sm text-destructive">
+            <p>{error}</p>
+            <Button
+              variant="outline"
+              disabled={isLoading}
+              onClick={() => void load(true)}
+            >
+              {isLoading ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-2 h-4 w-4" />
+              )}
+              {isLoading ? "Retrying..." : "Retry"}
+            </Button>
+          </div>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground">
+                Total Beds
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between text-2xl font-bold">
+              <span>{stats.totalBeds}</span>
+              <BedDouble className="h-6 w-6 text-muted-foreground" />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground">
+                Occupied Beds
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between text-2xl font-bold">
+              <span>{stats.occupiedBeds}</span>
+              <Users className="h-6 w-6 text-muted-foreground" />
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground">
+                Available Beds
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="text-2xl font-bold">
+              {stats.availableBeds}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm text-muted-foreground">
+                Pending Admission Requests
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="text-2xl font-bold">
+              {admissionRequests.length}
+            </CardContent>
+          </Card>
         </div>
-        <Card>
-          <CardHeader><CardTitle>Admission Requests ({admissionRequests.length})</CardTitle><CardDescription>Doctor-initiated routine and emergency admissions waiting for ward assignment and financial clearance.</CardDescription></CardHeader>
-          <CardContent className="space-y-3">
-            {admissionRequests.map((request) => (
-              <article key={request.id} className="rounded border p-4">
-                <div className="flex flex-wrap justify-between gap-2">
-                  <div><strong>{request.patientName} · {request.patientId}</strong><p className="text-sm text-muted-foreground">{request.urgency} · {request.patientType.toUpperCase()} · {request.provisionalDiagnosis}</p>{request.clinicalNotes && <p className="text-sm">{request.clinicalNotes}</p>}</div>
-                  <span className="rounded bg-muted px-2 py-1 text-xs">{request.status.replaceAll("_", " ")}</span>
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {request.status === "hmo_pending" && <>
-                    <Button size="sm" onClick={() => {
-                      const preAuthCode = window.prompt("HMO pre-authorisation code");
-                      const approvedTier = window.prompt("Approved ward tier");
-                      const approvedDays = Number(window.prompt("Approved days"));
-                      if (preAuthCode?.trim() && approvedTier?.trim() && approvedDays > 0) void authorizeAdmissionRequest(request.id, { preAuthCode, approvedTier, approvedDays });
-                    }}>Record HMO authorization</Button>
-                    <Button size="sm" variant="outline" onClick={() => {
-                      const reason = window.prompt("Patient-pay conversion reason");
-                      if (reason?.trim() && window.confirm("Confirm patient/representative consent to private cash payment?")) void resolveAdmissionRequest(request.id, { resolution: "patient_pay", reason, patientConsent: true });
-                    }}>Convert to cash</Button>
-                    <Button size="sm" variant="destructive" onClick={() => {
-                      const reason = window.prompt("Cancellation reason");
-                      if (reason?.trim()) void resolveAdmissionRequest(request.id, { resolution: "cancel", reason });
-                    }}>Cancel request</Button>
-                  </>}
-                  {request.status === "pending_admission" && <AdmitPatientDialog patientId={request.patientId} patientName={request.patientName} patientType={request.patientType} visitNumber={request.visitNumber} requestNumber={request.id} />}
-                </div>
-              </article>
+
+        <Tabs defaultValue="requests">
+          <TabsList className="grid w-full grid-cols-2">
+            <TabsTrigger value="requests">Admission Requests</TabsTrigger>
+            <TabsTrigger value="board">Live Ward &amp; Bed Board</TabsTrigger>
+          </TabsList>
+          <TabsContent value="requests" className="pt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Pending Admission Requests</CardTitle>
+                <CardDescription>
+                  HMO and cash admissions waiting for authorization or bed
+                  assignment.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Patient</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Urgency</TableHead>
+                      <TableHead>Diagnosis</TableHead>
+                      <TableHead>Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {admissionRequests.map((request) => (
+                      <TableRow key={request.id}>
+                        <TableCell>
+                          <strong>{request.patientName}</strong>
+                          <p className="text-xs text-muted-foreground">
+                            {request.patientId}
+                          </p>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline">
+                            {request.patientType.toUpperCase()}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="capitalize">
+                          {request.urgency}
+                        </TableCell>
+                        <TableCell>
+                          <p>{request.provisionalDiagnosis}</p>
+                          {request.clinicalNotes && (
+                            <p className="text-xs text-muted-foreground">
+                              {request.clinicalNotes}
+                            </p>
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-2">
+                            {request.status === "hmo_pending" && (
+                              <>
+                                <AdmissionRequestActionDialog
+                                  request={request}
+                                  action="authorize"
+                                />
+                                <AdmissionRequestActionDialog
+                                  request={request}
+                                  action="convert"
+                                />
+                                <AdmissionRequestActionDialog
+                                  request={request}
+                                  action="cancel"
+                                />
+                              </>
+                            )}
+                            {request.status === "pending_admission" && (
+                              <AdmitPatientDialog
+                                patientId={request.patientId}
+                                patientName={request.patientName}
+                                patientType={request.patientType}
+                                visitNumber={request.visitNumber}
+                                requestNumber={request.id}
+                                triggerLabel="Admit Patient"
+                              />
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    {isLoaded && admissionRequests.length === 0 && (
+                      <TableRow>
+                        <TableCell
+                          colSpan={5}
+                          className="py-8 text-center text-muted-foreground"
+                        >
+                          No pending admission requests.
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="board" className="space-y-4 pt-4">
+            {wards.map((ward) => (
+              <Card key={ward.id}>
+                <CardHeader className="pb-3">
+                  <CardTitle>
+                    {ward.name} · {ward.code}
+                  </CardTitle>
+                  <CardDescription>
+                    {ward.tier} · deposit ₦
+                    {ward.depositAmount.toLocaleString()}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {ward.beds.map((bed) => {
+                    const occupant = activeAdmissions.find(
+                      (admission) => admission.bed.id === bed.id,
+                    );
+                    return (
+                      <div
+                        key={bed.id}
+                        className="rounded-lg border p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <strong>Bed {bed.number}</strong>
+                            <p className="text-xs text-muted-foreground">
+                              {bed.type} · ₦
+                              {bed.dailyRate.toLocaleString()} / day
+                            </p>
+                          </div>
+                          <Badge
+                            variant={
+                              bed.status === "available"
+                                ? "secondary"
+                                : bed.status === "occupied"
+                                  ? "default"
+                                  : "outline"
+                            }
+                          >
+                            {bed.status}
+                          </Badge>
+                        </div>
+                        {bed.status === "occupied" && occupant && (
+                          <Link
+                            href={`/inpatient/room/${occupant.id}`}
+                            className="mt-3 block rounded bg-muted p-2 text-sm hover:bg-muted/80"
+                          >
+                            <strong>{occupant.patientName}</strong>
+                            <p className="text-xs text-muted-foreground">
+                              Open chart →
+                            </p>
+                          </Link>
+                        )}
+                        {bed.status === "available" && (
+                          <div className="mt-3">
+                            <AdmitPatientDialog
+                              initialBedId={bed.id}
+                              triggerLabel="Admit here"
+                              triggerVariant="outline"
+                            />
+                          </div>
+                        )}
+                        {bed.status === "cleaning" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="mt-3"
+                            disabled={pendingBedId === bed.id}
+                            onClick={() => void markAvailable(bed.id)}
+                          >
+                            {pendingBedId === bed.id && (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            )}
+                            Mark Available
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              </Card>
             ))}
-            {admissionRequests.length === 0 && <p className="py-6 text-center text-muted-foreground">No pending admission requests.</p>}
-          </CardContent>
-        </Card>
-        {["super_admin", "manager"].includes(user?.role ?? "") && <Card><CardHeader><CardTitle>Ward & Bed Administration</CardTitle><CardDescription>Create wards and beds, edit rates/deposit defaults, and manage unoccupied bed status.</CardDescription></CardHeader><CardContent className="space-y-5">
-          <div className="grid gap-3 md:grid-cols-5">
-            <Label>Ward name<Input value={wardForm.name} onChange={(event) => setWardForm((current) => ({ ...current, name: event.target.value }))} /></Label>
-            <Label>Code<Input value={wardForm.code} onChange={(event) => setWardForm((current) => ({ ...current, code: event.target.value }))} /></Label>
-            <Label>Tier<Input value={wardForm.tier} onChange={(event) => setWardForm((current) => ({ ...current, tier: event.target.value }))} /></Label>
-            <Label>Deposit (₦)<Input type="number" min="0" value={wardForm.depositAmount} onChange={(event) => setWardForm((current) => ({ ...current, depositAmount: event.target.value }))} /></Label>
-            <Button onClick={() => void createWard({ ...wardForm, depositAmount: Number(wardForm.depositAmount) })}>Create ward</Button>
-          </div>
-          <div className="grid gap-3 md:grid-cols-5">
-            <Label>Ward<Select value={bedForm.wardId} onValueChange={(value) => setBedForm((current) => ({ ...current, wardId: value }))}><SelectTrigger><SelectValue placeholder="Select ward" /></SelectTrigger><SelectContent>{wards.map((ward) => <SelectItem key={ward.id} value={ward.id}>{ward.name}</SelectItem>)}</SelectContent></Select></Label>
-            <Label>Bed number<Input value={bedForm.bedNumber} onChange={(event) => setBedForm((current) => ({ ...current, bedNumber: event.target.value }))} /></Label>
-            <Label>Type<Input value={bedForm.type} onChange={(event) => setBedForm((current) => ({ ...current, type: event.target.value }))} /></Label>
-            <Label>Daily rate (₦)<Input type="number" min="0" value={bedForm.dailyRate} onChange={(event) => setBedForm((current) => ({ ...current, dailyRate: event.target.value }))} /></Label>
-            <Button disabled={!bedForm.wardId || !bedForm.bedNumber.trim()} onClick={() => void createBed({ ...bedForm, dailyRate: Number(bedForm.dailyRate) })}>Add bed</Button>
-          </div>
-          <div className="space-y-3">{wards.map((ward) => <article key={ward.id} className="rounded border p-3"><div className="flex flex-wrap justify-between gap-2"><div><strong>{ward.name} · {ward.code}</strong><p className="text-sm text-muted-foreground">{ward.tier} · deposit ₦{ward.depositAmount.toLocaleString()}</p></div><Button size="sm" variant="outline" onClick={() => {
-            const deposit = window.prompt("Default admission deposit", String(ward.depositAmount));
-            if (deposit !== null) void updateWard(ward.id, { depositAmount: Number(deposit) });
-          }}>Edit deposit</Button></div><div className="mt-3 grid gap-2 md:grid-cols-2">{ward.beds.map((bed) => <div key={bed.id} className="flex items-center justify-between rounded border p-2"><div><strong>{bed.number}</strong><p className="text-xs text-muted-foreground">{bed.type} · ₦{bed.dailyRate.toLocaleString()} · {bed.status}</p></div><div className="flex gap-1"><Button size="sm" variant="outline" onClick={() => {
-            const rate = window.prompt("Daily rate", String(bed.dailyRate));
-            if (rate !== null) void updateBed(bed.id, { dailyRate: Number(rate) });
-          }}>Rate</Button><Select value={bed.status} onValueChange={(status) => void updateBed(bed.id, { status: status as "available" | "maintenance" | "cleaning" })}><SelectTrigger className="h-8 w-[130px]"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="available">Available</SelectItem><SelectItem value="maintenance">Maintenance</SelectItem><SelectItem value="cleaning">Cleaning</SelectItem></SelectContent></Select></div></div>)}</div></article>)}</div>
-        </CardContent></Card>}
-        <Card>
-          <CardHeader><CardTitle>Recent admissions</CardTitle><CardDescription>Active admissions with persistent bed assignments.</CardDescription></CardHeader>
-          <CardContent className="space-y-2">
-            {isLoaded && admissions.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No active admissions.</p>}
-            {admissions.slice(0, 5).map((admission) => (
-              <button key={admission.id} type="button" onClick={() => router.push(`/inpatient/room/${admission.id}`)} className="flex w-full items-center justify-between rounded border p-3 text-left hover:bg-muted/50">
-                <div><strong>{admission.patientName}</strong><p className="text-sm text-muted-foreground">{admission.id} · {admission.bed.wardName} {admission.bed.number} · {admission.diagnosis || "No diagnosis"}</p></div>
-                <span className="text-sm text-muted-foreground">{new Date(admission.admittedAt).toLocaleDateString()}</span>
-              </button>
-            ))}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Bed availability</CardTitle></CardHeader>
-          <CardContent className="grid gap-2 md:grid-cols-3">
-            {visibleBeds.map((bed) => <div key={bed.id} className="rounded border p-3"><div className="flex justify-between"><strong>{bed.wardName} · {bed.number}</strong><span className="text-sm capitalize">{bed.status}</span></div><p className="text-sm text-muted-foreground">{bed.type} · ₦{bed.dailyRate.toLocaleString()} / day</p></div>)}
-            {isLoaded && beds.length === 0 && !error && <p className="text-sm text-muted-foreground">No wards or beds have been seeded.</p>}
-            <PaginationControls page={bedPage} pageSize={pageSize} totalItems={beds.length} onPageChange={setBedPage} />
-          </CardContent>
-        </Card>
+            {isLoaded && wards.length === 0 && (
+              <p className="py-8 text-center text-muted-foreground">
+                No wards or beds have been configured.
+              </p>
+            )}
+          </TabsContent>
+        </Tabs>
       </div>
     </MainLayout>
   );

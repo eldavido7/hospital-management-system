@@ -22,9 +22,25 @@ interface AdmitPatientDialogProps {
   visitNumber?: string;
   requestNumber?: string;
   patientType?: "cash" | "hmo";
+  initialBedId?: string;
+  triggerLabel?: string;
+  triggerVariant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
 }
 
-export default function AdmitPatientDialog({ patientId, patientName, visitNumber, requestNumber, patientType: patientTypeProp }: AdmitPatientDialogProps) {
+function formatAmount(value: number | undefined) {
+  return (value ?? 0).toLocaleString();
+}
+
+export default function AdmitPatientDialog({
+  patientId,
+  patientName,
+  visitNumber,
+  requestNumber,
+  patientType: patientTypeProp,
+  initialBedId,
+  triggerLabel = "Admit Patient",
+  triggerVariant = "default",
+}: AdmitPatientDialogProps) {
   const router = useRouter();
   const { toast } = useToast();
   const { beds, isLoaded, isLoading, error, load, admit } = useInpatientStore();
@@ -39,7 +55,7 @@ export default function AdmitPatientDialog({ patientId, patientName, visitNumber
   const [doctorQuery, setDoctorQuery] = useState("");
   const debouncedDoctorQuery = useDebouncedSearch(doctorQuery);
   const [doctorStaffCode, setDoctorStaffCode] = useState("");
-  const [selectedBedId, setSelectedBedId] = useState("");
+  const [selectedBedId, setSelectedBedId] = useState(initialBedId ?? "");
   const [diagnosis, setDiagnosis] = useState("");
   const [admissionNotes, setAdmissionNotes] = useState("");
   const [depositAmount, setDepositAmount] = useState("");
@@ -114,7 +130,7 @@ export default function AdmitPatientDialog({ patientId, patientName, visitNumber
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen || !isSubmitting) setOpen(nextOpen); }}>
-      <DialogTrigger asChild><Button>Admit Patient</Button></DialogTrigger>
+      <DialogTrigger asChild><Button variant={triggerVariant}>{triggerLabel}</Button></DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[620px]">
         <DialogHeader><DialogTitle>Direct / Emergency Admission</DialogTitle><DialogDescription>Search for a patient and doctor, assign a bed, and record financial clearance.</DialogDescription></DialogHeader>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -143,7 +159,7 @@ export default function AdmitPatientDialog({ patientId, patientName, visitNumber
                 </button>
               ))}
             </div>
-            <div className="space-y-2"><Label>Bed</Label><Select value={selectedBedId} onValueChange={setSelectedBedId}><SelectTrigger><SelectValue placeholder="Select a bed" /></SelectTrigger><SelectContent>{availableBeds.map((bed) => <SelectItem key={bed.id} value={bed.id}>{bed.wardName} · Bed {bed.number} · {bed.type} · ₦{bed.dailyRate.toLocaleString()}/day · deposit ₦{bed.depositAmount.toLocaleString()}</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-2"><Label>Bed</Label><Select value={selectedBedId} onValueChange={setSelectedBedId}><SelectTrigger><SelectValue placeholder="Select a bed" /></SelectTrigger><SelectContent>{availableBeds.map((bed) => <SelectItem key={bed.id} value={bed.id}>{bed.wardName} · Bed {bed.number} · {bed.type} · ₦{formatAmount(bed.dailyRate)}/day · deposit ₦{formatAmount(bed.depositAmount)}</SelectItem>)}</SelectContent></Select></div>
             <div className="space-y-2"><Label>Diagnosis</Label><Input value={diagnosis} onChange={(event) => setDiagnosis(event.target.value)} /></div>
             <div className="space-y-2"><Label>Admission notes</Label><Textarea value={admissionNotes} onChange={(event) => setAdmissionNotes(event.target.value)} /></div>
             {patientType === "hmo" ? (
