@@ -116,7 +116,7 @@ export function Calendar({
       (disabledDate: Date) =>
         disabledDate.getFullYear() === date.getFullYear() &&
         disabledDate.getMonth() === date.getMonth() &&
-        disabledDate.getDate() === date.getDate()
+        disabledDate.getDate() === date.getDate(),
     );
   };
 
@@ -124,7 +124,7 @@ export function Calendar({
   const isDateSelected = (
     day: number,
     month: number,
-    year: number
+    year: number,
   ): boolean => {
     const date = new Date(year, month, day);
 
@@ -240,14 +240,14 @@ export function Calendar({
             disabled={isDateDisabled(new Date(prevYear, prevMonth, i))}
           >
             {i}
-          </button>
+          </button>,
         );
       }
     } else {
       // Empty cells for previous month
       for (let i = 0; i < daysFromPrevMonth; i++) {
         calendarDays.push(
-          <div key={`empty-prev-${i}`} className="h-10 w-10"></div>
+          <div key={`empty-prev-${i}`} className="h-10 w-10"></div>,
         );
       }
     }
@@ -270,17 +270,17 @@ export function Calendar({
               isStart || isEnd
                 ? "bg-primary text-primary-foreground hover:bg-primary/90"
                 : isSelected
-                ? "bg-primary/15 text-primary hover:bg-primary/25"
-                : disabled
-                ? "text-muted-foreground/50 cursor-not-allowed"
-                : "text-foreground hover:bg-accent"
+                  ? "bg-primary/15 text-primary hover:bg-primary/25"
+                  : disabled
+                    ? "text-muted-foreground/50 cursor-not-allowed"
+                    : "text-foreground hover:bg-accent"
             }
           `}
           onClick={() => handleSelectDate(i, month, year)}
           disabled={disabled}
         >
           {i}
-        </button>
+        </button>,
       );
     }
 
@@ -311,14 +311,14 @@ export function Calendar({
             disabled={isDateDisabled(new Date(nextYear, nextMonth, i))}
           >
             {i}
-          </button>
+          </button>,
         );
       }
     } else {
       // Empty cells for next month
       for (let i = 0; i < daysFromNextMonth; i++) {
         calendarDays.push(
-          <div key={`empty-next-${i}`} className="h-10 w-10"></div>
+          <div key={`empty-next-${i}`} className="h-10 w-10"></div>,
         );
       }
     }
@@ -468,7 +468,7 @@ export function DatePicker({
           readOnly
           placeholder={placeholder}
           value={formatDate(selectedDate)}
-          className="min-w-0 flex-grow bg-transparent py-2 text-foreground placeholder:text-muted-foreground outline-none"
+          className="min-w-0 grow bg-transparent py-2 text-foreground placeholder:text-muted-foreground outline-none"
         />
       </div>
 

@@ -39,9 +39,15 @@ export default function DashboardPage() {
   const router = useRouter();
   const { user } = useAuth();
   const appointments = useAppointmentStore((state) => state.dashboardQueue);
-  const loadAppointments = useAppointmentStore((state) => state.loadDashboardQueue);
-  const dashboardQueueLoaded = useAppointmentStore((state) => state.dashboardQueueLoaded);
-  const [queueLoadFinished, setQueueLoadFinished] = useState(() => dashboardQueueLoaded);
+  const loadAppointments = useAppointmentStore(
+    (state) => state.loadDashboardQueue,
+  );
+  const dashboardQueueLoaded = useAppointmentStore(
+    (state) => state.dashboardQueueLoaded,
+  );
+  const [queueLoadFinished, setQueueLoadFinished] = useState(
+    () => dashboardQueueLoaded,
+  );
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
   const [isRetryingQueue, setIsRetryingQueue] = useState(false);
   const overview = useReportStore((state) => state.overview);
@@ -49,7 +55,9 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const now = new Date();
-    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
+    const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+      .toISOString()
+      .slice(0, 10);
     const to = now.toISOString().slice(0, 10);
     void loadOverview({ from, to }).catch(() => undefined);
   }, [loadOverview]);
@@ -59,11 +67,27 @@ export default function DashboardPage() {
     let active = true;
     void loadAppointments()
       .then(() => {
-        if (active) setQueueLoadError(useAppointmentStore.getState().dashboardQueueLoaded ? null : "Today's queue did not finish loading. Please retry.");
+        if (active)
+          setQueueLoadError(
+            useAppointmentStore.getState().dashboardQueueLoaded
+              ? null
+              : "Today's queue did not finish loading. Please retry.",
+          );
       })
-      .catch((error) => { if (active) setQueueLoadError(error instanceof Error ? error.message : "Unable to load today's queue."); })
-      .finally(() => { if (active) setQueueLoadFinished(true); });
-    return () => { active = false; };
+      .catch((error) => {
+        if (active)
+          setQueueLoadError(
+            error instanceof Error
+              ? error.message
+              : "Unable to load today's queue.",
+          );
+      })
+      .finally(() => {
+        if (active) setQueueLoadFinished(true);
+      });
+    return () => {
+      active = false;
+    };
   }, [loadAppointments, user?.role]);
 
   const stats = [
@@ -95,7 +119,9 @@ export default function DashboardPage() {
 
   const recentPatients = appointments
     .slice()
-    .sort((left, right) => `${left.date} ${left.time}`.localeCompare(`${right.date} ${right.time}`))
+    .sort((left, right) =>
+      `${left.date} ${left.time}`.localeCompare(`${right.date} ${right.time}`),
+    )
     .slice(0, 5)
     .map((appointment) => {
       const labStatuses = appointment.visitLabRequestStatuses ?? [];
@@ -108,7 +134,10 @@ export default function DashboardPage() {
           ? "With Cash Point"
           : labStatuses.includes("awaiting_authorization")
             ? "With HMO Desk"
-            : labStatuses.some((status) => status === "authorized" || status === "in_progress")
+            : labStatuses.some(
+                  (status) =>
+                    status === "authorized" || status === "in_progress",
+                )
               ? "Lab Tests"
               : pharmacyStatuses.includes("awaiting_payment")
                 ? "With Cash Point"
@@ -116,13 +145,19 @@ export default function DashboardPage() {
                   ? "With HMO Desk"
                   : pharmacyStatuses.includes("authorization_denied")
                     ? "HMO Authorization Denied"
-                    : appointment.visitPrescriptionWaitingForPharmacy && appointment.visitStatus === "in_progress"
+                    : appointment.visitPrescriptionWaitingForPharmacy &&
+                        appointment.visitStatus === "in_progress"
                       ? "With Pharmacy"
-                      : appointment.visitStatus === "completed" || appointment.status === "completed"
+                      : appointment.visitStatus === "completed" ||
+                          appointment.status === "completed"
                         ? "Completed"
                         : pharmacyStatuses.some((status) =>
-                          ["authorized", "in_progress", "partially_fulfilled"].includes(status),
-                        )
+                              [
+                                "authorized",
+                                "in_progress",
+                                "partially_fulfilled",
+                              ].includes(status),
+                            )
                           ? "With Pharmacy"
                           : appointment.visitStatus === "in_progress"
                             ? "With Doctor"
@@ -377,58 +412,87 @@ export default function DashboardPage() {
                       <PageLoading label="Loading today's queue..." />
                     ) : queueLoadError ? (
                       <div className="space-y-3 py-4">
-                        <p role="alert" className="text-sm text-destructive">{queueLoadError}</p>
-                        <Button size="sm" variant="outline" disabled={isRetryingQueue} onClick={() => {
-                          setIsRetryingQueue(true);
-                          void loadAppointments(true)
-                            .then(() => {
-                              if (!useAppointmentStore.getState().dashboardQueueLoaded) setQueueLoadError("Today's queue did not finish loading. Please retry.");
-                              else {
-                                setQueueLoadError(null);
-                                setQueueLoadFinished(true);
-                              }
-                            })
-                            .catch((error) => setQueueLoadError(error instanceof Error ? error.message : "Unable to load today's queue."))
-                            .finally(() => setIsRetryingQueue(false));
-                        }}>{isRetryingQueue && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isRetryingQueue ? "Retrying..." : "Retry"}</Button>
+                        <p role="alert" className="text-sm text-destructive">
+                          {queueLoadError}
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isRetryingQueue}
+                          onClick={() => {
+                            setIsRetryingQueue(true);
+                            void loadAppointments(true)
+                              .then(() => {
+                                if (
+                                  !useAppointmentStore.getState()
+                                    .dashboardQueueLoaded
+                                )
+                                  setQueueLoadError(
+                                    "Today's queue did not finish loading. Please retry.",
+                                  );
+                                else {
+                                  setQueueLoadError(null);
+                                  setQueueLoadFinished(true);
+                                }
+                              })
+                              .catch((error) =>
+                                setQueueLoadError(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Unable to load today's queue.",
+                                ),
+                              )
+                              .finally(() => setIsRetryingQueue(false));
+                          }}
+                        >
+                          {isRetryingQueue && (
+                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          )}
+                          {isRetryingQueue ? "Retrying..." : "Retry"}
+                        </Button>
                       </div>
                     ) : recentPatients.length === 0 ? (
-                      <p className="py-4 text-sm text-muted-foreground">No appointments scheduled for today.</p>
-                    ) : recentPatients.map((patient, i) => (
-                      <div
-                        key={i}
-                        className="flex items-center justify-between border-b py-2"
-                      >
-                        <div>
-                          <p className="font-medium">{patient.name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {patient.id} • {patient.time}
-                          </p>
+                      <p className="py-4 text-sm text-muted-foreground">
+                        No appointments scheduled for today.
+                      </p>
+                    ) : (
+                      recentPatients.map((patient, i) => (
+                        <div
+                          key={i}
+                          className="flex items-center justify-between border-b py-2"
+                        >
+                          <div>
+                            <p className="font-medium">{patient.name}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {patient.id} • {patient.time}
+                            </p>
+                          </div>
+                          <div className="flex items-center">
+                            <span
+                              className={`px-2 py-1 rounded text-xs font-medium ${
+                                patient.status === "Waiting" ||
+                                patient.status === "With Cash Point"
+                                  ? "bg-yellow-100 text-yellow-800"
+                                  : patient.status === "With HMO Desk"
+                                    ? "bg-blue-100 text-blue-800"
+                                    : patient.status === "With Doctor"
+                                      ? "bg-blue-100 text-blue-800"
+                                      : patient.status === "Lab Tests"
+                                        ? "bg-purple-100 text-purple-800"
+                                        : patient.status === "With Pharmacy"
+                                          ? "bg-purple-100 text-purple-800"
+                                          : "bg-green-100 text-green-800"
+                              }`}
+                            >
+                              {patient.status}
+                            </span>
+                            <span className="ml-4 text-sm text-muted-foreground">
+                              {patient.doctor}
+                            </span>
+                          </div>
                         </div>
-                        <div className="flex items-center">
-                          <span
-                            className={`px-2 py-1 rounded text-xs font-medium ${
-                              patient.status === "Waiting" || patient.status === "With Cash Point"
-                                ? "bg-yellow-100 text-yellow-800"
-                                : patient.status === "With HMO Desk"
-                                  ? "bg-blue-100 text-blue-800"
-                                : patient.status === "With Doctor"
-                                ? "bg-blue-100 text-blue-800"
-                                : patient.status === "Lab Tests"
-                                ? "bg-purple-100 text-purple-800"
-                                : patient.status === "With Pharmacy"
-                                ? "bg-purple-100 text-purple-800"
-                                : "bg-green-100 text-green-800"
-                            }`}
-                          >
-                            {patient.status}
-                          </span>
-                          <span className="ml-4 text-sm text-muted-foreground">
-                            {patient.doctor}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 </CardContent>
               </Card>
@@ -462,30 +526,52 @@ export default function DashboardPage() {
               <Card>
                 <CardHeader>
                   <CardTitle>Billing Breakdown</CardTitle>
-                  <CardDescription>Current month billed amounts by service</CardDescription>
+                  <CardDescription>
+                    Current month billed amounts by service
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   {overview?.billBreakdown.map((row) => (
-                    <div key={row.type} className="flex justify-between border-b py-2 text-sm">
-                      <span>{row.type} ({row.count})</span>
+                    <div
+                      key={row.type}
+                      className="flex justify-between border-b py-2 text-sm"
+                    >
+                      <span>
+                        {row.type} ({row.count})
+                      </span>
                       <strong>₦{row.billed.toLocaleString()}</strong>
                     </div>
-                  )) ?? <p className="text-sm text-muted-foreground">Loading billing breakdown...</p>}
+                  )) ?? (
+                    <p className="text-sm text-muted-foreground">
+                      Loading billing breakdown...
+                    </p>
+                  )}
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
                   <CardTitle>Operational Claims</CardTitle>
-                  <CardDescription>Current month HMO claim states</CardDescription>
+                  <CardDescription>
+                    Current month HMO claim states
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   {overview?.claimBreakdown.map((row) => (
-                    <div key={row.status} className="flex justify-between border-b py-2 text-sm">
-                      <span>{row.status} ({row.count})</span>
+                    <div
+                      key={row.status}
+                      className="flex justify-between border-b py-2 text-sm"
+                    >
+                      <span>
+                        {row.status} ({row.count})
+                      </span>
                       <strong>₦{row.approved.toLocaleString()}</strong>
                     </div>
-                  )) ?? <p className="text-sm text-muted-foreground">Loading claim breakdown...</p>}
+                  )) ?? (
+                    <p className="text-sm text-muted-foreground">
+                      Loading claim breakdown...
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             </div>
@@ -499,7 +585,7 @@ export default function DashboardPage() {
                   Access and generate hospital reports
                 </CardDescription>
               </CardHeader>
-              <CardContent className="h-[400px] flex items-center justify-center">
+              <CardContent className="h-100 flex items-center justify-center">
                 <div className="text-center">
                   <TrendingUp className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
                   <p className="text-muted-foreground">
