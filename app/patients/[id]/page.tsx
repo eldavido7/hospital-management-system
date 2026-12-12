@@ -33,13 +33,26 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 import { useAuth } from "@/context/auth-context";
 import type { Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
-import { useBillingStore } from "@/lib/client/stores/billing-store";
+import {
+  patientAccountTransactionLabel,
+  patientAccountTransactionReference,
+  useBillingStore,
+} from "@/lib/client/stores/billing-store";
+import { hasFeatureRole } from "@/lib/client/permissions";
 
 export default function PatientDetailsPage() {
   const router = useRouter();
@@ -69,6 +82,8 @@ export default function PatientDetailsPage() {
   const loadPatientBillingHistory = useBillingStore(
     (state) => state.loadPatientHistory,
   );
+  const account = useBillingStore((state) => state.account);
+  const loadAccount = useBillingStore((state) => state.loadAccount);
 
   const [activeTab, setActiveTab] = useState("overview");
   const [visitPage, setVisitPage] = useState(1);
@@ -85,6 +100,11 @@ export default function PatientDetailsPage() {
   const initialLoadFinished = loadedPatientId === patientId;
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
   const { user } = useAuth();
+  const canScheduleAppointment = hasFeatureRole(
+    user?.role,
+    "appointments",
+  );
+  const canCreateInvoice = hasFeatureRole(user?.role, "billing");
 
   const updatePatient = usePatientStore((state) => state.updatePatient);
   const archivePatient = usePatientStore((state) => state.archivePatient);
@@ -130,9 +150,12 @@ export default function PatientDetailsPage() {
 
   useEffect(() => {
     if (activeTab === "payments") {
-      loadPatientBillingHistory(patientId, true).catch(() => undefined);
+      void Promise.all([
+        loadPatientBillingHistory(patientId, true),
+        loadAccount(patientId, true),
+      ]).catch(() => undefined);
     }
-  }, [activeTab, patientId, loadPatientBillingHistory]);
+  }, [activeTab, patientId, loadPatientBillingHistory, loadAccount]);
 
   const handleUpdatePatient = async (updatedPatient: Patient) => {
     try {
@@ -293,6 +316,8 @@ export default function PatientDetailsPage() {
       (billingPage - 1) * historyPageSize,
       billingPage * historyPageSize,
     ) ?? [];
+  const accountTransactions =
+    account?.patientNumber === patientId ? account.transactions : [];
 
   // Helper function to determine patient status from diagnosis
   const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
@@ -645,24 +670,28 @@ export default function PatientDetailsPage() {
               <CardTitle>Quick Actions</CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
-              <Button
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() =>
-                  router.push(`/appointments?patientId=${patient.id}`)
-                }
-              >
-                <Calendar className="mr-2 h-4 w-4" />
-                Schedule Appointment
-              </Button>
-              <Button
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() => router.push(`/billing?patientId=${patient.id}`)}
-              >
-                <CreditCard className="mr-2 h-4 w-4" />
-                Create Invoice
-              </Button>
+              {canScheduleAppointment && (
+                <Button
+                  variant="outline"
+                  className="w-full justify-start"
+                  onClick={() =>
+                    router.push(`/appointments?patientId=${patient.id}`)
+                  }
+                >
+                  <Calendar className="mr-2 h-4 w-4" />
+                  Schedule Appointment
+                </Button>
+              )}
+              {canCreateInvoice && (
+                <Button
+                  variant="outline"
+                  className="w-full justify-start"
+                  onClick={() => router.push(`/billing?patientId=${patient.id}`)}
+                >
+                  <CreditCard className="mr-2 h-4 w-4" />
+                  Create Invoice
+                </Button>
+              )}
               <Button
                 variant="outline"
                 className="w-full justify-start"
@@ -1515,6 +1544,54 @@ export default function PatientDetailsPage() {
                     <p className="font-medium">
                       Account balance: {formatCurrency(billingHistory.balance)}
                     </p>
+                    {accountTransactions.length > 0 && (
+                      <div className="space-y-2">
+                        <h3 className="font-medium">
+                          Account Transaction Ledger
+                        </h3>
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Date</TableHead>
+                              <TableHead>Type</TableHead>
+                              <TableHead>Amount</TableHead>
+                              <TableHead>Reference</TableHead>
+                              <TableHead>Running Balance</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {accountTransactions.map((transaction) => (
+                              <TableRow key={transaction.id}>
+                                <TableCell>
+                                  {new Date(
+                                    transaction.createdAt,
+                                  ).toLocaleString()}
+                                </TableCell>
+                                <TableCell>
+                                  {patientAccountTransactionLabel(
+                                    transaction.type,
+                                  )}
+                                </TableCell>
+                                <TableCell>
+                                  {transaction.type === "bill_debit"
+                                    ? "-"
+                                    : "+"}
+                                  {formatCurrency(transaction.amount)}
+                                </TableCell>
+                                <TableCell>
+                                  {patientAccountTransactionReference(
+                                    transaction,
+                                  )}
+                                </TableCell>
+                                <TableCell>
+                                  {formatCurrency(transaction.balanceAfter)}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    )}
                     {billingHistory.bills.length === 0 ? (
                       <p className="text-muted-foreground">
                         No bills or payments recorded.

@@ -282,7 +282,9 @@ function admissionDto(admission: AdmissionRecord) {
     transfers: admission.transfers.map((transfer) => ({
       id: transfer.id,
       from: `${transfer.fromBed.ward.name} ${transfer.fromBed.bedNumber}`,
+      fromDailyRate: Number(transfer.fromBed.dailyRate),
       to: `${transfer.toBed.ward.name} ${transfer.toBed.bedNumber}`,
+      toDailyRate: Number(transfer.toBed.dailyRate),
       reason: transfer.reason,
       actor: transfer.actor.name,
       transferredAt: transfer.transferredAt.toISOString(),

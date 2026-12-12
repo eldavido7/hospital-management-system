@@ -15,6 +15,14 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
 import { ArrowLeft, Loader2, PackagePlus, Save } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 type Props = { type: "medicine" | "consumable"; title: string };
 type ProductForm = { code?: string; name: string; description: string; category: string; dosage: string; form: string; price: string; requiresWaterForInjection: boolean };
@@ -31,6 +39,8 @@ export function InventoryCatalog({ type, title }: Props) {
   const [adjust, setAdjust] = useState({ code: "", batchNumber: "", type: "wastage" as "return" | "wastage" | "adjustment", quantity: "1", reason: "" });
   const [pendingForm, setPendingForm] = useState<"product" | "receive" | "adjust" | null>(null);
   const [deactivatingProductId, setDeactivatingProductId] = useState<string | null>(null);
+  const [deactivateDialogOpen, setDeactivateDialogOpen] = useState(false);
+  const [deactivateCode, setDeactivateCode] = useState("");
   const inventory = useMemo(() => products.filter((item) => item.type === type), [products, type]);
   const filtered = inventory.filter((item) => `${item.name} ${item.id} ${item.category} ${item.dosage}`.toLowerCase().includes(query.toLowerCase()));
   const visibleProducts = filtered.slice((page - 1) * pageSize, page * pageSize);
@@ -88,12 +98,18 @@ export function InventoryCatalog({ type, title }: Props) {
   }
 
   async function deactivate(code: string) {
-    if (!window.confirm("Deactivate this product? It will no longer be available for new orders.")) return;
-    setDeactivatingProductId(code);
+    setDeactivateCode(code);
+    setDeactivateDialogOpen(true);
+  }
+
+  async function submitDeactivate() {
+    if (!deactivateCode) return;
+    setDeactivatingProductId(deactivateCode);
     try {
-      await deactivateProduct(code);
+      await deactivateProduct(deactivateCode);
       await loadProducts(type, true);
       toast({ title: "Product deactivated" });
+      setDeactivateDialogOpen(false);
     } catch (error) {
       toast({ title: "Unable to deactivate product", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     } finally {
@@ -138,11 +154,29 @@ export function InventoryCatalog({ type, title }: Props) {
       <Card><CardHeader><CardTitle>Catalog and batch balances</CardTitle><CardDescription>Reserved stock cannot be reduced below its committed quantity.</CardDescription></CardHeader><CardContent className="space-y-4">
         <Input placeholder={`Search ${title.toLowerCase()}...`} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
         <div className="space-y-3">{visibleProducts.map((product) => <article key={product.id} className="rounded-lg border p-4">
-          <div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{product.name} <span className="font-normal text-muted-foreground">({product.id})</span></h2><p className="text-sm text-muted-foreground">{product.category} · {product.dosage} · {product.form} · ₦{product.price.toLocaleString()}</p><p className="text-sm">Available {product.available} · reserved {product.reserved} · on hand {product.stock}</p></div><div className="flex items-start gap-2"><Badge variant={product.active ? "secondary" : "outline"}>{product.active ? "Active" : "Inactive"}</Badge><Button size="sm" variant="outline" disabled={pendingForm !== null || deactivatingProductId !== null} onClick={() => setForm({ code: product.id, name: product.name, description: product.description, category: product.category, dosage: product.dosage, form: product.form, price: String(product.price), requiresWaterForInjection: product.requiresWaterForInjection })}>Edit</Button>{product.active && <Button size="sm" variant="destructive" disabled={pendingForm !== null || deactivatingProductId !== null} onClick={() => void deactivate(product.id)}>{deactivatingProductId === product.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{deactivatingProductId === product.id ? "Deactivating..." : "Deactivate"}</Button>}</div></div>
+          <div className="flex flex-wrap justify-between gap-2"><div><h2 className="font-semibold">{product.name} <span className="font-normal text-muted-foreground">({product.id})</span></h2><p className="text-sm text-muted-foreground">{product.category} · {product.dosage} · {product.form} · ₦{product.price.toLocaleString()}</p><p className="text-sm">Available {product.available} · reserved {product.reserved} · on hand {product.stock}</p></div><div className="flex items-start gap-2"><Badge variant={product.active ? "secondary" : "outline"}>{product.active ? "Active" : "Inactive"}</Badge>{canManage && <Button size="sm" variant="outline" disabled={pendingForm !== null || deactivatingProductId !== null} onClick={() => setForm({ code: product.id, name: product.name, description: product.description, category: product.category, dosage: product.dosage, form: product.form, price: String(product.price), requiresWaterForInjection: product.requiresWaterForInjection })}>Edit</Button>}{canManage && product.active && <Button size="sm" variant="destructive" disabled={pendingForm !== null || deactivatingProductId !== null} onClick={() => void deactivate(product.id)}>{deactivatingProductId === product.id && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{deactivatingProductId === product.id ? "Deactivating..." : "Deactivate"}</Button>}</div></div>
           <div className="mt-3 flex flex-wrap gap-2 text-xs text-muted-foreground">{product.batches.map((batch) => <span key={batch.id} className="rounded bg-muted px-2 py-1">{batch.batchNumber}: {batch.quantityOnHand} (reserved {batch.reserved}) · expires {batch.expiresAt ?? "not set"}</span>)}</div>
         </article>)}{filtered.length === 0 && <p className="py-6 text-center text-muted-foreground">No products found.</p>}</div>
         <PaginationControls page={page} pageSize={pageSize} totalItems={filtered.length} onPageChange={setPage} />
       </CardContent></Card>
     </div>
+    <Dialog open={deactivateDialogOpen} onOpenChange={setDeactivateDialogOpen}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Deactivate Product</DialogTitle>
+          <DialogDescription>
+            Deactivate {deactivateCode}? It will no longer be available for new
+            orders.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" disabled={Boolean(deactivatingProductId)} onClick={() => setDeactivateDialogOpen(false)}>Cancel</Button>
+          <Button variant="destructive" disabled={Boolean(deactivatingProductId)} onClick={() => void submitDeactivate()}>
+            {deactivatingProductId && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Deactivate
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </MainLayout>;
 }

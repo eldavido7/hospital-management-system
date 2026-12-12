@@ -16,7 +16,7 @@ const schema = z.object({
 export async function POST(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "settings");
+    assertFeatureRole(actor, "inpatientAdministration");
     const input = await readJson(request, schema);
     return NextResponse.json({ ward: await createWard(actor, input) }, { status: 201 });
   } catch (error) {

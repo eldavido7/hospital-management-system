@@ -14,6 +14,7 @@ import {
   CreditCard,
   History,
   Loader2,
+  BedDouble,
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -423,6 +424,14 @@ const CashPointDashboard = () => {
               >
                 <CreditCard className="h-5 w-5" />
                 <span>Make Deposit</span>
+              </Button>
+              <Button
+                variant="outline"
+                className="h-20 flex flex-col items-center justify-center space-y-2"
+                onClick={() => router.push("/inpatient/patients")}
+              >
+                <BedDouble className="h-5 w-5" />
+                <span>Inpatient Checkout</span>
               </Button>
             </div>
           </CardContent>

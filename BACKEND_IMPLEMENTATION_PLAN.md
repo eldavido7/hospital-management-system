@@ -321,3 +321,40 @@ The implementation must preserve the existing roles, permissions, workflow rules
 - Existing inpatient store methods remain the UI action authority; no backend business logic, Prisma schema, seed, or live-data operation was changed for this refactor.
 - **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
 - No production build or authenticated browser/runtime acceptance was run. The updated dashboard, ward administration, patient directory, and room tabs/modals require visual and interaction confirmation in the running app.
+
+### Follow-up P0/P1 permission and navigation corrections
+
+- Centralized client/server role features in `lib/client/permissions.ts` and split coarse inpatient permissions into read, administration, doctor, nursing, and billing features.
+- Updated inpatient APIs so registration/manager/super-admin handle bed assignment, transfers, cancellation, and ward/bed administration; doctor handles admission requests, doctor ward notes, treatment/lab/medication orders, and clinical discharge; injection-room handles observations, nursing notes, administration, and bed-ready; cash-point/manager/super-admin handle final checkout.
+- Updated the inpatient room UI to check admission status and the signed-in role before showing clinical, nursing, administration, and checkout actions. Ward-note category choices now follow the role.
+- Restricted visit reassignment to doctor/manager/super-admin and added server and route checks for that action.
+- Gated patient registration, appointment, invoice, and inventory management actions by role.
+- Added shared route permission guards in `MainLayout`, rendering a clean Access Denied state for direct restricted navigation.
+- Fixed dashboard links for settings, medicines inventory, and HMO claims; added HMO claims and HMO service authorization links to the sidebar and HMO claims page.
+- Added `MedicationDosePaymentAllocation.deleteMany()` before medication-order item and bill-payment deletion in the seed reset.
+- **Exact static verification:** `npx tsc --noEmit` was attempted but the Windows PowerShell `npx.ps1` shim was blocked by script execution policy; `npx.cmd tsc --noEmit` passed. `git diff --check` passed.
+- No seed, Prisma schema synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The updated role gates, direct-route denial, HMO navigation, and inpatient action controls require browser confirmation.
+
+### Follow-up audit-history and stale-reference corrections
+
+- Added authenticated `GET /api/admin/audit-logs` with super-admin/manager role restriction, pagination, action/entity/actor/date filters, actor attribution, summary, and metadata.
+- Added an Audit Logs tab to `/settings` with filters, pagination, actor/action/entity details, summary, and metadata rendering.
+- Rendered persisted patient-account transaction history in the deposit form and patient billing view, with type labels, amount direction, bill/reason reference, and running balance.
+- Added chronological inpatient bed-transfer history with source/destination bed, daily rates, reason, actor, and timestamp.
+- Added visit assignment history to the Doctor Queue encounter detail panel using persisted `VisitAssignmentChange` records.
+- Removed obsolete vaccination-unavailable rejection branches from general appointment APIs and replaced the stale appointment warning with a direct `/vaccinations/schedule` action.
+- Updated README Inpatient, Vaccination, HMO, and Patient Balance descriptions to match the current database-backed workflows.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No seed, Prisma schema synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The audit-log filters, ledger tables, transfer history, assignment history, and updated appointment/vaccination navigation require browser confirmation.
+
+### Follow-up export, printable report, and modal corrections
+
+- Replaced the Payment History CSV toast stub with a real filtered CSV download containing receipt, date, patient, bill, method, amount, and cashier fields.
+- Added revenue/HMO CSV exports and summary progress bars to Reports and HMO provider detail.
+- Added finalized laboratory result print reports with patient/demographics, doctor/request, timestamps, parameter/reference/flag, and technician sign-off print styling.
+- Replaced remaining native `prompt()`/`confirm()` calls with accessible dialogs for billing, pharmacy, vaccination, laboratory catalog, and inventory deactivation actions.
+- Tailored dashboard role summaries and quick actions across all 12 roles, and added cash-point inpatient checkout navigation.
+- Added the Inpatient link for `cash_point`, and removed direct vaccination scheduling/backend-warning mismatches.
+- **Role/permission parity review:** shared route guards, sidebar links, and action buttons now use the centralized feature-role map; direct URLs render Access Denied where a role lacks the page feature.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed. Repository scan found no remaining `window.prompt` or `window.confirm` calls.
+- No seed, Prisma schema synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The CSV downloads, print output, modal flows, and role-tailored dashboards require browser confirmation.

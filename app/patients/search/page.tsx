@@ -32,11 +32,14 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { usePatientStore, type PatientSearchResult } from "@/lib/client/stores/patient-store";
+import { hasFeatureRole } from "@/lib/client/permissions";
+import { useAuth } from "@/context/auth-context";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import { Toaster } from "@/components/ui/toaster";
 
 export default function PatientSearchPage() {
   const router = useRouter();
+  const { user } = useAuth();
   const [searchTerm, setSearchTerm] = useState("");
   const [searchBy, setSearchBy] = useState("name");
   const [searchResults, setSearchResults] = useState<PatientSearchResult[]>([]);
@@ -55,6 +58,10 @@ export default function PatientSearchPage() {
   // Get patients from the store
   const searchPatientsPage = usePatientStore((state) => state.searchPatientsPage);
   const patientError = usePatientStore((state) => state.error);
+  const canRegisterPatient = hasFeatureRole(
+    user?.role,
+    "patientRegistration",
+  );
 
   const totalPages = Math.ceil(totalResults / itemsPerPage);
 
@@ -177,10 +184,12 @@ export default function PatientSearchPage() {
               <ArrowLeft className="mr-2 h-4 w-4" />
               Back to Dashboard
             </Button>
-            <Button onClick={handleRegisterPatient}>
-              <Plus className="mr-2 h-4 w-4" />
-              Register New Patient
-            </Button>
+            {canRegisterPatient && (
+              <Button onClick={handleRegisterPatient}>
+                <Plus className="mr-2 h-4 w-4" />
+                Register New Patient
+              </Button>
+            )}
           </div>
         </div>
 

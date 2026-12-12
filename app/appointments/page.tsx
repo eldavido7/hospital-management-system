@@ -255,6 +255,11 @@ export default function AppointmentsPage() {
   const [isLoadingPatientSuggestions, setIsLoadingPatientSuggestions] = useState(false);
   const [isSearchingPatients, setIsSearchingPatients] = useState(false);
   const [pendingAppointmentActions, setPendingAppointmentActions] = useState<Record<string, boolean>>({});
+  const [patientExitDialogOpen, setPatientExitDialogOpen] = useState(false);
+  const [patientExitAppointment, setPatientExitAppointment] = useState<Appointment | null>(null);
+  const [patientExitReason, setPatientExitReason] = useState(
+    "Patient left before completion - unused paid items credited to balance",
+  );
   // const [searchInputValue, setSearchInputValue] = useState<string>("");
   // Add these state variables after the other state declarations (around line 40)
   const [showCancelDialog, setShowCancelDialog] = useState<boolean>(false);
@@ -318,7 +323,6 @@ export default function AppointmentsPage() {
 
   const configuredAppointmentTypes = hospitalSettings?.appointmentTypes ?? [];
   const appointmentTypes = configuredAppointmentTypes.filter((type) => type.value !== "vaccination");
-  const vaccinationBookingDeferred = configuredAppointmentTypes.some((type) => type.value === "vaccination");
 
   // Filter appointments for today
   const todaysAppointments = appointments.filter(
@@ -707,15 +711,24 @@ export default function AppointmentsPage() {
 
   const handlePatientLeft = async (appointment: Appointment) => {
     if (!appointment.visitId || !canClosePatientExit) return;
-    const reason = window.prompt(
-      "Reason for closing this visit after the patient left:",
+    setPatientExitAppointment(appointment);
+    setPatientExitReason(
       "Patient left before completion - unused paid items credited to balance",
-    )?.trim();
-    if (!reason) return;
+    );
+    setPatientExitDialogOpen(true);
+  };
+
+  const submitPatientExit = async () => {
+    const appointment = patientExitAppointment;
+    if (!appointment?.visitId || !patientExitReason.trim()) return;
     const key = `patient-exit:${appointment.id}`;
     setPendingAppointmentActions((current) => ({ ...current, [key]: true }));
     try {
-      const result = await closeVisitForPatientExit(appointment.visitId, reason);
+      const result = await closeVisitForPatientExit(
+        appointment.visitId,
+        patientExitReason.trim(),
+      );
+      setPatientExitDialogOpen(false);
       toast({
         title: result.status === "completed" ? "Visit closed" : "Visit cancelled",
         description: result.creditedAmount > 0
@@ -1328,11 +1341,13 @@ export default function AppointmentsPage() {
                     </>
                   )}
 
-                  {vaccinationBookingDeferred && (
-                    <p className="text-sm text-muted-foreground">
-                      Vaccination appointments will be available after vaccine catalog and dose history are connected to the backend.
-                    </p>
-                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => router.push("/vaccinations/schedule")}
+                  >
+                    Schedule Vaccination
+                  </Button>
                   <div className="space-y-2">
                     <Label htmlFor="notes">Notes</Label>
                     <Textarea
@@ -1879,6 +1894,38 @@ export default function AppointmentsPage() {
             >
               {pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               {pendingAppointmentActions[`cancel-consultation:${cancellingAppointmentId ?? ""}`] ? "Cancelling..." : "Yes, Cancel Consultation"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={patientExitDialogOpen} onOpenChange={setPatientExitDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Close Visit After Patient Left</DialogTitle>
+            <DialogDescription>
+              Record the exit reason and settle unused paid items safely.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label>Exit reason</Label>
+            <Textarea
+              value={patientExitReason}
+              onChange={(event) => setPatientExitReason(event.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={patientExitAppointment ? pendingAppointmentActions[`patient-exit:${patientExitAppointment.id}`] : false}
+              onClick={() => setPatientExitDialogOpen(false)}
+            >
+              Back
+            </Button>
+            <Button
+              disabled={!patientExitReason.trim() || (patientExitAppointment ? pendingAppointmentActions[`patient-exit:${patientExitAppointment.id}`] : true)}
+              onClick={() => void submitPatientExit()}
+            >
+              Close Visit
             </Button>
           </DialogFooter>
         </DialogContent>

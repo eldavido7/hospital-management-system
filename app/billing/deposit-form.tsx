@@ -21,10 +21,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import type { Patient } from "@/lib/client/types/domain";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
-import { useBillingStore } from "@/lib/client/stores/billing-store";
+import {
+  patientAccountTransactionLabel,
+  patientAccountTransactionReference,
+  useBillingStore,
+  type PatientAccountTransaction,
+} from "@/lib/client/stores/billing-store";
 import { Search, CreditCard, ArrowLeft, Loader2 } from "lucide-react";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 
@@ -42,6 +55,9 @@ export default function DepositForm() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [accountBalance, setAccountBalance] = useState<number | null>(null);
+  const [accountTransactions, setAccountTransactions] = useState<
+    PatientAccountTransaction[]
+  >([]);
   const [accountLoading, setAccountLoading] = useState(false);
   const [accountError, setAccountError] = useState<string | null>(null);
   const searchPatients = usePatientStore((state) => state.searchPatients);
@@ -72,11 +88,15 @@ export default function DepositForm() {
     setSearchTerm(patient.name);
     setSearchResults([]);
     setAccountBalance(null);
+    setAccountTransactions([]);
     setAccountError(null);
     setAccountLoading(true);
     loadAccount(patient.id, true).then(() => {
       const account = useBillingStore.getState().account;
-      if (account?.patientNumber === patient.id) setAccountBalance(account.balance);
+      if (account?.patientNumber === patient.id) {
+        setAccountBalance(account.balance);
+        setAccountTransactions(account.transactions);
+      }
     }).catch((error) => {
       setAccountError(error instanceof Error ? error.message : "Unable to load patient account.");
     }).finally(() => setAccountLoading(false));
@@ -127,6 +147,7 @@ export default function DepositForm() {
       setPaymentMethod("cash");
       setReference("");
       setAccountBalance(null);
+      setAccountTransactions([]);
       idempotencyKey.current = null;
       idempotencySignature.current = null;
       router.push(`/billing?billId=${depositBill.id}`);
@@ -169,7 +190,12 @@ export default function DepositForm() {
                   className="pl-8"
                   value={searchTerm}
                   disabled={isProcessing || accountLoading || searchLoading}
-                  onChange={(e) => { setSelectedPatient(null); setSearchTerm(e.target.value); }}
+                  onChange={(e) => {
+                    setSelectedPatient(null);
+                    setSearchTerm(e.target.value);
+                    setAccountBalance(null);
+                    setAccountTransactions([]);
+                  }}
                 />
 
                 {searchLoading && <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Searching patients...</p>}
@@ -231,9 +257,61 @@ export default function DepositForm() {
                         </Button>
                       </div>
                     )}
+
                   </div>
                 </div>
               </div>
+            )}
+
+            {selectedPatient && accountTransactions.length > 0 && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Account Transaction Ledger</CardTitle>
+                  <CardDescription>
+                    Persisted deposits, redemptions, and credits for this
+                    patient.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Amount</TableHead>
+                        <TableHead>Reference</TableHead>
+                        <TableHead>Running Balance</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {accountTransactions.map((transaction) => (
+                        <TableRow key={transaction.id}>
+                          <TableCell>
+                            {new Date(
+                              transaction.createdAt,
+                            ).toLocaleString()}
+                          </TableCell>
+                          <TableCell>
+                            {patientAccountTransactionLabel(
+                              transaction.type,
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {transaction.type === "bill_debit" ? "-" : "+"}
+                            ₦{transaction.amount.toLocaleString()}
+                          </TableCell>
+                          <TableCell>
+                            {patientAccountTransactionReference(transaction)}
+                          </TableCell>
+                          <TableCell>
+                            ₦{transaction.balanceAfter.toLocaleString()}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
             )}
 
             <div className="space-y-2">

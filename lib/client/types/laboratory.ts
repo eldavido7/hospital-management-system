@@ -21,6 +21,9 @@ export type LabRequestDto = {
   id: string;
   patientId: string;
   patientName: string;
+  patientDob: string;
+  patientGender: "Male" | "Female" | "Other";
+  patientPhone: string;
   patientType: "cash" | "hmo";
   hmoProvider?: string;
   visitId?: string;
@@ -49,6 +52,7 @@ export type LabRequestDto = {
   billTotal?: number;
   notes: string;
   results: string;
+  startedAt?: string;
   completedAt?: string;
   completedBy?: string;
   claimHandoffAt?: string;

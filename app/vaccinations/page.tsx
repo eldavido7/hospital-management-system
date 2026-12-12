@@ -7,8 +7,21 @@ import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
+import { useAuth } from "@/context/auth-context";
+import { hasFeatureRole } from "@/lib/client/permissions";
 import { CalendarDays, ChevronDown, Loader2, Plus, RefreshCw, Syringe } from "lucide-react";
 
 function doseLabel(doseType: string) {
@@ -17,6 +30,7 @@ function doseLabel(doseType: string) {
 
 export default function VaccinationsPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
   const { orders, history, isLoading, error, loadOrders, loadHistory, checkIn, cancel, reschedule } = useVaccinationStore();
   const [patientHistory, setPatientHistory] = useState<string | null>(null);
   const [activePage, setActivePage] = useState(1);
@@ -26,7 +40,18 @@ export default function VaccinationsPage() {
   const [pendingOrders, setPendingOrders] = useState<Record<string, boolean>>({});
   const [loadingHistoryFor, setLoadingHistoryFor] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelOrderNumber, setCancelOrderNumber] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
+  const [rescheduleDialogOpen, setRescheduleDialogOpen] = useState(false);
+  const [rescheduleOrderNumber, setRescheduleOrderNumber] = useState("");
+  const [rescheduleDate, setRescheduleDate] = useState("");
+  const [rescheduleTime, setRescheduleTime] = useState("");
   const pageSize = 5;
+  const canManageVaccines = hasFeatureRole(
+    user?.role,
+    "inventoryManagement",
+  );
 
   useEffect(() => {
     void loadOrders(undefined, true).catch((error) => toast({ title: "Unable to load vaccinations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
@@ -57,13 +82,21 @@ export default function VaccinationsPage() {
   }
 
   async function cancelOrder(orderNumber: string) {
-    const reason = window.prompt("Why is this vaccination being cancelled?");
-    if (!reason?.trim()) return;
+    setCancelOrderNumber(orderNumber);
+    setCancelReason("");
+    setCancelDialogOpen(true);
+  }
+
+  async function submitCancelOrder() {
+    if (!cancelOrderNumber || !cancelReason.trim()) return;
+    const orderNumber = cancelOrderNumber;
     setPendingOrders((current) => ({ ...current, [orderNumber]: true }));
     try {
-      await cancel(orderNumber, reason.trim());
+      await cancel(orderNumber, cancelReason.trim());
       await loadOrders(undefined, true);
       toast({ title: "Vaccination cancelled" });
+      setCancelDialogOpen(false);
+      setCancelReason("");
     } catch (error) {
       toast({ title: "Unable to cancel appointment", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     } finally {
@@ -85,15 +118,21 @@ export default function VaccinationsPage() {
   }
 
   async function rescheduleOrder(orderNumber: string) {
-    const date = window.prompt("New date (YYYY-MM-DD)");
-    if (!date) return;
-    const time = window.prompt("New time (for example 09:00 AM)");
-    if (!time) return;
+    setRescheduleOrderNumber(orderNumber);
+    setRescheduleDate("");
+    setRescheduleTime("");
+    setRescheduleDialogOpen(true);
+  }
+
+  async function submitRescheduleOrder() {
+    if (!rescheduleOrderNumber || !rescheduleDate || !rescheduleTime.trim()) return;
+    const orderNumber = rescheduleOrderNumber;
     setPendingOrders((current) => ({ ...current, [orderNumber]: true }));
     try {
-      await reschedule(orderNumber, date, time);
+      await reschedule(orderNumber, rescheduleDate, rescheduleTime);
       await loadOrders(undefined, true);
       toast({ title: "Deferred vaccination rescheduled" });
+      setRescheduleDialogOpen(false);
     } catch (error) {
       toast({ title: "Unable to reschedule vaccination", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     } finally {
@@ -115,7 +154,7 @@ export default function VaccinationsPage() {
 
   return <MainLayout>
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">Vaccination Center</h1><p className="text-muted-foreground">Persistent appointment, review, payment, authorization, and administration history.</p></div><div className="flex gap-2"><Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>{isRefreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isRefreshing ? "Refreshing..." : "Refresh"}</Button><Button variant="outline" asChild><Link href="/vaccinations/manage"><Syringe className="mr-2 h-4 w-4" /> Manage vaccines</Link></Button><Button asChild><Link href="/vaccinations/schedule"><Plus className="mr-2 h-4 w-4" /> Schedule vaccination</Link></Button></div></div>
+      <div className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">Vaccination Center</h1><p className="text-muted-foreground">Persistent appointment, review, payment, authorization, and administration history.</p></div><div className="flex gap-2"><Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>{isRefreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isRefreshing ? "Refreshing..." : "Refresh"}</Button>{canManageVaccines && <Button variant="outline" asChild><Link href="/vaccinations/manage"><Syringe className="mr-2 h-4 w-4" /> Manage vaccines</Link></Button>}<Button asChild><Link href="/vaccinations/schedule"><Plus className="mr-2 h-4 w-4" /> Schedule vaccination</Link></Button></div></div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="grid gap-4 sm:grid-cols-3"><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Total</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{orders.length}</CardContent></Card><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Active queue</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{pending.length}</CardContent></Card><Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Completed</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{completed.length}</CardContent></Card></div>
       <Card><CardHeader><CardTitle>Active appointments</CardTitle><CardDescription>Each transition is persisted and audited on the server.</CardDescription></CardHeader><CardContent className="space-y-3">
@@ -134,5 +173,50 @@ export default function VaccinationsPage() {
       {declined.length > 0 && <Card><CardHeader><CardTitle>Cancelled or denied</CardTitle></CardHeader><CardContent className="space-y-2">{visibleDeclined.map((order) => <div key={order.id} className="flex justify-between gap-2 rounded border p-3"><div><strong>{order.patientName} · {order.vaccineName}</strong><p className="text-sm text-muted-foreground">{order.rejectionReason ?? order.reviewReason ?? "No reason recorded"}</p></div><Badge variant="outline">{order.status}</Badge></div>)}<PaginationControls page={declinedPage} pageSize={pageSize} totalItems={declined.length} onPageChange={setDeclinedPage} /></CardContent></Card>}
       {patientHistory && <Card><CardHeader><CardTitle className="flex items-center justify-between">Patient history: {patientHistory}<Button variant="ghost" size="sm" onClick={() => setPatientHistory(null)}><ChevronDown className="h-4 w-4" /></Button></CardTitle></CardHeader><CardContent className="space-y-2">{visibleHistory.map((item) => <div key={item.id} className="rounded border p-3"><strong>{item.vaccineName} · {doseLabel(item.doseType)}</strong><p className="text-sm text-muted-foreground">{item.date} · {item.status}{item.administeredAt ? ` · administered by ${item.administeredBy}` : ""}</p></div>)}{history.length === 0 && <p className="text-sm text-muted-foreground">No prior vaccination records.</p>}<PaginationControls page={historyPage} pageSize={pageSize} totalItems={history.length} onPageChange={setHistoryPage} /></CardContent></Card>}
     </div>
+    <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Cancel Vaccination</DialogTitle>
+          <DialogDescription>
+            Record why vaccination {cancelOrderNumber} is being cancelled.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2 py-2">
+          <Label>Cancellation reason</Label>
+          <Textarea
+            value={cancelReason}
+            onChange={(event) => setCancelReason(event.target.value)}
+          />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={pendingOrders[cancelOrderNumber]} onClick={() => setCancelDialogOpen(false)}>Back</Button>
+          <Button variant="destructive" disabled={!cancelReason.trim() || pendingOrders[cancelOrderNumber]} onClick={() => void submitCancelOrder()}>
+            {pendingOrders[cancelOrderNumber] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Cancel Vaccination
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+    <Dialog open={rescheduleDialogOpen} onOpenChange={setRescheduleDialogOpen}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Reschedule Deferred Vaccination</DialogTitle>
+          <DialogDescription>
+            Choose a new date and time for {rescheduleOrderNumber}.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3 py-2 sm:grid-cols-2">
+          <div className="space-y-2"><Label>New date</Label><Input type="date" value={rescheduleDate} onChange={(event) => setRescheduleDate(event.target.value)} /></div>
+          <div className="space-y-2"><Label>New time</Label><Input value={rescheduleTime} onChange={(event) => setRescheduleTime(event.target.value)} placeholder="09:00 AM" /></div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={pendingOrders[rescheduleOrderNumber]} onClick={() => setRescheduleDialogOpen(false)}>Back</Button>
+          <Button disabled={!rescheduleDate || !rescheduleTime.trim() || pendingOrders[rescheduleOrderNumber]} onClick={() => void submitRescheduleOrder()}>
+            {pendingOrders[rescheduleOrderNumber] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Reschedule
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   </MainLayout>;
 }

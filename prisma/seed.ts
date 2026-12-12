@@ -126,6 +126,7 @@ async function resetDatabase() {
   await prisma.vaccinationOrder.deleteMany();
   await prisma.medicationFulfillment.deleteMany();
   await prisma.inventoryMovement.deleteMany();
+  await prisma.medicationDosePaymentAllocation.deleteMany();
   await prisma.medicationOrderItem.deleteMany();
   await prisma.medicationOrder.deleteMany();
   await prisma.inventoryBatch.deleteMany();

@@ -58,9 +58,6 @@ export async function POST(request: Request) {
     const actor = await requireUser();
     assertFeatureRole(actor, "appointments");
     const input = await readJson(request, appointmentSchema);
-    if (input.type.toLowerCase() === "vaccination") {
-      throw new ApiError(409, "Vaccination appointments are unavailable until the vaccination backend is implemented.", "VACCINATION_BACKEND_UNAVAILABLE");
-    }
     const timezone = await hospitalTimezone();
     let scheduledAt: Date;
     try { scheduledAt = parseHospitalDateTime(input.date, input.time, timezone); }

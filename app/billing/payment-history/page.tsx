@@ -31,6 +31,8 @@ import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { PageLoading } from "@/components/ui/page-loading";
 import { ReceiptModal } from "@/components/receipt-modal";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import { downloadCsv } from "@/lib/client/csv";
+import { apiRequest } from "@/lib/client/api/request";
 
 export default function PaymentHistoryPage() {
   const router = useRouter();
@@ -133,11 +135,44 @@ export default function PaymentHistoryPage() {
   };
 
   // Handle export to CSV
-  const handleExportToCSV = () => {
-    toast({
-      title: "Exporting data",
-      description: "Payment history is being exported to CSV.",
-    });
+  const handleExportToCSV = async () => {
+    try {
+      const params = new URLSearchParams();
+      if (filters.q) params.set("q", filters.q);
+      if (filters.from) params.set("from", filters.from);
+      if (filters.to) params.set("to", filters.to);
+      params.set("page", "1");
+      params.set("pageSize", "100");
+      const result = await apiRequest<{
+        payments: typeof payments;
+      }>(`/api/billing/payments?${params.toString()}`);
+      downloadCsv(
+        `payment-history-${format(new Date(), "yyyy-MM-dd")}.csv`,
+        [
+          ["Receipt #", "Date", "Patient", "Bill #", "Method", "Amount", "Cashier"],
+          ...result.payments.map((payment) => [
+            payment.receiptNumber ?? payment.id,
+            payment.paymentDate ?? payment.date,
+            `${payment.patientName} (${payment.patientId})`,
+            payment.id,
+            payment.paymentMethod ?? "",
+            payment.total,
+            payment.processedBy ?? "",
+          ]),
+        ],
+      );
+      toast({
+        title: "CSV exported",
+        description: `${result.payments.length} filtered payment rows were downloaded.`,
+      });
+    } catch (error) {
+      toast({
+        title: "Unable to export CSV",
+        description:
+          error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    }
   };
 
   const retryPaymentHistory = async () => {

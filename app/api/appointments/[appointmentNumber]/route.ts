@@ -89,9 +89,6 @@ export async function PATCH(request: Request, context: Context) {
       });
     } else {
       if (existing.status !== "scheduled") throw new ApiError(409, "Only scheduled appointments can be edited.", "INVALID_APPOINTMENT_STATE");
-      if (input.type?.toLowerCase() === "vaccination") {
-        throw new ApiError(409, "Vaccination appointments are unavailable until the vaccination backend is implemented.", "VACCINATION_BACKEND_UNAVAILABLE");
-      }
       if ((input.date && !input.time) || (!input.date && input.time)) throw new ApiError(400, "Both date and time are required when rescheduling.", "INVALID_APPOINTMENT_TIME");
       let scheduledAt: Date | undefined;
       try {

@@ -65,6 +65,15 @@ export type ClinicalVisit = {
     authoredBy: string;
     createdAt: string;
   }[];
+  assignmentChanges: {
+    id: string;
+    fromDoctorId?: string;
+    toDoctorId?: string;
+    actor: string;
+    actorCode: string;
+    reason?: string;
+    createdAt: string;
+  }[];
   labRequests: {
     id: string;
     status: string;

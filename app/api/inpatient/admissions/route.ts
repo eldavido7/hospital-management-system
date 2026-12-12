@@ -27,7 +27,7 @@ const admitSchema = z.object({
 export async function GET() {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatient");
+    assertFeatureRole(actor, "inpatientRead");
     return NextResponse.json(await listInpatientSummary());
   } catch (error) {
     return handleApiError(error);
@@ -37,7 +37,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatient");
+    assertFeatureRole(actor, "inpatientAdministration");
     const input = await readJson(request, admitSchema);
     const admission = await admitInpatient(actor, input);
     return NextResponse.json({ admission }, { status: 201 });

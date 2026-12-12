@@ -7,6 +7,7 @@ import {
   FlaskConical,
   Loader2,
   Plus,
+  Printer,
   Search,
 } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
@@ -37,6 +38,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
@@ -108,6 +117,7 @@ export default function LaboratoryPage() {
     null,
   );
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [printReportOpen, setPrintReportOpen] = useState(false);
   const [patientSearch, setPatientSearch] = useState("");
   const debouncedPatientSearch = useDebouncedSearch(patientSearch);
   const [patientResults, setPatientResults] = useState<PatientSearchResult[]>(
@@ -1062,14 +1072,24 @@ export default function LaboratoryPage() {
                     </p>
                   ) : null}
                   {selectedRequest.status === "completed" ? (
-                    <p className="rounded-md bg-muted p-3 text-sm">
-                      Results finalized{" "}
-                      {selectedRequest.completedAt
-                        ? new Date(selectedRequest.completedAt).toLocaleString()
-                        : ""}{" "}
-                      by {selectedRequest.completedBy || "laboratory staff"};
-                      returned to the ordering doctor.
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted p-3 text-sm">
+                      <p>
+                        Results finalized{" "}
+                        {selectedRequest.completedAt
+                          ? new Date(selectedRequest.completedAt).toLocaleString()
+                          : ""}{" "}
+                        by {selectedRequest.completedBy || "laboratory staff"};
+                        returned to the ordering doctor.
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPrintReportOpen(true)}
+                      >
+                        <Printer className="mr-2 h-4 w-4" />
+                        Print Report
+                      </Button>
+                    </div>
                   ) : null}
                 </>
               )}
@@ -1218,6 +1238,101 @@ export default function LaboratoryPage() {
                 </Button>
               </DialogFooter>
             </fieldset>
+          </DialogContent>
+        </Dialog>
+
+        <Dialog open={printReportOpen} onOpenChange={setPrintReportOpen}>
+          <DialogContent className="lab-report-print-dialog printable-lab-report max-h-[90vh] overflow-y-auto sm:max-w-4xl">
+            <DialogHeader data-print-hidden="true">
+              <DialogTitle>Laboratory Result Report</DialogTitle>
+              <DialogDescription>
+                Print a clean result sheet for this finalized request.
+              </DialogDescription>
+            </DialogHeader>
+            {selectedRequest && (
+              <div className="space-y-6">
+                <header className="border-b pb-4 text-center">
+                  <h1 className="text-2xl font-bold">Hospital Management System</h1>
+                  <p className="text-sm text-muted-foreground">
+                    Laboratory Result Report
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Request {selectedRequest.id}
+                  </p>
+                </header>
+
+                <section className="grid gap-3 text-sm md:grid-cols-2">
+                  <div>
+                    <p><strong>Patient:</strong> {selectedRequest.patientName}</p>
+                    <p><strong>Patient ID:</strong> {selectedRequest.patientId}</p>
+                    <p><strong>DOB:</strong> {selectedRequest.patientDob}</p>
+                    <p><strong>Gender:</strong> {selectedRequest.patientGender}</p>
+                    <p><strong>Phone:</strong> {selectedRequest.patientPhone}</p>
+                  </div>
+                  <div>
+                    <p><strong>Requesting doctor:</strong> {selectedRequest.doctorName}</p>
+                    <p><strong>Requested by:</strong> {selectedRequest.requestedBy}</p>
+                    <p><strong>Patient type:</strong> {selectedRequest.patientType.toUpperCase()}</p>
+                    {selectedRequest.hmoProvider && <p><strong>HMO:</strong> {selectedRequest.hmoProvider}</p>}
+                    {selectedRequest.admissionNumber && <p><strong>Admission:</strong> {selectedRequest.admissionNumber} · {selectedRequest.admissionWard} / Bed {selectedRequest.admissionBed}</p>}
+                  </div>
+                </section>
+
+                <section className="grid gap-3 rounded border p-3 text-sm md:grid-cols-3">
+                  <p><strong>Requested:</strong><br />{new Date(selectedRequest.date).toLocaleString()}</p>
+                  <p><strong>Sample collection / work started:</strong><br />{selectedRequest.startedAt ? new Date(selectedRequest.startedAt).toLocaleString() : "—"}</p>
+                  <p><strong>Finalized:</strong><br />{selectedRequest.completedAt ? new Date(selectedRequest.completedAt).toLocaleString() : "—"}</p>
+                </section>
+
+                <section className="space-y-5">
+                  {selectedRequest.tests.map((test) => (
+                    <div key={test.id} className="space-y-2">
+                      <h2 className="font-semibold">{test.name}</h2>
+                      {test.parameterResults.length > 0 ? (
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Parameter</TableHead>
+                              <TableHead>Result</TableHead>
+                              <TableHead>Reference</TableHead>
+                              <TableHead>Flag</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {test.parameterResults.map((parameter) => (
+                              <TableRow key={parameter.id}>
+                                <TableCell>{parameter.name}</TableCell>
+                                <TableCell>{parameter.result}{parameter.unit ? ` ${parameter.unit}` : ""}</TableCell>
+                                <TableCell>{parameter.normalRange}{parameter.unit ? ` ${parameter.unit}` : ""}</TableCell>
+                                <TableCell>{parameter.isAbnormal ? "Abnormal" : "Normal"}</TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      ) : (
+                        <p className="rounded border p-3 text-sm"><strong>Overall result:</strong> {test.result ?? "—"}</p>
+                      )}
+                      {test.resultNotes && <p className="text-sm"><strong>Notes:</strong> {test.resultNotes}</p>}
+                    </div>
+                  ))}
+                </section>
+
+                <section className="grid gap-4 border-t pt-4 text-sm md:grid-cols-2">
+                  <div>
+                    <p><strong>Technician / pathologist sign-off</strong></p>
+                    <p>{selectedRequest.completedBy ?? "Laboratory staff"}</p>
+                  </div>
+                  <div>
+                    <p><strong>Result entered by</strong></p>
+                    <p>{selectedRequest.tests.map((test) => test.resultEnteredBy).filter(Boolean).join(", ") || "—"}</p>
+                  </div>
+                </section>
+              </div>
+            )}
+            <DialogFooter data-print-hidden="true">
+              <Button variant="outline" onClick={() => setPrintReportOpen(false)}>Close</Button>
+              <Button onClick={() => window.print()}><Printer className="mr-2 h-4 w-4" />Print Report</Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>

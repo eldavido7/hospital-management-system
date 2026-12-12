@@ -1,0 +1,105 @@
+import type { StaffRole } from "@/lib/client/types/domain";
+
+export const staffRoles = [
+  "super_admin",
+  "manager",
+  "registration",
+  "cash_point",
+  "vitals",
+  "doctor",
+  "injection_room",
+  "lab",
+  "pharmacist",
+  "hmo_desk",
+  "hmo_admin",
+  "records_officer",
+] as const satisfies readonly StaffRole[];
+
+export const featureRoles = {
+  dashboard: staffRoles,
+  patientSearch: staffRoles,
+  patientRegistration: ["super_admin", "manager", "registration", "hmo_desk"],
+  patientRecordMaintenance: ["super_admin", "manager", "records_officer"],
+  patientRecordOptions: ["super_admin", "manager", "registration", "hmo_desk", "records_officer"],
+  appointments: ["super_admin", "manager", "registration", "doctor", "hmo_desk"],
+  billing: ["super_admin", "manager", "cash_point"],
+  patientExit: ["super_admin", "manager", "cash_point", "registration"],
+  patientBillingHistory: ["super_admin", "manager", "cash_point", "doctor", "vitals"],
+  vitals: ["super_admin", "manager", "vitals"],
+  doctorQueue: ["super_admin", "manager", "doctor", "vitals"],
+  visitAssignment: ["super_admin", "manager", "doctor"],
+  injectionRoom: ["super_admin", "manager", "injection_room"],
+  laboratory: ["super_admin", "manager", "lab"],
+  labWorkflow: ["super_admin", "manager", "doctor", "lab"],
+  pharmacy: ["super_admin", "manager", "pharmacist"],
+  pharmacyOrders: ["super_admin", "manager", "pharmacist", "injection_room", "hmo_desk"],
+  inventoryCatalog: ["super_admin", "manager", "pharmacist", "injection_room", "vitals", "registration"],
+  inventoryManagement: ["super_admin", "manager", "pharmacist", "registration"],
+  inventoryReceiving: ["super_admin", "manager", "pharmacist"],
+  inventoryAdjustments: ["super_admin", "manager"],
+  vaccinationReview: ["super_admin", "manager", "vitals"],
+  vaccinationAdministration: ["super_admin", "manager", "injection_room"],
+  vaccinationHistory: ["super_admin", "manager", "doctor", "vitals", "injection_room", "registration", "records_officer"],
+  hmoDesk: ["super_admin", "manager", "hmo_desk"],
+  hmoClaims: ["super_admin", "manager", "hmo_desk", "hmo_admin"],
+  reports: ["super_admin", "manager", "records_officer", "hmo_admin"],
+  settings: ["super_admin", "manager"],
+  vaccinations: ["super_admin", "manager", "registration", "injection_room"],
+  inpatientRead: ["super_admin", "manager", "registration", "cash_point", "doctor", "injection_room"],
+  inpatientAdministration: ["super_admin", "manager", "registration"],
+  inpatientDoctor: ["super_admin", "manager", "doctor"],
+  inpatientNursing: ["super_admin", "manager", "injection_room"],
+  inpatientBilling: ["super_admin", "manager", "cash_point"],
+} as const satisfies Record<string, readonly StaffRole[]>;
+
+export type FeatureRole = keyof typeof featureRoles;
+
+export function hasFeatureRole(
+  role: StaffRole | null | undefined,
+  feature: FeatureRole,
+) {
+  return Boolean(
+    role &&
+      (featureRoles[feature] as readonly StaffRole[]).includes(role),
+  );
+}
+
+const routePermissions: Array<{ prefix: string; feature: FeatureRole }> = [
+  { prefix: "/patients/register", feature: "patientRegistration" },
+  { prefix: "/patients/search", feature: "patientSearch" },
+  { prefix: "/patients", feature: "patientSearch" },
+  { prefix: "/appointments", feature: "appointments" },
+  { prefix: "/vitals", feature: "vitals" },
+  { prefix: "/doctor/queue", feature: "doctorQueue" },
+  { prefix: "/injection-room", feature: "injectionRoom" },
+  { prefix: "/laboratory/tests", feature: "labWorkflow" },
+  { prefix: "/laboratory", feature: "laboratory" },
+  { prefix: "/pharmacy/medicines", feature: "inventoryCatalog" },
+  { prefix: "/pharmacy/consumables", feature: "inventoryCatalog" },
+  { prefix: "/pharmacy", feature: "pharmacy" },
+  { prefix: "/vaccinations/manage", feature: "inventoryManagement" },
+  { prefix: "/vaccinations/schedule", feature: "vaccinations" },
+  { prefix: "/vaccinations", feature: "vaccinations" },
+  { prefix: "/hmo-desk/authorizations", feature: "hmoDesk" },
+  { prefix: "/hmo-desk", feature: "hmoClaims" },
+  { prefix: "/hmo", feature: "hmoDesk" },
+  { prefix: "/billing", feature: "billing" },
+  { prefix: "/inpatient/wards", feature: "inpatientAdministration" },
+  { prefix: "/inpatient", feature: "inpatientRead" },
+  { prefix: "/reports", feature: "reports" },
+  { prefix: "/settings", feature: "settings" },
+  { prefix: "/profile", feature: "dashboard" },
+  { prefix: "/dashboard", feature: "dashboard" },
+  { prefix: "/", feature: "dashboard" },
+];
+
+export function canAccessRoute(
+  pathname: string,
+  role: StaffRole | null | undefined,
+) {
+  const permission = routePermissions.find(
+    ({ prefix }) =>
+      pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+  return permission ? hasFeatureRole(role, permission.feature) : true;
+}

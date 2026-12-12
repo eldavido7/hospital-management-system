@@ -37,6 +37,10 @@ export const clinicalVisitInclude = {
     orderBy: { createdAt: "desc" as const },
     include: { authoredBy: { select: { name: true, staffCode: true } } },
   },
+  assignmentChanges: {
+    orderBy: { createdAt: "asc" as const },
+    include: { actor: { select: { name: true, staffCode: true } } },
+  },
   prescriptions: {
     where: { status: "active" as const },
     orderBy: { createdAt: "desc" as const },
@@ -147,6 +151,15 @@ export function toClinicalVisitDto(visit: ClinicalVisitRecord) {
       treatmentPlan: note.treatmentPlan,
       authoredBy: note.authoredBy.name,
       createdAt: note.createdAt.toISOString(),
+    })),
+    assignmentChanges: visit.assignmentChanges.map((change) => ({
+      id: change.id,
+      fromDoctorId: change.fromDoctorId ?? undefined,
+      toDoctorId: change.toDoctorId ?? undefined,
+      actor: change.actor.name,
+      actorCode: change.actor.staffCode,
+      reason: change.reason ?? undefined,
+      createdAt: change.createdAt.toISOString(),
     })),
     labRequests: visit.labRequests.map((request) => ({
       id: request.requestNumber,
@@ -313,6 +326,9 @@ export async function assignVisit(
   actor: AuthenticatedUser,
   input: { visitNumber: string; doctorStaffCode: string; reason?: string },
 ) {
+  if (!["doctor", "manager", "super_admin"].includes(actor.role)) {
+    throw new ApiError(403, "You do not have permission to assign encounters.", "FORBIDDEN");
+  }
   return prisma.$transaction(async (tx) => {
     const visit = await findVisit(tx, input.visitNumber);
     if (!["awaiting_vitals", "in_progress"].includes(visit.status)) {

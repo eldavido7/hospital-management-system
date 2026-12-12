@@ -136,6 +136,11 @@
     visibility: visible !important;
   }
 
+  .printable-lab-report,
+  .printable-lab-report * {
+    visibility: visible !important;
+  }
+
   .printable-receipt {
     position: absolute !important;
     inset: 0 auto auto 0 !important;
@@ -171,6 +176,31 @@
 
   .receipt-print-dialog.printable-receipt {
     translate: none !important;
+  }
+
+  .lab-report-print-dialog.printable-lab-report {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    translate: none !important;
+    animation: none !important;
+    transition: none !important;
+    margin: 0 !important;
+    padding: 12mm !important;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+
+  .printable-lab-report {
+    background: white !important;
+    color: black !important;
   }
 
   [data-print-hidden="true"] {

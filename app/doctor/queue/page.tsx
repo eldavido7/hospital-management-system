@@ -53,6 +53,7 @@ export default function DoctorQueuePage() {
   const [page, setPage] = useState(1);
   const pageSize = 5;
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
+  const canAssign = ["doctor", "manager", "super_admin"].includes(user?.role ?? "");
   const visibleVisits = visits.slice((page - 1) * pageSize, page * pageSize);
   const canEditConsultation = activeVisit?.workflowStatus === "in_progress" && activeVisit.doctorReviewRequired;
   const prescriptionItems = useMemo(() => prescriptions.split("\n").map((line) => {
@@ -347,7 +348,30 @@ export default function DoctorQueuePage() {
                     {activeVisit.authorizationReason ? <p className="mt-2 text-sm text-destructive"><strong>HMO response:</strong> {activeVisit.authorizationReason}</p> : null}
                   </section>
 
-                  {user?.role === "manager" || user?.role === "super_admin" ? (
+                  {activeVisit.assignmentChanges.length > 0 && (
+                    <section className="space-y-2 rounded-md border p-4">
+                      <h2 className="font-semibold">Assignment History</h2>
+                      {activeVisit.assignmentChanges.map((change) => (
+                        <div key={change.id} className="rounded bg-muted/40 p-3 text-sm">
+                          <p>
+                            {change.fromDoctorId ?? "Unassigned"} →{" "}
+                            {change.toDoctorId ?? "Unassigned"}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {change.actor} ({change.actorCode}) ·{" "}
+                            {new Date(change.createdAt).toLocaleString()}
+                          </p>
+                          {change.reason && (
+                            <p className="text-xs text-muted-foreground">
+                              Reason: {change.reason}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </section>
+                  )}
+
+                  {canAssign ? (
                     <section className="flex flex-wrap items-end gap-2 rounded-md border p-4">
                       <div className="min-w-52 flex-1 space-y-2">
                         <Label htmlFor="doctorStaffCode">Assign to doctor (staff code)</Label>

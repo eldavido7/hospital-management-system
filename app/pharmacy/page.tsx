@@ -10,6 +10,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
@@ -68,6 +78,9 @@ export default function PharmacyPage() {
   const [stockPage, setStockPage] = useState(1);
   const pageSize = 5;
   const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelOrderNumber, setCancelOrderNumber] = useState("");
+  const [cancelReason, setCancelReason] = useState("");
   const [fulfillmentDetails, setFulfillmentDetails] = useState<Record<string, { dose: string; route: string; site: string }>>({});
   const selectedPrescription = prescriptions.find((item) => item.prescriptionId === selectedPrescriptionId);
 
@@ -258,12 +271,21 @@ export default function PharmacyPage() {
   }
 
   async function cancel(orderNumber: string) {
-    const reason = window.prompt("Why is this pharmacy order being cancelled?");
-    if (!reason?.trim()) return;
+    setCancelOrderNumber(orderNumber);
+    setCancelReason("");
+    setCancelDialogOpen(true);
+  }
+
+  async function submitCancelOrder() {
+    if (!cancelOrderNumber || !cancelReason.trim()) return;
+    const orderNumber = cancelOrderNumber;
     setPendingOrderActions((current) => ({ ...current, [orderNumber]: { type: "cancel" } }));
     try {
-      await cancelOrder(orderNumber, reason.trim());
+      await cancelOrder(orderNumber, cancelReason.trim());
       toast({ title: "Order cancelled", description: orderNumber });
+      setCancelDialogOpen(false);
+      setCancelOrderNumber("");
+      setCancelReason("");
       await Promise.all([loadOrders(undefined, true), loadProducts(undefined, true)]);
     } catch (cause) {
       toast({ title: "Unable to cancel order", description: cause instanceof Error ? cause.message : "Please retry.", variant: "destructive" });
@@ -410,6 +432,42 @@ export default function PharmacyPage() {
           <TabsContent value="stock"><Card><CardHeader><CardTitle>Shared inventory summary</CardTitle><CardDescription>Available stock excludes reserved and expired batches.</CardDescription></CardHeader><CardContent><div className="grid gap-3 md:grid-cols-2">{visibleStock.map((product) => <div key={product.id} className="flex justify-between rounded border p-3"><div><strong>{product.name}</strong><p className="text-sm text-muted-foreground">{product.id} · {product.type} · {product.batches.length} batches</p></div><div className="text-right"><div>{product.available} available</div><div className="text-xs text-muted-foreground">{product.reserved} reserved / {product.stock} on hand</div></div></div>)}</div><PaginationControls page={stockPage} pageSize={pageSize} totalItems={activeProducts.length} onPageChange={setStockPage} /></CardContent></Card></TabsContent>
         </Tabs>
       </div>
+      <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Cancel Pharmacy Order</DialogTitle>
+            <DialogDescription>
+              Record why {cancelOrderNumber} is being cancelled.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label>Cancellation reason</Label>
+            <Textarea
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={Boolean(pendingOrderActions[cancelOrderNumber])}
+              onClick={() => setCancelDialogOpen(false)}
+            >
+              Back
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={
+                !cancelReason.trim() ||
+                Boolean(pendingOrderActions[cancelOrderNumber])
+              }
+              onClick={() => void submitCancelOrder()}
+            >
+              Cancel Order
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </MainLayout>
   );
 }

@@ -84,6 +84,45 @@ export type PatientExitResult = {
   alreadyClosed: boolean;
 };
 
+export type PatientAccountTransaction = {
+  id: string;
+  type:
+    | "deposit_credit"
+    | "bill_debit"
+    | "cancellation_credit"
+    | "consultation_adjustment_credit"
+    | "CREDIT_UNUSED_SERVICE";
+  amount: number;
+  balanceAfter: number;
+  billId?: string;
+  reason?: string;
+  actor?: string;
+  createdAt: string;
+};
+
+export function patientAccountTransactionLabel(
+  type: PatientAccountTransaction["type"],
+) {
+  switch (type) {
+    case "deposit_credit":
+      return "Deposit";
+    case "bill_debit":
+      return "Bill Redemption";
+    case "cancellation_credit":
+      return "Cancellation Credit";
+    case "consultation_adjustment_credit":
+      return "Consultation Adjustment";
+    case "CREDIT_UNUSED_SERVICE":
+      return "Unused-Service Credit";
+  }
+}
+
+export function patientAccountTransactionReference(
+  transaction: PatientAccountTransaction,
+) {
+  return transaction.billId ?? transaction.reason ?? "—";
+}
+
 type BillingStore = {
   bills: BillingBill[];
   pendingBills: BillingBill[];
@@ -95,7 +134,7 @@ type BillingStore = {
   paymentHistory: BillingBill[];
   paymentHistoryLoadedKey: string | null;
   paymentHistoryTotal: number;
-  account: { patientNumber: string; patientName: string; balance: number; transactions: Array<Record<string, unknown>> } | null;
+  account: { patientNumber: string; patientName: string; balance: number; transactions: PatientAccountTransaction[] } | null;
   accountLoadingPatient: string | null;
   patientHistory: { patientNumber: string; patientName: string; patientType: "cash" | "hmo"; balance: number; bills: BillingBill[] } | null;
   consultationContext: ConsultationContext | null;

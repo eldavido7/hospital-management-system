@@ -15,7 +15,7 @@ type Context = { params: Promise<{ visitNumber: string }> };
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "doctorQueue");
+    assertFeatureRole(actor, "visitAssignment");
     const { visitNumber } = await context.params;
     const input = await readJson(request, assignmentSchema);
     const visit = await assignVisit(actor, {

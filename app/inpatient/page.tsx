@@ -38,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
+import { hasFeatureRole } from "@/lib/client/permissions";
 import {
   useInpatientStore,
   type AdmissionRequest,
@@ -239,6 +240,19 @@ export default function InpatientDashboard() {
     markBedReady,
   } = useInpatientStore();
   const [pendingBedId, setPendingBedId] = useState<string | null>(null);
+  const canManageWards = hasFeatureRole(
+    user?.role,
+    "inpatientAdministration",
+  );
+  const canAdmit = hasFeatureRole(
+    user?.role,
+    "inpatientAdministration",
+  );
+  const canHmoRequestAction = hasFeatureRole(user?.role, "hmoDesk");
+  const canMarkBedReady = hasFeatureRole(
+    user?.role,
+    "inpatientNursing",
+  );
 
   useEffect(() => {
     void load().catch((loadError) =>
@@ -260,10 +274,6 @@ export default function InpatientDashboard() {
       ),
     [admissions],
   );
-  const canManageWards = ["super_admin", "manager"].includes(
-    user?.role ?? "",
-  );
-
   async function markAvailable(bedId: string) {
     setPendingBedId(bedId);
     try {
@@ -302,7 +312,7 @@ export default function InpatientDashboard() {
             <Button variant="outline" onClick={() => router.push("/inpatient/patients")}>
               Admitted Patients <ArrowRight className="ml-2 h-4 w-4" />
             </Button>
-            <AdmitPatientDialog />
+            {canAdmit && <AdmitPatientDialog />}
           </div>
         </div>
 
@@ -421,7 +431,7 @@ export default function InpatientDashboard() {
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap gap-2">
-                            {request.status === "hmo_pending" && (
+                            {request.status === "hmo_pending" && canHmoRequestAction && (
                               <>
                                 <AdmissionRequestActionDialog
                                   request={request}
@@ -437,7 +447,7 @@ export default function InpatientDashboard() {
                                 />
                               </>
                             )}
-                            {request.status === "pending_admission" && (
+                            {request.status === "pending_admission" && canAdmit && (
                               <AdmitPatientDialog
                                 patientId={request.patientId}
                                 patientName={request.patientName}
@@ -520,7 +530,7 @@ export default function InpatientDashboard() {
                             </p>
                           </Link>
                         )}
-                        {bed.status === "available" && (
+                        {bed.status === "available" && canAdmit && (
                           <div className="mt-3">
                             <AdmitPatientDialog
                               initialBedId={bed.id}
@@ -529,7 +539,7 @@ export default function InpatientDashboard() {
                             />
                           </div>
                         )}
-                        {bed.status === "cleaning" && (
+                        {bed.status === "cleaning" && canMarkBedReady && (
                           <Button
                             size="sm"
                             variant="outline"

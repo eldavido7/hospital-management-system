@@ -23,7 +23,7 @@ type Context = { params: Promise<{ admissionNumber: string }> };
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatientTreatment");
+    assertFeatureRole(actor, "inpatientDoctor");
     const input = await readJson(request, schema);
     const { admissionNumber } = await context.params;
     return NextResponse.json({ order: await orderInpatientMedication(actor, { ...input, admissionNumber }) }, { status: 201 });

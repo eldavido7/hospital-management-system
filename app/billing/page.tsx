@@ -40,6 +40,15 @@ import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { PageLoading } from "@/components/ui/page-loading";
 import { Toaster } from "@/components/ui/toaster";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
 
 export default function BillingPage() {
   const router = useRouter();
@@ -56,6 +65,12 @@ export default function BillingPage() {
   const [dosePaymentMode, setDosePaymentMode] = useState<"all" | "doses">("all");
   const [dosePayments, setDosePayments] = useState<Record<string, string>>({});
   const [paymentReference, setPaymentReference] = useState("");
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [patientLeftDialogOpen, setPatientLeftDialogOpen] = useState(false);
+  const [patientLeftReason, setPatientLeftReason] = useState(
+    "Patient left before completion - unused paid items credited to balance",
+  );
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(5);
@@ -294,18 +309,21 @@ export default function BillingPage() {
 
   const handleCancelBill = async () => {
     if (!selectedBill) return;
-    const reason = window
-      .prompt("Enter a reason for cancelling this bill:")
-      ?.trim();
-    if (!reason) return;
+    setCancelDialogOpen(true);
+  };
+
+  const submitCancelBill = async () => {
+    if (!selectedBill || !cancelReason.trim()) return;
     setIsSubmitting(true);
     setSubmittingAction("cancel");
     try {
-      const cancelled = await cancelBill(selectedBill, reason);
+      const cancelled = await cancelBill(selectedBill, cancelReason.trim());
       toast({
         title: "Bill cancelled",
         description: `Bill #${cancelled.id} has been cancelled.`,
       });
+      setCancelDialogOpen(false);
+      setCancelReason("");
     } catch (error) {
       toast({
         title: "Failed to cancel bill",
@@ -321,16 +339,20 @@ export default function BillingPage() {
 
   const handlePatientLeft = async () => {
     if (!selectedBillData?.visitNumber) return;
-    const reason = window.prompt(
-      "Reason for closing this visit after the patient left:",
-      "Patient left before completion - unused paid items credited to balance",
-    )?.trim();
-    if (!reason) return;
+    setPatientLeftDialogOpen(true);
+  };
+
+  const submitPatientLeft = async () => {
+    if (!selectedBillData?.visitNumber || !patientLeftReason.trim()) return;
     setIsSubmitting(true);
     setSubmittingAction("exit");
     try {
-      const result = await closeVisitForPatientExit(selectedBillData.visitNumber, reason);
+      const result = await closeVisitForPatientExit(
+        selectedBillData.visitNumber,
+        patientLeftReason.trim(),
+      );
       setSelectedBill(null);
+      setPatientLeftDialogOpen(false);
       toast({
         title: result.status === "completed" ? "Visit closed" : "Visit cancelled",
         description: result.creditedAmount > 0
@@ -1061,6 +1083,82 @@ export default function BillingPage() {
           </div>
         </div>
       </div>
+      <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Cancel Bill</DialogTitle>
+            <DialogDescription>
+              Record a reason for cancelling this bill.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label>Cancellation reason</Label>
+            <Textarea
+              value={cancelReason}
+              onChange={(event) => setCancelReason(event.target.value)}
+              placeholder="Enter the cancellation reason"
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={isSubmitting}
+              onClick={() => setCancelDialogOpen(false)}
+            >
+              Back
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={isSubmitting || !cancelReason.trim()}
+              onClick={() => void submitCancelBill()}
+            >
+              {isSubmitting && submittingAction === "cancel" && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Cancel Bill
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={patientLeftDialogOpen}
+        onOpenChange={setPatientLeftDialogOpen}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Close Visit After Patient Left</DialogTitle>
+            <DialogDescription>
+              Record the exit reason and settle unused paid items safely.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label>Exit reason</Label>
+            <Textarea
+              value={patientLeftReason}
+              onChange={(event) => setPatientLeftReason(event.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={isSubmitting}
+              onClick={() => setPatientLeftDialogOpen(false)}
+            >
+              Back
+            </Button>
+            <Button
+              disabled={isSubmitting || !patientLeftReason.trim()}
+              onClick={() => void submitPatientLeft()}
+            >
+              {isSubmitting && submittingAction === "exit" && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Close Visit
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Toaster />
     </MainLayout>
   );

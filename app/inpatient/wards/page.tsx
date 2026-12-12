@@ -42,6 +42,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
+import { hasFeatureRole } from "@/lib/client/permissions";
 
 export default function WardAdministrationPage() {
   const { toast } = useToast();
@@ -102,7 +103,10 @@ export default function WardAdministrationPage() {
       ),
     [admissions],
   );
-  const canManage = ["super_admin", "manager"].includes(user?.role ?? "");
+  const canManage = hasFeatureRole(
+    user?.role,
+    "inpatientAdministration",
+  );
   const selectedDepositWard = wards.find(
     (ward) => ward.id === editDepositWardId,
   );

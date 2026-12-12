@@ -19,7 +19,7 @@ const requestSchema = z.object({
 export async function GET() {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatient");
+    assertFeatureRole(actor, "inpatientRead");
     const summary = await listInpatientSummary();
     return NextResponse.json({ requests: summary.admissionRequests });
   } catch (error) {
@@ -30,7 +30,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatient");
+    assertFeatureRole(actor, "inpatientDoctor");
     const input = await readJson(request, requestSchema);
     return NextResponse.json({ request: await createAdmissionRequest(actor, input) }, { status: 201 });
   } catch (error) {

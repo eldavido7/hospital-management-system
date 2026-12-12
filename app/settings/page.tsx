@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PageLoading } from "@/components/ui/page-loading";
@@ -56,6 +56,37 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { Toaster } from "@/components/ui/toaster";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import { apiRequest } from "@/lib/client/api/request";
+import { PaginationControls } from "@/components/pagination-controls";
+
+type AuditLog = {
+  id: string;
+  timestamp: string;
+  actorName?: string;
+  actorCode?: string;
+  actorRole?: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  summary: string;
+  metadata: Record<string, unknown>;
+};
+
+type AuditFilters = {
+  action: string;
+  entityType: string;
+  actorCode: string;
+  from: string;
+  to: string;
+};
+
+const emptyAuditFilters: AuditFilters = {
+  action: "",
+  entityType: "",
+  actorCode: "",
+  from: "",
+  to: "",
+};
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -71,6 +102,16 @@ export default function SettingsPage() {
   const [pendingStatus, setPendingStatus] = useState<Record<string, boolean>>(
     {},
   );
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditDraftFilters, setAuditDraftFilters] =
+    useState<AuditFilters>(emptyAuditFilters);
+  const [auditFilters, setAuditFilters] =
+    useState<AuditFilters>(emptyAuditFilters);
+  const auditPageSize = 10;
 
   // Administration data is fetched from the authenticated backend.
   const {
@@ -159,6 +200,43 @@ export default function SettingsPage() {
         });
       });
   }, [loadAdminData, toast]);
+
+  const loadAuditLogs = useCallback(async () => {
+    setAuditLoading(true);
+    setAuditError(null);
+    try {
+      const params = new URLSearchParams({
+        page: String(auditPage),
+        pageSize: String(auditPageSize),
+      });
+      if (auditFilters.action.trim())
+        params.set("action", auditFilters.action.trim());
+      if (auditFilters.entityType.trim())
+        params.set("entityType", auditFilters.entityType.trim());
+      if (auditFilters.actorCode.trim())
+        params.set("actorCode", auditFilters.actorCode.trim());
+      if (auditFilters.from) params.set("from", auditFilters.from);
+      if (auditFilters.to) params.set("to", auditFilters.to);
+      const result = await apiRequest<{
+        logs: AuditLog[];
+        total: number;
+      }>(`/api/admin/audit-logs?${params.toString()}`);
+      setAuditLogs(result.logs);
+      setAuditTotal(result.total);
+    } catch (error) {
+      setAuditLogs([]);
+      setAuditTotal(0);
+      setAuditError(
+        error instanceof Error ? error.message : "Unable to load audit logs.",
+      );
+    } finally {
+      setAuditLoading(false);
+    }
+  }, [auditFilters, auditPage]);
+
+  useEffect(() => {
+    if (activeTab === "audit") void loadAuditLogs();
+  }, [activeTab, loadAuditLogs]);
 
   // Effect for staff search
   useEffect(() => {
@@ -546,6 +624,17 @@ export default function SettingsPage() {
     });
   };
 
+  function applyAuditFilters() {
+    setAuditFilters(auditDraftFilters);
+    setAuditPage(1);
+  }
+
+  function clearAuditFilters() {
+    setAuditDraftFilters(emptyAuditFilters);
+    setAuditFilters(emptyAuditFilters);
+    setAuditPage(1);
+  }
+
   if (!isAdminLoaded) {
     return (
       <MainLayout>
@@ -620,7 +709,7 @@ export default function SettingsPage() {
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="grid w-full grid-cols-4">
+          <TabsList className="grid w-full grid-cols-5">
             <TabsTrigger value="users">
               <Users className="mr-2 h-4 w-4" />
               Users
@@ -628,6 +717,7 @@ export default function SettingsPage() {
             <TabsTrigger value="hmo">HMO Providers</TabsTrigger>
             <TabsTrigger value="departments">Departments</TabsTrigger>
             <TabsTrigger value="hospital">Hospital Settings</TabsTrigger>
+            <TabsTrigger value="audit">Audit Logs</TabsTrigger>
           </TabsList>
 
           <TabsContent value="users" className="space-y-4 mt-4">
@@ -1599,6 +1689,184 @@ export default function SettingsPage() {
                     </Button>
                   </fieldset>
                 </form>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="audit" className="space-y-4 mt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>Audit Logs</CardTitle>
+                <CardDescription>
+                  Search persisted audit events by action, entity, actor, and
+                  date range.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid gap-3 md:grid-cols-5">
+                  <div className="space-y-2">
+                    <Label>Action</Label>
+                    <Input
+                      value={auditDraftFilters.action}
+                      onChange={(event) =>
+                        setAuditDraftFilters((current) => ({
+                          ...current,
+                          action: event.target.value,
+                        }))
+                      }
+                      placeholder="clinical."
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Entity type</Label>
+                    <Input
+                      value={auditDraftFilters.entityType}
+                      onChange={(event) =>
+                        setAuditDraftFilters((current) => ({
+                          ...current,
+                          entityType: event.target.value,
+                        }))
+                      }
+                      placeholder="visit"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Actor code</Label>
+                    <Input
+                      value={auditDraftFilters.actorCode}
+                      onChange={(event) =>
+                        setAuditDraftFilters((current) => ({
+                          ...current,
+                          actorCode: event.target.value,
+                        }))
+                      }
+                      placeholder="STAFF-001"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>From</Label>
+                    <Input
+                      type="date"
+                      value={auditDraftFilters.from}
+                      onChange={(event) =>
+                        setAuditDraftFilters((current) => ({
+                          ...current,
+                          from: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>To</Label>
+                    <Input
+                      type="date"
+                      value={auditDraftFilters.to}
+                      onChange={(event) =>
+                        setAuditDraftFilters((current) => ({
+                          ...current,
+                          to: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    disabled={auditLoading}
+                    onClick={applyAuditFilters}
+                  >
+                    {auditLoading && (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    )}
+                    Apply Filters
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={auditLoading}
+                    onClick={clearAuditFilters}
+                  >
+                    Clear
+                  </Button>
+                </div>
+
+                {auditError && (
+                  <div role="alert" className="space-y-2 text-destructive">
+                    <p>{auditError}</p>
+                    <Button
+                      variant="outline"
+                      disabled={auditLoading}
+                      onClick={() => void loadAuditLogs()}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                )}
+
+                {auditLoading && auditLogs.length === 0 ? (
+                  <PageLoading label="Loading audit logs..." />
+                ) : (
+                  <>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Timestamp</TableHead>
+                          <TableHead>Actor</TableHead>
+                          <TableHead>Action</TableHead>
+                          <TableHead>Entity</TableHead>
+                          <TableHead>Summary</TableHead>
+                          <TableHead>Metadata</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {auditLogs.map((log) => (
+                          <TableRow key={log.id}>
+                            <TableCell>
+                              {new Date(log.timestamp).toLocaleString()}
+                            </TableCell>
+                            <TableCell>
+                              <p className="font-medium">
+                                {log.actorName ?? "System"}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                {log.actorCode ?? "—"} ·{" "}
+                                {log.actorRole ?? "—"}
+                              </p>
+                            </TableCell>
+                            <TableCell>{log.action}</TableCell>
+                            <TableCell>
+                              <p>{log.entityType}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {log.entityId ?? "—"}
+                              </p>
+                            </TableCell>
+                            <TableCell>{log.summary}</TableCell>
+                            <TableCell>
+                              <pre className="max-w-xs whitespace-pre-wrap text-xs">
+                                {JSON.stringify(log.metadata)}
+                              </pre>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                        {auditLogs.length === 0 && !auditLoading && (
+                          <TableRow>
+                            <TableCell
+                              colSpan={6}
+                              className="py-8 text-center text-muted-foreground"
+                            >
+                              No audit logs match the filters.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                    <PaginationControls
+                      page={auditPage}
+                      pageSize={auditPageSize}
+                      totalItems={auditTotal}
+                      onPageChange={setAuditPage}
+                    />
+                  </>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

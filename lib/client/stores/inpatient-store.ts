@@ -116,7 +116,9 @@ export type InpatientAdmission = {
   transfers: Array<{
     id: string;
     from: string;
+    fromDailyRate: number;
     to: string;
+    toDailyRate: number;
     reason: string;
     actor: string;
     transferredAt: string;

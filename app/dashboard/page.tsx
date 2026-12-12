@@ -117,6 +117,24 @@ export default function DashboardPage() {
     },
   ];
 
+  const triageWaiting = appointments.filter((appointment) =>
+    appointment.visitStatus === "awaiting_vitals",
+  ).length;
+  const labWaiting = appointments.filter((appointment) =>
+    appointment.visitLabRequestStatuses?.some((status) =>
+      ["authorized", "in_progress", "awaiting_payment", "awaiting_authorization"].includes(status),
+    ),
+  ).length;
+  const pharmacyWaiting = appointments.filter((appointment) =>
+    appointment.visitPharmacyOrderStatuses?.some((status) =>
+      ["awaiting_payment", "awaiting_authorization", "authorized", "in_progress", "partially_fulfilled"].includes(status),
+    ),
+  ).length;
+  const hmoWaiting = appointments.filter((appointment) =>
+    appointment.visitStatus === "awaiting_hmo_authorization" ||
+    appointment.visitLabRequestStatuses?.includes("awaiting_authorization"),
+  ).length;
+
   const recentPatients = appointments
     .slice()
     .sort((left, right) =>
@@ -166,6 +184,63 @@ export default function DashboardPage() {
       };
     });
 
+  const roleSummary = (() => {
+    switch (user?.role) {
+      case "registration":
+        return [
+          ["Today's Appointments", appointments.length],
+          ["Checked In", appointments.filter((item) => item.status === "In Progress").length],
+        ];
+      case "vitals":
+        return [
+          ["Triage Waiting", triageWaiting],
+          ["Appointments Today", appointments.length],
+        ];
+      case "doctor":
+        return [
+          ["Doctor Queue", appointments.filter((item) => item.visitStatus === "in_progress").length],
+          ["HMO Denied", appointments.filter((item) => item.visitStatus === "authorization_denied").length],
+        ];
+      case "lab":
+        return [
+          ["Lab/Results Queue", labWaiting],
+          ["Appointments Today", appointments.length],
+        ];
+      case "pharmacist":
+        return [
+          ["Pharmacy Queue", pharmacyWaiting],
+          ["Appointments Today", appointments.length],
+        ];
+      case "injection_room":
+        return [
+          ["Active Pharmacy/Injections", pharmacyWaiting],
+          ["Today's Vaccinations", appointments.filter((item) => item.type === "Vaccination").length],
+        ];
+      case "hmo_desk":
+        return [
+          ["Pre-auth Waiting", hmoWaiting],
+          ["Appointments Today", appointments.length],
+        ];
+      case "hmo_admin":
+        return [
+          ["Claims in Range", overview?.claimBreakdown.reduce((sum, row) => sum + row.count, 0) ?? "—"],
+          ["HMO Providers", overview?.providerBreakdown.length ?? "—"],
+        ];
+      case "records_officer":
+        return [
+          ["Patients", overview?.operational.patients ?? "—"],
+          ["Appointments", overview?.operational.appointments ?? "—"],
+        ];
+      case "cash_point":
+        return [
+          ["Payment Work", recentPatients.length],
+          ["Appointments Today", appointments.length],
+        ];
+      default:
+        return null;
+    }
+  })();
+
   // Quick actions based on user role
   const getQuickActions = () => {
     switch (user?.role) {
@@ -174,7 +249,7 @@ export default function DashboardPage() {
           {
             title: "Staff Management",
             icon: <Users className="h-5 w-5" />,
-            action: () => router.push("/settings/staff"),
+            action: () => router.push("/settings"),
           },
           {
             title: "Reports",
@@ -187,7 +262,7 @@ export default function DashboardPage() {
           {
             title: "Staff Management",
             icon: <Users className="h-5 w-5" />,
-            action: () => router.push("/settings/staff"),
+            action: () => router.push("/settings"),
           },
           {
             title: "Reports",
@@ -207,6 +282,11 @@ export default function DashboardPage() {
             icon: <FileText className="h-5 w-5" />,
             action: () => router.push("/patients/search"),
           },
+          {
+            title: "Vaccination Review",
+            icon: <Syringe className="h-5 w-5" />,
+            action: () => router.push("/vaccinations"),
+          },
         ];
       case "vitals":
         return [
@@ -219,6 +299,11 @@ export default function DashboardPage() {
             title: "Patient Records",
             icon: <FileText className="h-5 w-5" />,
             action: () => router.push("/patients/search"),
+          },
+          {
+            title: "Inpatient",
+            icon: <Users className="h-5 w-5" />,
+            action: () => router.push("/inpatient"),
           },
         ];
       case "registration":
@@ -233,6 +318,16 @@ export default function DashboardPage() {
             icon: <Calendar className="h-5 w-5" />,
             action: () => router.push("/appointments"),
           },
+          {
+            title: "Vaccinations",
+            icon: <Syringe className="h-5 w-5" />,
+            action: () => router.push("/vaccinations/schedule"),
+          },
+          {
+            title: "Inpatient",
+            icon: <Users className="h-5 w-5" />,
+            action: () => router.push("/inpatient/patients"),
+          },
         ];
       case "lab":
         return [
@@ -246,6 +341,11 @@ export default function DashboardPage() {
             icon: <FileText className="h-5 w-5" />,
             action: () => router.push("/patients/search"),
           },
+          {
+            title: "Lab Catalog",
+            icon: <Clipboard className="h-5 w-5" />,
+            action: () => router.push("/laboratory/tests"),
+          },
         ];
       case "pharmacist":
         return [
@@ -257,7 +357,12 @@ export default function DashboardPage() {
           {
             title: "Inventory",
             icon: <Clipboard className="h-5 w-5" />,
-            action: () => router.push("/pharmacy/inventory"),
+            action: () => router.push("/pharmacy/medicines"),
+          },
+          {
+            title: "Consumables",
+            icon: <Clipboard className="h-5 w-5" />,
+            action: () => router.push("/pharmacy/consumables"),
           },
         ];
       case "injection_room":
@@ -272,6 +377,16 @@ export default function DashboardPage() {
             icon: <FileText className="h-5 w-5" />,
             action: () => router.push("/patients/search"),
           },
+          {
+            title: "Vaccinations",
+            icon: <Syringe className="h-5 w-5" />,
+            action: () => router.push("/vaccinations"),
+          },
+          {
+            title: "Inpatient",
+            icon: <Users className="h-5 w-5" />,
+            action: () => router.push("/inpatient"),
+          },
         ];
       case "cash_point":
         return [
@@ -284,6 +399,11 @@ export default function DashboardPage() {
             title: "Payment History",
             icon: <History className="h-5 w-5" />,
             action: () => router.push("/billing/payment-history"),
+          },
+          {
+            title: "Inpatient Checkout",
+            icon: <Users className="h-5 w-5" />,
+            action: () => router.push("/inpatient/patients"),
           },
         ];
       case "hmo_desk":
@@ -298,6 +418,16 @@ export default function DashboardPage() {
             icon: <Calendar className="h-5 w-5" />,
             action: () => router.push("/appointments"),
           },
+          {
+            title: "Pre-service Authorizations",
+            icon: <FileText className="h-5 w-5" />,
+            action: () => router.push("/hmo"),
+          },
+          {
+            title: "HMO Claims",
+            icon: <TrendingUp className="h-5 w-5" />,
+            action: () => router.push("/hmo-desk"),
+          },
         ];
       case "hmo_admin":
         return [
@@ -307,9 +437,9 @@ export default function DashboardPage() {
             action: () => router.push("/reports"),
           },
           {
-            title: "HMO Management",
+            title: "HMO Claims",
             icon: <FileText className="h-5 w-5" />,
-            action: () => router.push("/hmo"),
+            action: () => router.push("/hmo-desk"),
           },
         ];
       case "records_officer":
@@ -392,6 +522,22 @@ export default function DashboardPage() {
                     </CardHeader>
                     <CardContent>
                       <div className="text-2xl font-bold">{stat.value}</div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+            {roleSummary && (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {roleSummary.map(([label, value]) => (
+                  <Card key={label}>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm text-muted-foreground">
+                        {label}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="text-2xl font-bold">
+                      {value}
                     </CardContent>
                   </Card>
                 ))}

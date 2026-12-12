@@ -7,10 +7,11 @@ This project is a comprehensive Hospital Management System designed to streamlin
 - **Patient Management**:
   - Register new patients with detailed personal and medical information.
   - Search and view existing patient records.
-  - Manage patient retainership balances and track visit history.
+  - Track visit history, account balances, and append-only patient-account transactions.
 
 - **Appointment Scheduling**:
-  - Schedule and manage appointments for consultations, lab tests, vaccinations, and other procedures.
+  - Schedule and manage general consultations and procedures.
+  - Vaccinations use the dedicated `/vaccinations/schedule` workflow with eligibility, review, payment/HMO authorization, and administration.
   - View and manage daily and upcoming appointments.
   - Check-in patients and manage doctor queues.
 
@@ -37,17 +38,19 @@ This project is a comprehensive Hospital Management System designed to streamlin
   - View all past injection records.
 
 - **Vaccination Management**:
-  - Vaccination is treated as a consultation type (Initial, Review, Subsequent, or One-off).
-  - Flow: Consultation → Vitals (nurse approval) → Payment → Injection Room.
-  - Vaccination history is tracked, and patients’ dose completion can be manually or automatically verified.
+  - Schedule Initial, Review, Subsequent, or One-off doses through `/vaccinations/schedule`.
+  - Eligibility is checked against age, dose history, required-dose count, and interval rules.
+  - Clinical review, cash payment or HMO authorization, stock reservation, and Injection Room administration are persisted.
+  - Vaccination history, dose completion, deferral, rescheduling, cancellation, and batch attribution are tracked.
 
 - **Consumable Management**:
   - Consumables (e.g., syringes, IV bags) are billed separately but linked to medication or injection needs.
   - Can be attached automatically based on medication type or added manually via searchable consumables store.
 
 - **Inpatient Management**:
-  - Manage admissions, discharges, and room/bed assignments.
-  - Track room availability and patient movement.
+  - Doctor admission requests and direct/emergency admission are database-backed.
+  - Wards, beds, bed status, admissions, transfers, observations, ward notes, treatments, and consumables are persisted.
+  - Cash deposits, HMO pre-authorisation, patient-pay conversion, two-step clinical discharge/final checkout, and admission-linked bills are enforced.
 
 - **Reporting**:
   - Generate detailed reports: revenue, patient stats, department KPIs, HMO claims, injections, vaccinations, and more.
@@ -97,7 +100,7 @@ This captures the general flow of a patient visit, including all possible branch
   - **Send patient to Lab** for tests.
   - **Prescribe drugs**, which go to **Pharmacy**.
   - **Request injections**, which Pharmacy handles and routes to **Injection Room**.
-  - **Admission**, which admits the patient as an inpatient (setup, but not working with central store yet).
+  - **Admission**, which sends a doctor admission request or uses the direct/emergency admission workflow.
   - **Complete consultation** if no further action is needed.
 
 ---
@@ -213,10 +216,11 @@ This captures the general flow of a patient visit, including all possible branch
 
 ### 🛡️ **HMO Claim Processing**
 
-- HMO Desk receives bills for HMO patients.
-- Reviews, verifies, and approves/rejects items.
-- Adds approval codes and comments (or rejection reasons if rejected).
-- Sends to appropriate destination or concludes session. If rejected, sends back to location patient was sent from and updates the patient's history.
+- Pre-service encounter/laboratory authorization is handled separately from post-service claims.
+- HMO Desk submits post-service claims from completed visit, laboratory, pharmacy, vaccination, or inpatient sources.
+- Claim items can be approved/rejected with approval codes or rejection reasons.
+- Rejected claim items can be cancelled or converted to a separate patient-pay bill with consent and audit history.
+- Provider settlement/receivable recognition remains a separately defined financial policy.
 
 ---
 
@@ -231,19 +235,20 @@ This captures the general flow of a patient visit, including all possible branch
 
 ### 🏥 **Inpatient Management**
 
-- Admit patient into available room.
-- Assign bed and track patient vitals during stay.
-- Manage transfers and discharge workflows.
-- Integrate with lab, pharmacy, and billing for inpatient care.
+- Create doctor admission requests or direct/emergency admissions and assign available beds.
+- Track observations, ward notes, transfer history, treatments, consumables, and administration.
+- Link inpatient laboratory/pharmacy orders to the admission visit and running bill.
+- Use two-step clinical discharge and final checkout, including cash balance/deposit settlement and HMO claim handoff.
+- Maintain read-only discharged/cancelled history and cleaning-ready bed transitions.
 
 ---
 
 ### 💉 **Vaccination Management**
 
-- Flow is similar to consultation but uses “Vaccination” as the visit reason.
-- Nurse reviews eligibility at **Vitals**.
-- If approved, patient pays at **Cash Point**.
-- Then routed to **Injection Room** for administration.
+- Schedule from `/vaccinations/schedule` with a 3-character patient search and server-backed eligibility.
+- Clinical review can approve/deny or record an eligibility override.
+- Cash payment or HMO authorization releases the reserved dose.
+- The Injection Room administers the dose and records batch, route, site, staff, and timestamp.
 - Vaccination records track:
   - Vaccine name
   - Dose type (Initial, Review, Subsequent, One-off)
@@ -256,6 +261,7 @@ This captures the general flow of a patient visit, including all possible branch
 Completed modules use authenticated Next.js Route Handlers and Neon/Postgres through Prisma:
 
 - Patient, appointment, billing, clinical, laboratory, pharmacy, injection, vaccination, HMO claim, inpatient, report, authentication, and settings data are database-backed.
+- Patient account deposits, bill redemptions, cancellation/unused-service credits, and running balances are persisted in `PatientAccount`/`PatientAccountTransaction`.
 - Report data is calculated on the server for the requested hospital-local date range. Paid revenue uses settled payments, billed revenue uses non-cancelled bill totals, and outstanding revenue uses pending/HMO-pending bills.
 - HMO reports distinguish submitted, approved, and rejected claim states. Provider settlement/receivable recognition remains a separately defined financial policy, not an inferred report value.
 - Use `npm run db:generate` and `npm run db:push` only for schema updates. Never run Prisma Migrate for this project.

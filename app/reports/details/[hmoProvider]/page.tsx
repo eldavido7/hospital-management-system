@@ -10,7 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { useReportStore } from "@/lib/client/stores/report-store";
-import { ArrowLeft, Loader2, RefreshCw } from "lucide-react";
+import { downloadCsv } from "@/lib/client/csv";
+import { ArrowLeft, Download, Loader2, RefreshCw } from "lucide-react";
 
 export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvider: string }> }) {
   const resolved = use(params);
@@ -43,6 +44,29 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
         variant: "destructive",
       });
     }
+
+  }
+
+  function exportClaimsCsv() {
+    if (!hmoReport) return;
+    downloadCsv(`hmo-${providerName}-${from}-${to}.csv`, [
+      ["Claim", "Patient", "Policy", "Source", "Status", "Approval Code", "Item", "Quantity", "Submitted", "Approved", "Item Status"],
+      ...hmoReport.claims.flatMap((claim) =>
+        claim.items.map((item) => [
+          claim.id,
+          `${claim.patientName} (${claim.patientId})`,
+          claim.policyNumber ?? "",
+          `${claim.sourceType} ${claim.sourceId}`,
+          claim.status,
+          claim.approvalCode ?? "",
+          item.description,
+          item.quantity,
+          item.submittedAmount,
+          item.approvedAmount ?? "",
+          item.status,
+        ]),
+      ),
+    ]);
   }
 
   return (
@@ -50,7 +74,7 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h1 className="text-3xl font-bold tracking-tight">HMO Report: {providerName}</h1><p className="text-muted-foreground">{from} through {to}</p></div>
-          <div className="flex gap-2"><Button variant="outline" asChild><a href="/reports"><ArrowLeft className="mr-2 h-4 w-4" /> Back</a></Button><Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button></div>
+          <div className="flex gap-2"><Button variant="outline" asChild><a href="/reports"><ArrowLeft className="mr-2 h-4 w-4" /> Back</a></Button><Button variant="outline" onClick={exportClaimsCsv} disabled={!hmoReport}><Download className="mr-2 h-4 w-4" />Export Claims CSV</Button><Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button></div>
         </div>
         {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" disabled={isLoading} onClick={() => void refresh()}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button></div>}
         {isLoading && !hmoReport && <p className="text-sm text-muted-foreground">Loading HMO report...</p>}
@@ -61,6 +85,16 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
               <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Submitted</CardTitle></CardHeader><CardContent className="text-2xl font-bold">₦{hmoReport.summary.submitted.toLocaleString()}</CardContent></Card>
               <Card><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">Approved</CardTitle></CardHeader><CardContent className="text-2xl font-bold">₦{hmoReport.summary.approved.toLocaleString()}</CardContent></Card>
             </div>
+            <Card>
+              <CardHeader><CardTitle>Claim approval progress</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                <div className="space-y-1"><div className="flex justify-between text-sm"><span>Approved / submitted</span><strong>₦{hmoReport.summary.approved.toLocaleString()} / ₦{hmoReport.summary.submitted.toLocaleString()}</strong></div><div className="h-2 rounded-full bg-muted"><div className="h-2 rounded-full bg-emerald-500" style={{ width: `${Math.min(100, (hmoReport.summary.approved / Math.max(hmoReport.summary.submitted, 1)) * 100)}%` }} /></div></div>
+                {(["submitted", "approved", "rejected", "cancelled"] as const).map((status) => {
+                  const count = hmoReport.claims.filter((claim) => claim.status === status).length;
+                  return <div key={status} className="space-y-1"><div className="flex justify-between text-xs"><span className="capitalize">{status}</span><strong>{count}</strong></div><div className="h-2 rounded-full bg-muted"><div className="h-2 rounded-full bg-violet-500" style={{ width: `${Math.min(100, (count / Math.max(hmoReport.claims.length, 1)) * 100)}%` }} /></div></div>;
+                })}
+              </CardContent>
+            </Card>
             <Card><CardHeader><CardTitle>Claim detail</CardTitle></CardHeader><CardContent className="space-y-3">
               {visibleClaims.map((claim) => (
                 <article key={claim.id} className="rounded border p-4">

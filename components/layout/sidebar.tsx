@@ -131,14 +131,20 @@ export function Sidebar({ open, setOpen }: SidebarProps) {
       roles: ["super_admin", "manager", "pharmacist"],
     },
     {
-      title: "HMO Desk",
+      title: "HMO Claims",
       href: "/hmo-desk",
+      icon: <FileText className="h-5 w-5" />,
+      roles: ["super_admin", "manager", "hmo_desk", "hmo_admin"],
+    },
+    {
+      title: "HMO Pre-service Authorizations",
+      href: "/hmo",
       icon: <FileText className="h-5 w-5" />,
       roles: ["super_admin", "manager", "hmo_desk"],
     },
     {
-      title: "HMO Authorizations",
-      href: "/hmo",
+      title: "HMO Service Authorizations",
+      href: "/hmo-desk/authorizations",
       icon: <FileText className="h-5 w-5" />,
       roles: ["super_admin", "manager", "hmo_desk"],
     },
@@ -158,13 +164,25 @@ export function Sidebar({ open, setOpen }: SidebarProps) {
       title: "Vaccinations",
       href: "/vaccinations",
       icon: <SyringeIcon className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "registration"],
+      roles: [
+        "super_admin",
+        "manager",
+        "registration",
+        "cash_point",
+        "injection_room",
+      ],
     },
     {
       title: "Inpatient",
       href: "/inpatient",
       icon: <Bed className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "injection_room", "doctor"],
+      roles: [
+        "super_admin",
+        "manager",
+        "registration",
+        "injection_room",
+        "doctor",
+      ],
     },
   ];
 

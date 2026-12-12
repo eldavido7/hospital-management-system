@@ -62,6 +62,8 @@ export default function ManageLabTestsPage() {
   const [saving, setSaving] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [pendingTestId, setPendingTestId] = useState<string | null>(null);
+  const [toggleDialogOpen, setToggleDialogOpen] = useState(false);
+  const [toggleTest, setToggleTest] = useState<LabCatalogTest | null>(null);
   const pageSize = 10;
 
   useEffect(() => {
@@ -123,8 +125,13 @@ export default function ManageLabTestsPage() {
   }
 
   async function toggleActive(test: LabCatalogTest) {
-    const confirmed = window.confirm(`${test.active ? "Deactivate" : "Reactivate"} ${test.name}?`);
-    if (!confirmed) return;
+    setToggleTest(test);
+    setToggleDialogOpen(true);
+  }
+
+  async function submitToggleActive() {
+    if (!toggleTest) return;
+    const test = toggleTest;
     setPendingTestId(test.id);
     try {
       await saveTest({
@@ -144,6 +151,8 @@ export default function ManageLabTestsPage() {
       });
     } finally {
       setPendingTestId(null);
+      setToggleDialogOpen(false);
+      setToggleTest(null);
     }
   }
 
@@ -299,6 +308,38 @@ export default function ManageLabTestsPage() {
               </DialogFooter>
               </fieldset>
             </form>
+          </DialogContent>
+        </Dialog>
+        <Dialog open={toggleDialogOpen} onOpenChange={setToggleDialogOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                {toggleTest?.active ? "Deactivate" : "Reactivate"} Laboratory Test
+              </DialogTitle>
+              <DialogDescription>
+                {toggleTest?.name} will be{" "}
+                {toggleTest?.active ? "deactivated" : "reactivated"}.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={Boolean(pendingTestId)}
+                onClick={() => setToggleDialogOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={toggleTest?.active ? "destructive" : "default"}
+                disabled={Boolean(pendingTestId)}
+                onClick={() => void submitToggleActive()}
+              >
+                {pendingTestId && (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                )}
+                {toggleTest?.active ? "Deactivate" : "Reactivate"}
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>

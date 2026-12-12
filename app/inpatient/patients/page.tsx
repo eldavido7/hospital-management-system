@@ -26,6 +26,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
 import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
+import { useAuth } from "@/context/auth-context";
+import { hasFeatureRole } from "@/lib/client/permissions";
 
 const statusTabs = [
   { value: "active", label: "Active" },
@@ -36,11 +38,16 @@ const statusTabs = [
 
 export default function InpatientPatients() {
   const { toast } = useToast();
+  const { user } = useAuth();
   const { admissions, isLoaded, isLoading, error, load } = useInpatientStore();
   const [searchTerm, setSearchTerm] = useState("");
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState("active");
   const pageSize = 5;
+  const canAdmit = hasFeatureRole(
+    user?.role,
+    "inpatientAdministration",
+  );
 
   useEffect(() => {
     void load().catch((loadError) =>
@@ -108,7 +115,7 @@ export default function InpatientPatients() {
               Search and open active or historical inpatient charts.
             </p>
           </div>
-          <AdmitPatientDialog />
+          {canAdmit && <AdmitPatientDialog />}
         </div>
 
         {error && (

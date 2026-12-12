@@ -9,6 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { InventoryProduct, usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
@@ -49,6 +57,8 @@ export default function ManageVaccinesPage() {
   const [submittingProduct, setSubmittingProduct] = useState(false);
   const [receivingBatch, setReceivingBatch] = useState(false);
   const [deactivatingProductId, setDeactivatingProductId] = useState<string | null>(null);
+  const [deactivateDialogOpen, setDeactivateDialogOpen] = useState(false);
+  const [deactivateCode, setDeactivateCode] = useState("");
   const vaccines = useMemo(() => products.filter((item) => item.type === "vaccine"), [products]);
   const canManage = ["manager", "super_admin", "pharmacist", "registration"].includes(user?.role ?? "");
   const canReceive = ["manager", "super_admin", "pharmacist"].includes(user?.role ?? "");
@@ -121,12 +131,18 @@ export default function ManageVaccinesPage() {
   }
 
   async function deactivate(code: string) {
-    if (!window.confirm("Deactivate this vaccine? It will no longer be available for new appointments.")) return;
-    setDeactivatingProductId(code);
+    setDeactivateCode(code);
+    setDeactivateDialogOpen(true);
+  }
+
+  async function submitDeactivate() {
+    if (!deactivateCode) return;
+    setDeactivatingProductId(deactivateCode);
     try {
-      await deactivateProduct(code);
+      await deactivateProduct(deactivateCode);
       await loadProducts("vaccine", true);
       toast({ title: "Vaccine deactivated" });
+      setDeactivateDialogOpen(false);
     } catch (error) {
       toast({ title: "Unable to deactivate vaccine", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
     } finally {
@@ -178,6 +194,24 @@ export default function ManageVaccinesPage() {
           <PaginationControls page={page} pageSize={pageSize} totalItems={filtered.length} onPageChange={setPage} />
         </CardContent></Card>
       </div>
+      <Dialog open={deactivateDialogOpen} onOpenChange={setDeactivateDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Deactivate Vaccine</DialogTitle>
+            <DialogDescription>
+              Deactivate {deactivateCode}? It will no longer be available for
+              new appointments.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={Boolean(deactivatingProductId)} onClick={() => setDeactivateDialogOpen(false)}>Cancel</Button>
+            <Button variant="destructive" disabled={Boolean(deactivatingProductId)} onClick={() => void submitDeactivate()}>
+              {deactivatingProductId && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Deactivate
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </MainLayout>
   );
 }

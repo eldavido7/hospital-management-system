@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PaginationControls } from "@/components/pagination-controls";
@@ -12,11 +13,17 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/context/auth-context";
 import { useHmoStore, type HmoClaim } from "@/lib/client/stores/hmo-store";
-import { Loader2, RefreshCw } from "lucide-react";
+import { ArrowRight, Loader2, RefreshCw } from "lucide-react";
 
 export default function HMODeskPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const canViewServiceAuthorizations =
+    user?.role === "super_admin" ||
+    user?.role === "manager" ||
+    user?.role === "hmo_desk";
   const { claims, isLoaded, isLoading, error, loadClaims, createClaim, decideClaim, resolveClaimItems } = useHmoStore();
   const [sourceType, setSourceType] = useState<HmoClaim["sourceType"]>("visit");
   const [sourceId, setSourceId] = useState("");
@@ -118,7 +125,17 @@ export default function HMODeskPage() {
             <h1 className="text-3xl font-bold tracking-tight">HMO Claims Desk</h1>
             <p className="text-muted-foreground">Post-service claims only. Pre-service decisions remain on the Authorizations page.</p>
           </div>
-          <Button variant="outline" onClick={() => void loadClaims(true)} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
+          <div className="flex gap-2">
+            {canViewServiceAuthorizations && (
+              <Button variant="outline" asChild>
+                <Link href="/hmo-desk/authorizations">
+                  Service Authorizations
+                  <ArrowRight className="ml-2 h-4 w-4" />
+                </Link>
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => void loadClaims(true)} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
+          </div>
         </div>
 
         {error && (

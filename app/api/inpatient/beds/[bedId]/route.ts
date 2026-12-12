@@ -17,7 +17,7 @@ type Context = { params: Promise<{ bedId: string }> };
 export async function PATCH(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "settings");
+    assertFeatureRole(actor, "inpatientAdministration");
     const input = await readJson(request, schema);
     const { bedId } = await context.params;
     return NextResponse.json({ bed: await updateInpatientBed(actor, { ...input, bedId }) });

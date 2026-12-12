@@ -58,6 +58,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/context/auth-context";
+import { hasFeatureRole } from "@/lib/client/permissions";
 import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
 import {
   usePharmacyStore,
@@ -78,6 +80,7 @@ export default function RoomPage({
   const resolved = use(params);
   const router = useRouter();
   const { toast } = useToast();
+  const { user } = useAuth();
   const {
     admissions,
     beds,
@@ -619,8 +622,67 @@ export default function RoomPage({
     }
   }
 
-  const canAct = admission?.status === "admitted";
-  const canCheckout = admission?.status === "discharge_initiated";
+  const isAdmitted = admission?.status === "admitted";
+  const isDischargePending =
+    admission?.status === "discharge_initiated";
+  const canWriteDoctorNotes = hasFeatureRole(
+    user?.role,
+    "inpatientDoctor",
+  );
+  const canWriteNursingNotes = hasFeatureRole(
+    user?.role,
+    "inpatientNursing",
+  );
+  const canRecordVitals = isAdmitted && canWriteNursingNotes;
+  const canWriteWardNote =
+    isAdmitted && (canWriteDoctorNotes || canWriteNursingNotes);
+  const canOrderTreatment = isAdmitted && canWriteDoctorNotes;
+  const canAdministerTreatment =
+    isAdmitted && canWriteNursingNotes;
+  const canOrderLab = isAdmitted && canWriteDoctorNotes;
+  const canOrderMedication = isAdmitted && canWriteDoctorNotes;
+  const canTransfer =
+    isAdmitted &&
+    hasFeatureRole(user?.role, "inpatientAdministration");
+  const canClinicalDischarge =
+    isAdmitted && canWriteDoctorNotes;
+  const canCancel =
+    (isAdmitted || isDischargePending) &&
+    hasFeatureRole(user?.role, "inpatientAdministration");
+  const canCheckout =
+    isDischargePending &&
+    hasFeatureRole(user?.role, "inpatientBilling");
+  const canMarkBedReady =
+    admission?.bed.status === "cleaning" && canWriteNursingNotes;
+
+  const allWardNoteCategories = [
+    "DOCTOR_ROUND",
+    "NURSING_MORNING",
+    "NURSING_AFTERNOON",
+    "NURSING_NIGHT",
+    "INCIDENT_PROCEDURE",
+  ] as const;
+  const wardNoteCategories = useMemo(() => {
+    if (canWriteDoctorNotes && !canWriteNursingNotes)
+      return allWardNoteCategories.slice(0, 1);
+    if (canWriteNursingNotes && !canWriteDoctorNotes)
+      return allWardNoteCategories.slice(1);
+    return allWardNoteCategories;
+  }, [canWriteDoctorNotes, canWriteNursingNotes]);
+
+  useEffect(() => {
+    if (
+      wardNoteCategories.length > 0 &&
+      !wardNoteCategories.some(
+        (category) => category === wardNote.category,
+      )
+    ) {
+      setWardNote((current) => ({
+        ...current,
+        category: wardNoteCategories[0],
+      }));
+    }
+  }, [wardNote.category, wardNoteCategories]);
 
   return (
     <MainLayout>
@@ -779,12 +841,13 @@ export default function RoomPage({
 
               <TabsContent value="clinical" className="space-y-4 pt-4">
                 <div className="flex flex-wrap gap-2">
-                  {canAct && (
+                  {(canWriteWardNote || canRecordVitals) && (
                     <>
-                      <Dialog
-                        open={wardNoteOpen}
-                        onOpenChange={setWardNoteOpen}
-                      >
+                      {canWriteWardNote && (
+                        <Dialog
+                          open={wardNoteOpen}
+                          onOpenChange={setWardNoteOpen}
+                        >
                         <DialogTrigger asChild>
                           <Button>
                             <Plus className="mr-2 h-4 w-4" />
@@ -815,13 +878,7 @@ export default function RoomPage({
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  {[
-                                    "DOCTOR_ROUND",
-                                    "NURSING_MORNING",
-                                    "NURSING_AFTERNOON",
-                                    "NURSING_NIGHT",
-                                    "INCIDENT_PROCEDURE",
-                                  ].map((category) => (
+                                  {wardNoteCategories.map((category) => (
                                     <SelectItem key={category} value={category}>
                                       {category.replaceAll("_", " ")}
                                     </SelectItem>
@@ -864,9 +921,11 @@ export default function RoomPage({
                             </Button>
                           </DialogFooter>
                         </DialogContent>
-                      </Dialog>
+                        </Dialog>
+                      )}
 
-                      <Dialog open={vitalsOpen} onOpenChange={setVitalsOpen}>
+                      {canRecordVitals && (
+                        <Dialog open={vitalsOpen} onOpenChange={setVitalsOpen}>
                         <DialogTrigger asChild>
                           <Button variant="outline">
                             <Stethoscope className="mr-2 h-4 w-4" />
@@ -937,7 +996,8 @@ export default function RoomPage({
                             </Button>
                           </DialogFooter>
                         </DialogContent>
-                      </Dialog>
+                        </Dialog>
+                      )}
                     </>
                   )}
                 </div>
@@ -1026,7 +1086,7 @@ export default function RoomPage({
               </TabsContent>
 
               <TabsContent value="treatments" className="space-y-4 pt-4">
-                {canAct && (
+                {canOrderTreatment && (
                   <Dialog open={treatmentOpen} onOpenChange={setTreatmentOpen}>
                     <DialogTrigger asChild>
                       <Button>
@@ -1254,7 +1314,8 @@ export default function RoomPage({
                             </div>
                             <Badge variant="outline">{order.status}</Badge>
                           </div>
-                          {canAct && order.status === "ordered" && (
+                          {canAdministerTreatment &&
+                            order.status === "ordered" && (
                             <div className="mt-3 grid gap-2 md:grid-cols-5">
                               {(
                                 ["quantity", "dose", "route", "site", "notes"] as const
@@ -1320,7 +1381,7 @@ export default function RoomPage({
               </TabsContent>
 
               <TabsContent value="orders" className="space-y-4 pt-4">
-                {canAct && (
+                {canOrderLab && (
                   <div className="flex flex-wrap gap-2">
                     <Dialog open={labOpen} onOpenChange={setLabOpen}>
                       <DialogTrigger asChild>
@@ -1391,10 +1452,11 @@ export default function RoomPage({
                       </DialogContent>
                     </Dialog>
 
-                    <Dialog
-                      open={medicationOpen}
-                      onOpenChange={setMedicationOpen}
-                    >
+                    {canOrderMedication && (
+                      <Dialog
+                        open={medicationOpen}
+                        onOpenChange={setMedicationOpen}
+                      >
                       <DialogTrigger asChild>
                         <Button variant="outline">
                           <Plus className="mr-2 h-4 w-4" />
@@ -1477,7 +1539,8 @@ export default function RoomPage({
                           </Button>
                         </DialogFooter>
                       </DialogContent>
-                    </Dialog>
+                      </Dialog>
+                    )}
                   </div>
                 )}
 
@@ -1596,7 +1659,7 @@ export default function RoomPage({
                   </CardContent>
                 </Card>
 
-                {canAct && (
+                {canTransfer && (
                   <Card>
                     <CardHeader>
                       <CardTitle>Transfer Bed</CardTitle>
@@ -1683,7 +1746,68 @@ export default function RoomPage({
                   </Card>
                 )}
 
-                {canAct && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Bed Transfer History</CardTitle>
+                    <CardDescription>
+                      Chronological source, destination, rate, reason, and actor
+                      history.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>From Bed</TableHead>
+                          <TableHead>To Bed</TableHead>
+                          <TableHead>Reason</TableHead>
+                          <TableHead>Actor</TableHead>
+                          <TableHead>Timestamp</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {admission.transfers
+                          .slice()
+                          .sort(
+                            (left, right) =>
+                              Date.parse(left.transferredAt) -
+                              Date.parse(right.transferredAt),
+                          )
+                          .map((transfer) => (
+                            <TableRow key={transfer.id}>
+                              <TableCell>
+                                {transfer.from} · ₦
+                                {formatAmount(transfer.fromDailyRate)} / day
+                              </TableCell>
+                              <TableCell>
+                                {transfer.to} · ₦
+                                {formatAmount(transfer.toDailyRate)} / day
+                              </TableCell>
+                              <TableCell>{transfer.reason}</TableCell>
+                              <TableCell>{transfer.actor}</TableCell>
+                              <TableCell>
+                                {new Date(
+                                  transfer.transferredAt,
+                                ).toLocaleString()}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        {admission.transfers.length === 0 && (
+                          <TableRow>
+                            <TableCell
+                              colSpan={5}
+                              className="py-6 text-center text-muted-foreground"
+                            >
+                              No bed transfers recorded.
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </TableBody>
+                    </Table>
+                  </CardContent>
+                </Card>
+
+                {canClinicalDischarge && (
                   <Card>
                     <CardHeader>
                       <CardTitle>Step 1 — Clinical Discharge</CardTitle>
@@ -1918,7 +2042,7 @@ export default function RoomPage({
                   </Card>
                 )}
 
-                {(canAct || canCheckout) && (
+                {canCancel && (
                   <Card>
                     <CardHeader>
                       <CardTitle>Cancel Admission</CardTitle>
@@ -2001,7 +2125,7 @@ export default function RoomPage({
                   </Card>
                 )}
 
-                {admission.bed.status === "cleaning" && (
+                {canMarkBedReady && (
                   <Button
                     variant="outline"
                     disabled={pendingActions.bedReady}
