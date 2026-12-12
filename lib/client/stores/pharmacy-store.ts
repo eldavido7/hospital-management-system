@@ -121,6 +121,8 @@ type PharmacyStore = {
   prescriptionsLoaded: boolean;
   orders: MedicationOrder[];
   ordersLoaded: boolean;
+  ordersHasLoaded: boolean;
+  ordersLastQueryKey: string | null;
   pendingLoads: number;
   isLoading: boolean;
   error: string | null;
@@ -161,6 +163,22 @@ function replaceOrder(orders: MedicationOrder[], order: MedicationOrder) {
     );
 }
 
+function invalidatePharmacyReceivers(order: MedicationOrder) {
+  void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => {
+    useBillingStore.getState().clearCache();
+  });
+  void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => {
+    useClinicalStore.getState().invalidateQueue();
+  });
+  void import("@/lib/client/stores/appointment-store").then(({ useAppointmentStore }) => {
+    useAppointmentStore.getState().invalidateWorkflowStatus(order.patient.id);
+  });
+  void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => {
+    useInpatientStore.getState().invalidate();
+  });
+  usePatientStore.getState().invalidatePatient(order.patient.id);
+}
+
 export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   products: [],
   productsLoadedType: null,
@@ -168,6 +186,8 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   prescriptionsLoaded: false,
   orders: [],
   ordersLoaded: false,
+  ordersHasLoaded: false,
+  ordersLastQueryKey: null,
   pendingLoads: 0,
   isLoading: false,
   error: null,
@@ -220,7 +240,8 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   },
 
   loadOrders: async (status, refresh = false) => {
-    if (get().ordersLoaded && !refresh && !status) return get().orders;
+    const queryKey = status ?? "all";
+    if (!refresh && get().ordersHasLoaded && get().ordersLastQueryKey === queryKey) return get().orders;
     set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
     try {
       const query = status ? `?status=${encodeURIComponent(status)}` : "";
@@ -229,7 +250,7 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
         Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
         right.id.localeCompare(left.id),
       );
-      set({ orders: newestFirst, ordersLoaded: !status });
+      set({ orders: newestFirst, ordersLoaded: !status, ordersHasLoaded: true, ordersLastQueryKey: status ?? "all" });
       return newestFirst;
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "Unable to load pharmacy orders." });
@@ -293,17 +314,21 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     set((state) => ({
       orders: replaceOrder(state.orders, order),
       ordersLoaded: true,
+      ordersHasLoaded: false,
+      ordersLastQueryKey: null,
       prescriptions: state.prescriptions.filter((item) => item.prescriptionId !== input.visitPrescriptionId),
       productsLoadedType: null,
     }));
     usePatientStore.getState().invalidatePatient(order.patient.id);
     useAppointmentStore.getState().invalidateWorkflowStatus(order.patient.id);
+    invalidatePharmacyReceivers(order);
     return order;
   },
 
   startOrder: async (orderNumber) => {
     const { order } = await apiRequest<{ order: MedicationOrder }>(`/api/pharmacy/orders/${encodeURIComponent(orderNumber)}/prepare`, { method: "POST" });
     set((state) => ({ orders: replaceOrder(state.orders, order) }));
+    invalidatePharmacyReceivers(order);
     return order;
   },
 
@@ -317,6 +342,7 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     set((state) => ({ orders: replaceOrder(state.orders, order), productsLoadedType: null }));
     usePatientStore.getState().invalidatePatient(order.patient.id);
     useAppointmentStore.getState().invalidateWorkflowStatus(order.patient.id);
+    invalidatePharmacyReceivers(order);
     return order;
   },
 
@@ -328,6 +354,7 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     set((state) => ({ orders: replaceOrder(state.orders, order) }));
     usePatientStore.getState().invalidatePatient(order.patient.id);
     useAppointmentStore.getState().invalidateWorkflowStatus(order.patient.id);
+    invalidatePharmacyReceivers(order);
     return order;
   },
   resolveDeniedOrder: async (input) => {
@@ -338,7 +365,8 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
       body: JSON.stringify({ ...input, idempotencyKey }),
     });
     requestKeys.delete(`denied-resolution:${input.orderNumber}`);
-    set({ ordersLoaded: false });
+    set({ ordersLoaded: false, ordersHasLoaded: false, ordersLastQueryKey: null });
+    void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
   },
 
   cancelOrder: async (orderNumber, reason) => {
@@ -356,9 +384,14 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   },
 
   invalidate: () => set({
+    products: [],
+    prescriptions: [],
+    orders: [],
     productsLoadedType: null,
     prescriptionsLoaded: false,
     ordersLoaded: false,
+    ordersHasLoaded: false,
+    ordersLastQueryKey: null,
     pendingLoads: 0,
     isLoading: false,
     error: null,

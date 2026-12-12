@@ -19,8 +19,8 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
   const { toast } = useToast();
   const { hmoReport, isLoading, error, loadHmoReport } = useReportStore();
   const providerName = decodeURIComponent(resolved.hmoProvider);
-  const from = searchParams.get("from") ?? new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-  const to = searchParams.get("to") ?? new Date().toISOString().slice(0, 10);
+  const from = searchParams.get("from") || undefined;
+  const to = searchParams.get("to") || undefined;
   const [claimPage, setClaimPage] = useState(1);
   const pageSize = 5;
   const visibleClaims = hmoReport?.claims.slice((claimPage - 1) * pageSize, claimPage * pageSize) ?? [];
@@ -73,7 +73,7 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
     <MainLayout>
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div><h1 className="text-3xl font-bold tracking-tight">HMO Report: {providerName}</h1><p className="text-muted-foreground">{from} through {to}</p></div>
+          <div><h1 className="text-3xl font-bold tracking-tight">HMO Report: {providerName}</h1><p className="text-muted-foreground">{from && to ? `${from} through ${to}` : "All Time"}</p></div>
           <div className="flex gap-2"><Button variant="outline" asChild><a href="/reports"><ArrowLeft className="mr-2 h-4 w-4" /> Back</a></Button><Button variant="outline" onClick={exportClaimsCsv} disabled={!hmoReport}><Download className="mr-2 h-4 w-4" />Export Claims CSV</Button><Button variant="outline" onClick={() => void refresh()} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button></div>
         </div>
         {error && <div role="alert" className="space-y-2 text-sm text-destructive"><p>{error}</p><Button variant="outline" disabled={isLoading} onClick={() => void refresh()}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button></div>}

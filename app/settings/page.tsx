@@ -2,7 +2,7 @@
 
 import type React from "react";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PageLoading } from "@/components/ui/page-loading";
@@ -111,6 +111,7 @@ export default function SettingsPage() {
     useState<AuditFilters>(emptyAuditFilters);
   const [auditFilters, setAuditFilters] =
     useState<AuditFilters>(emptyAuditFilters);
+  const auditCache = useRef(new Map<string, { logs: AuditLog[]; total: number }>());
   const auditPageSize = 10;
 
   // Administration data is fetched from the authenticated backend.
@@ -201,7 +202,17 @@ export default function SettingsPage() {
       });
   }, [loadAdminData, toast]);
 
-  const loadAuditLogs = useCallback(async () => {
+  const loadAuditLogs = useCallback(async (force = false) => {
+    const key = JSON.stringify({ ...auditFilters, page: auditPage, pageSize: auditPageSize });
+    if (!force) {
+      const cached = auditCache.current.get(key);
+      if (cached) {
+        setAuditLogs(cached.logs);
+        setAuditTotal(cached.total);
+        setAuditError(null);
+        return;
+      }
+    }
     setAuditLoading(true);
     setAuditError(null);
     try {
@@ -223,6 +234,7 @@ export default function SettingsPage() {
       }>(`/api/admin/audit-logs?${params.toString()}`);
       setAuditLogs(result.logs);
       setAuditTotal(result.total);
+      auditCache.current.set(key, { logs: result.logs, total: result.total });
     } catch (error) {
       setAuditLogs([]);
       setAuditTotal(0);

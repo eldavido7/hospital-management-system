@@ -129,6 +129,8 @@ type BillingStore = {
   paidTodayBills: BillingBill[];
   cancelledBills: BillingBill[];
   dashboardLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
   paymentHistory: BillingBill[];
@@ -192,6 +194,22 @@ function invalidateLaboratoryRequests(bill: BillingBill) {
   });
 }
 
+function invalidateDownstreamCaches(bill?: BillingBill) {
+  void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => {
+    usePharmacyStore.getState().invalidate();
+  });
+  void import("@/lib/client/stores/vaccination-store").then(({ useVaccinationStore }) => {
+    useVaccinationStore.getState().invalidate();
+  });
+  void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => {
+    useInpatientStore.getState().invalidate();
+  });
+  void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => {
+    useClinicalStore.getState().invalidateQueue();
+  });
+  if (bill?.type === "laboratory") invalidateLaboratoryRequests(bill);
+}
+
 function requestKeyFor(
   requests: Map<string, IdempotencyRequest>,
   subject: string,
@@ -224,6 +242,8 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
   paidTodayBills: [],
   cancelledBills: [],
   dashboardLoaded: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   isLoading: false,
   error: null,
   paymentHistory: [],
@@ -235,7 +255,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
   consultationContext: null,
 
   loadDashboard: (refresh = false) => {
-    if (get().dashboardLoaded && !refresh) return Promise.resolve();
+    if (get().hasLoaded && get().lastQueryKey === "dashboard" && !refresh) return Promise.resolve();
     if (dashboardRequest) return dashboardRequest;
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
@@ -252,6 +272,8 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
           cancelledBills: result.cancelledBills,
           bills: [...result.pendingBills, ...result.paidTodayBills, ...result.cancelledBills],
           dashboardLoaded: true,
+          hasLoaded: true,
+          lastQueryKey: "dashboard",
         });
       })
       .catch((error) => {
@@ -504,6 +526,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       accountCache.delete(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
+      invalidateDownstreamCaches(result.bill);
       if (result.bill.type === "pharmacy") {
         usePatientStore.getState().invalidatePatient(result.bill.patientId);
         useAppointmentStore.getState().invalidateWorkflowStatus(result.bill.patientId);
@@ -544,6 +567,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       accountCache.delete(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
+      invalidateDownstreamCaches(result.bill);
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to cancel bill." });
@@ -572,6 +596,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       paymentHistoryCache.clear();
       accountCache.delete(result.patientNumber);
       invalidatePatientHistory(result.patientNumber);
+      invalidateDownstreamCaches();
       set((state) => ({
         bills: state.bills.map((bill) =>
           bill.visitNumber === result.visitNumber ? { ...bill, visitStatus: result.status } : bill,
@@ -642,7 +667,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     billPaymentKeys.clear();
     billCancellationKeys.clear();
     visitExitKeys.clear();
-    set({ bills: [], pendingBills: [], paidTodayBills: [], cancelledBills: [], dashboardLoaded: false, isLoading: false, error: null, paymentHistory: [], paymentHistoryLoadedKey: null, paymentHistoryTotal: 0, account: null, accountLoadingPatient: null, patientHistory: null, consultationContext: null });
+    set({ bills: [], pendingBills: [], paidTodayBills: [], cancelledBills: [], dashboardLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null, paymentHistory: [], paymentHistoryLoadedKey: null, paymentHistoryTotal: 0, account: null, accountLoadingPatient: null, patientHistory: null, consultationContext: null });
   },
 
   getBillById: (billNumber) => get().bills.find((bill) => bill.id === billNumber)

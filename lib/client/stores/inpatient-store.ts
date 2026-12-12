@@ -157,6 +157,8 @@ type InpatientSummary = {
 
 type InpatientStore = InpatientSummary & {
   isLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
   load: (refresh?: boolean) => Promise<InpatientSummary>;
@@ -188,6 +190,14 @@ function replaceAdmission(admissions: InpatientAdmission[], admission: Inpatient
   return [admission, ...admissions.filter((item) => item.id !== admission.id)];
 }
 
+function invalidateInpatientReceivers() {
+  void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
+  void import("@/lib/client/stores/laboratory-store").then(({ useLaboratoryStore }) => useLaboratoryStore.getState().invalidateRequests());
+  void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => usePharmacyStore.getState().invalidate());
+  void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => useClinicalStore.getState().invalidateQueue());
+  void import("@/lib/client/stores/appointment-store").then(({ useAppointmentStore }) => useAppointmentStore.getState().clearCache());
+}
+
 export const useInpatientStore = create<InpatientStore>((set, get) => ({
   wards: [],
   beds: [],
@@ -195,16 +205,18 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
   admissionRequests: [],
   stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 },
   isLoaded: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   isLoading: false,
   error: null,
   load: async (refresh = false) => {
-    if (get().isLoaded && !refresh) {
+    if (get().hasLoaded && get().lastQueryKey === "summary" && !refresh) {
       return { wards: get().wards, beds: get().beds, admissions: get().admissions, admissionRequests: get().admissionRequests, stats: get().stats };
     }
     set({ isLoading: true, error: null });
     try {
       const summary = await apiRequest<InpatientSummary>("/api/inpatient/admissions");
-      set({ ...summary, isLoaded: true });
+      set({ ...summary, isLoaded: true, hasLoaded: true, lastQueryKey: "summary" });
       return summary;
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "Unable to load inpatient data." });
@@ -219,6 +231,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
+    invalidateInpatientReceivers();
     await get().load(true);
     return admission;
   },
@@ -301,6 +314,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ overrideReason, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission), isLoaded: false }));
+    invalidateInpatientReceivers();
     await get().load(true);
     return admission;
   },
@@ -310,6 +324,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ reason, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission), isLoaded: false }));
+    invalidateInpatientReceivers();
     await get().load(true);
     return admission;
   },
@@ -371,5 +386,5 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     await get().load(true);
     return admission;
   },
-  invalidate: () => set({ isLoaded: false, isLoading: false, error: null }),
+  invalidate: () => set({ wards: [], beds: [], admissions: [], admissionRequests: [], stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 }, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null }),
 }));

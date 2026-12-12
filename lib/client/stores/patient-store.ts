@@ -16,6 +16,8 @@ type PatientStore = {
   registrationOptions: RegistrationOptions | null;
   isLoading: boolean;
   isLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   error: string | null;
   loadPatient: (id: string, refresh?: boolean) => Promise<Patient>;
   searchPatients: (term: string, searchBy: string) => Promise<Patient[]>;
@@ -47,6 +49,8 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
   registrationOptions: null,
   isLoading: false,
   isLoaded: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   error: null,
 
   loadPatient: async (id, refresh = false) => {
@@ -62,7 +66,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
       try {
         const result = await apiRequest<{ patient: Patient }>(`/api/patients/${encodeURIComponent(id)}`);
         if (generation === cacheGeneration && recordGeneration === (patientGeneration.get(id) ?? 0)) {
-          set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient, isLoaded: true }));
+          set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient, isLoaded: true, hasLoaded: true, lastQueryKey: `patient:${id}` }));
         }
         return result.patient;
       } catch (error) {
@@ -94,7 +98,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
         const result = await apiRequest<{ patients: Patient[] }>(`/api/patients?q=${encodeURIComponent(normalized)}&by=${encodeURIComponent(searchBy)}`);
         if (generation === cacheGeneration) {
           patientSearchCache.set(key, result.patients);
-          set((state) => ({ patients: result.patients.reduce((all, patient) => mergePatient(all, patient), state.patients), isLoaded: true }));
+          set((state) => ({ patients: result.patients.reduce((all, patient) => mergePatient(all, patient), state.patients), isLoaded: true, hasLoaded: true, lastQueryKey: key }));
         }
         return result.patients;
       } catch (error) {
@@ -227,6 +231,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     patientPageSearchRequests.clear();
     optionLoadRequest = null;
     patientRequests.clear();
-    set({ patients: [], selectedPatient: null, registrationOptions: null, isLoading: false, isLoaded: false, error: null });
+    set({ patients: [], selectedPatient: null, registrationOptions: null, isLoading: false, isLoaded: false, hasLoaded: false, lastQueryKey: null, error: null });
   },
 }));

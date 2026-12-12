@@ -358,3 +358,53 @@ The implementation must preserve the existing roles, permissions, workflow rules
 - **Role/permission parity review:** shared route guards, sidebar links, and action buttons now use the centralized feature-role map; direct URLs render Access Denied where a role lacks the page feature.
 - **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed. Repository scan found no remaining `window.prompt` or `window.confirm` calls.
 - No seed, Prisma schema synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The CSV downloads, print output, modal flows, and role-tailored dashboards require browser confirmation.
+
+### Follow-up comprehensive hospital analytics suite
+
+- Replaced the reports overview with a six-tab hospital analytics suite: Executive Overview, Cash & Financial, HMO & Claims, Demographics & Ages, Clinical & Diagnostics, and Inpatient & Pharmacy.
+- Added Today, This Week, This Month, This Year, All Time, and custom date-range controls. All Time sends no date boundaries to the overview API.
+- Added real PostgreSQL/Prisma-backed revenue, financial, HMO, patient, clinical, lab, vaccination, inpatient, and inventory aggregates.
+- Updated the report store with `overviewHasLoaded`, query-key caching, and explicit refresh support.
+- Existing stores remain fetch-once/cache-first for navigation; logout/session-change invalidation already clears all user-scoped stores, including report and HMO caches.
+- Added contextual CSV exports for the active analytics tab.
+- Updated the HMO provider drill-down route to accept optional date boundaries and all-time queries.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No seed, Prisma synchronization, live database mutation, production build, or authenticated browser/runtime acceptance was run. The report aggregates, date presets, export files, loading states, and cache behavior require browser/database verification.
+
+### Fetch-once store and loading sweep
+
+- Updated core Zustand stores with cache-key/loaded-state guards and logout/session invalidation: admin, appointments, billing, clinical, HMO, inpatient, laboratory, patient, pharmacy, report, and vaccination stores.
+- `/injection-room` now mounts with cached pharmacy and vaccination store loads; its Refresh action remains force-refresh only.
+- Laboratory, vaccination, HMO authorization, patient details, and inpatient mounts no longer force-refresh on normal remount.
+- Billing and pharmacy mutations invalidate downstream billing, laboratory, pharmacy, clinical, vaccination, inpatient, and appointment caches where affected.
+- Logout/account switching clears pharmacy and vaccination caches in addition to the existing user-scoped store reset.
+- **Exact static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No seed, Prisma synchronization, live database mutation, production build, or browser navigation acceptance was run. Returning-to-route cache behavior requires browser confirmation.
+
+#### Complete cache-sweep coverage
+
+**Stores updated**
+- `lib/client/stores/admin-store.ts`
+- `lib/client/stores/appointment-store.ts`
+- `lib/client/stores/auth-store.ts`
+- `lib/client/stores/billing-store.ts`
+- `lib/client/stores/clinical-store.ts`
+- `lib/client/stores/hmo-store.ts`
+- `lib/client/stores/inpatient-store.ts`
+- `lib/client/stores/laboratory-store.ts`
+- `lib/client/stores/patient-store.ts`
+- `lib/client/stores/pharmacy-store.ts`
+- `lib/client/stores/report-store.ts`
+- `lib/client/stores/vaccination-store.ts`
+
+**Page routes updated in this cache/loading sweep**
+- `/injection-room`
+- `/laboratory`
+- `/hmo-desk/authorizations`
+- `/vaccinations`
+- `/patients/[id]`
+- `/settings`
+- `/reports`
+- `/reports/details/[hmoProvider]`
+
+The remaining routes already mount through the Zustand stores; mutation invalidation and logout cache reset cover cross-store receiving departments.

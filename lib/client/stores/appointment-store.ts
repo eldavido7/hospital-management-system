@@ -14,6 +14,8 @@ type AppointmentStore = {
   options: { doctors: Staff[]; settings: HospitalSettings } | null;
   isLoading: boolean;
   isLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   error: string | null;
   loadAppointments: (refresh?: boolean) => Promise<void>;
   loadDashboardQueue: (refresh?: boolean) => Promise<void>;
@@ -34,7 +36,7 @@ const patientAppointmentRequests = new Map<string, Promise<Appointment[]>>();
 const patientAppointmentGeneration = new Map<string, number>();
 let optionsLoadRequest: Promise<void> | null = null;
 let cacheGeneration = 0;
-const emptyState = { appointments: [] as Appointment[], dashboardQueue: [] as Appointment[], dashboardQueueLoaded: false, patientAppointments: {} as Record<string, Appointment[]>, options: null as { doctors: Staff[]; settings: HospitalSettings } | null, isLoading: false, isLoaded: false, error: null as string | null };
+const emptyState = { appointments: [] as Appointment[], dashboardQueue: [] as Appointment[], dashboardQueueLoaded: false, patientAppointments: {} as Record<string, Appointment[]>, options: null as { doctors: Staff[]; settings: HospitalSettings } | null, isLoading: false, isLoaded: false, hasLoaded: false, lastQueryKey: null as string | null, error: null as string | null };
 
 function replaceAppointment(appointments: Appointment[], appointment: Appointment) {
   return [appointment, ...appointments.filter((item) => item.id !== appointment.id)].sort((a, b) => {
@@ -88,7 +90,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
   },
 
   loadAppointments: (refresh = false) => {
-    if (get().isLoaded && !refresh) return Promise.resolve();
+    if (get().hasLoaded && get().lastQueryKey === "appointments" && !refresh) return Promise.resolve();
     if (appointmentsLoadRequest) return appointmentsLoadRequest;
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
@@ -96,7 +98,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     request = (async () => {
       try {
         const result = await apiRequest<{ appointments: Appointment[] }>("/api/appointments");
-        if (generation === cacheGeneration) set({ appointments: result.appointments, isLoaded: true });
+        if (generation === cacheGeneration) set({ appointments: result.appointments, isLoaded: true, hasLoaded: true, lastQueryKey: "appointments" });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unable to load appointments.";
         if (generation === cacheGeneration) set({ error: message });

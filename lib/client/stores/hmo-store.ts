@@ -9,6 +9,8 @@ type HmoStore = {
   visits: ClinicalVisit[];
   labRequests: LabRequestDto[];
   isLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
   loadAuthorizations: (refresh?: boolean) => Promise<void>;
@@ -78,18 +80,20 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
   claims: [],
   claimsLoaded: false,
   isLoaded: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   isLoading: false,
   error: null,
 
   loadAuthorizations: (refresh = false) => {
-    if (get().isLoaded && !refresh) return Promise.resolve();
+    if (get().hasLoaded && get().lastQueryKey === "authorizations" && !refresh) return Promise.resolve();
     if (queueRequest) return queueRequest;
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
     let request!: Promise<void>;
     request = apiRequest<{ visits: ClinicalVisit[]; labRequests: LabRequestDto[] }>("/api/hmo/authorizations")
       .then((result) => {
-        if (generation === cacheGeneration) set({ ...result, isLoaded: true });
+        if (generation === cacheGeneration) set({ ...result, isLoaded: true, hasLoaded: true, lastQueryKey: "authorizations" });
       })
       .catch((error) => {
         if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load HMO authorizations." });
@@ -152,7 +156,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     cacheGeneration += 1;
     queueRequest = null;
     decisionKeys.clear();
-    set({ visits: [], labRequests: [], claims: [], claimsLoaded: false, isLoaded: false, isLoading: false, error: null });
+    set({ visits: [], labRequests: [], claims: [], claimsLoaded: false, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
   },
   loadClaims: async (refresh = false) => {
     if (get().claimsLoaded && !refresh) return get().claims;

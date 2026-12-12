@@ -18,6 +18,8 @@ type LaboratoryStore = {
   requestsLoadedKey: string | null;
   requestTotal: number;
   requestsLoading: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
   loadTests: (refresh?: boolean) => Promise<LabCatalogTest[]>;
@@ -100,18 +102,20 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
   requestsLoadedKey: null,
   requestTotal: 0,
   requestsLoading: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   isLoading: false,
   error: null,
 
   loadTests: async (refresh = false) => {
-    if (get().testsLoaded && !refresh) return get().tests;
+    if (!refresh && get().hasLoaded && get().lastQueryKey === "tests") return get().tests;
     if (testsRequest) return testsRequest;
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
     let request!: Promise<LabCatalogTest[]>;
     request = apiRequest<{ tests: LabCatalogTest[] }>("/api/laboratory/tests")
       .then(({ tests }) => {
-        if (generation === cacheGeneration) set({ tests, testsLoaded: true });
+        if (generation === cacheGeneration) set({ tests, testsLoaded: true, hasLoaded: true, lastQueryKey: "tests" });
         return tests;
       })
       .catch((error) => {
@@ -134,6 +138,8 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
         requests: cached.requests,
         requestTotal: cached.total,
         requestsLoadedKey: key,
+        hasLoaded: true,
+        lastQueryKey: key || "all",
         requestsLoading: false,
         error: null,
       });
@@ -150,7 +156,7 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
       .then((result) => {
         if (generation === cacheGeneration && requestVersion === requestGeneration) {
           pageCache.set(key, result);
-          set({ requests: result.requests, requestTotal: result.total, requestsLoadedKey: key });
+          set({ requests: result.requests, requestTotal: result.total, requestsLoadedKey: key, hasLoaded: true, lastQueryKey: key || "all" });
         }
         return result;
       })
@@ -194,6 +200,8 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
             requests,
             requestTotal: firstPage.total,
             requestsLoadedKey: allRequestsKey,
+            hasLoaded: true,
+            lastQueryKey: "all",
           });
         }
         return requests;
@@ -299,7 +307,7 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
     allRequestsRequest = null;
     pageCache.clear();
     pageRequests.clear();
-    set({ requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, error: null });
+    set({ requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, hasLoaded: false, lastQueryKey: null, error: null });
   },
 
   clearCache: () => {
@@ -312,6 +320,6 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
     creationKeys.clear();
     resultKeys.clear();
     resolutionKeys.clear();
-    set({ tests: [], testsLoaded: false, requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, isLoading: false, error: null });
+    set({ tests: [], testsLoaded: false, requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
   },
 }));

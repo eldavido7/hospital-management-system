@@ -37,13 +37,13 @@ export default function HmoAuthorizationsPage() {
   const visibleDeniedPharmacyOrders = deniedPharmacyOrders.slice((deniedPharmacyPage - 1) * pageSize, deniedPharmacyPage * pageSize);
   const visibleVaccinationOrders = vaccinations.orders.slice((vaccinationPage - 1) * pageSize, vaccinationPage * pageSize);
 
-  async function refresh() {
+  async function refresh(force = false) {
     setIsRefreshing(true);
     try {
       const [, deniedOrders] = await Promise.all([
-        pharmacy.loadOrders("awaiting_authorization", true),
+        pharmacy.loadOrders("awaiting_authorization", force),
         pharmacy.loadDeniedOrders(),
-        vaccinations.loadOrders("awaiting_authorization", true),
+        vaccinations.loadOrders("awaiting_authorization", force),
       ]);
       setDeniedPharmacyOrders(deniedOrders);
     } finally {
@@ -121,7 +121,7 @@ export default function HmoAuthorizationsPage() {
 
   return <MainLayout>
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">HMO Service Authorizations</h1><p className="text-muted-foreground">Pre-service decisions release pharmacy fulfillment or vaccination administration. These are not post-service claims or settlement.</p></div><Button variant="outline" disabled={isRefreshing} onClick={() => void refresh()}>{isRefreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isRefreshing ? "Refreshing..." : "Refresh"}</Button></div>
+      <div className="flex items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">HMO Service Authorizations</h1><p className="text-muted-foreground">Pre-service decisions release pharmacy fulfillment or vaccination administration. These are not post-service claims or settlement.</p></div><Button variant="outline" disabled={isRefreshing} onClick={() => void refresh(true)}>{isRefreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isRefreshing ? "Refreshing..." : "Refresh"}</Button></div>
       <Card><CardHeader><CardTitle>Pharmacy authorizations ({pharmacy.orders.length})</CardTitle><CardDescription>Orders remain blocked until an HMO decision is recorded.</CardDescription></CardHeader><CardContent className="space-y-3">
         {visiblePharmacyOrders.map((order) => {
           const key = `pharmacy:${order.id}`;

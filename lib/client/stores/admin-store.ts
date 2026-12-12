@@ -19,6 +19,8 @@ type AdminStore = {
   hospitalSettings: HospitalSettings | null;
   isLoading: boolean;
   isLoaded: boolean;
+  hasLoaded: boolean;
+  lastQueryKey: string | null;
   error: string | null;
   loadAdminData: () => Promise<void>;
   clearAdminCache: () => void;
@@ -54,6 +56,8 @@ const emptyAdminData = {
   hospitalSettings: null as HospitalSettings | null,
   isLoading: false,
   isLoaded: false,
+  hasLoaded: false,
+  lastQueryKey: null,
   error: null as string | null,
 };
 
@@ -61,7 +65,7 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
   ...emptyAdminData,
 
   loadAdminData: () => {
-    if (get().isLoaded) return Promise.resolve();
+    if (get().hasLoaded && get().lastQueryKey === "admin-data") return Promise.resolve();
     if (adminLoadPromise) return adminLoadPromise;
 
     const generation = adminCacheGeneration;
@@ -95,6 +99,8 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
             hmoProviders: hmoResult.hmoProviders,
             hospitalSettings: settingsResult.hospitalSettings,
             isLoaded: true,
+            hasLoaded: true,
+            lastQueryKey: "admin-data",
           });
         }
       } catch (error) {

@@ -45,6 +45,8 @@ type VaccinationStore = {
   history: VaccinationOrder[];
   ordersLoaded: boolean;
   ordersLoadedStatus: string | null;
+  ordersHasLoaded: boolean;
+  ordersLastQueryKey: string | null;
   historyLoadedPatient: string | null;
   isLoading: boolean;
   error: string | null;
@@ -77,23 +79,34 @@ function replaceOrder(orders: VaccinationOrder[], order: VaccinationOrder) {
   return [order, ...orders.filter((item) => item.id !== order.id)];
 }
 
+function invalidateVaccinationReceivers(order: VaccinationOrder) {
+  void import("@/lib/client/stores/vaccination-store").then(({ useVaccinationStore }) => {
+    useVaccinationStore.setState({ ordersHasLoaded: false, ordersLastQueryKey: null, ordersLoaded: false });
+  });
+  void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
+  void import("@/lib/client/stores/appointment-store").then(({ useAppointmentStore }) => useAppointmentStore.getState().invalidateWorkflowStatus(order.patientId));
+  void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => usePharmacyStore.getState().invalidate());
+}
+
 export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
   orders: [],
   history: [],
   ordersLoaded: false,
   ordersLoadedStatus: null,
+  ordersHasLoaded: false,
+  ordersLastQueryKey: null,
   historyLoadedPatient: null,
   isLoading: false,
   error: null,
 
   loadOrders: async (status, refresh = false) => {
     const key = status ?? "all";
-    if (!refresh && get().ordersLoadedStatus === key) return get().orders;
+    if (!refresh && get().ordersHasLoaded && get().ordersLastQueryKey === key) return get().orders;
     set({ isLoading: true, error: null });
     try {
       const query = status ? `?status=${encodeURIComponent(status)}` : "";
       const { vaccinations } = await apiRequest<{ vaccinations: VaccinationOrder[] }>(`/api/vaccinations${query}`);
-      set({ orders: vaccinations, ordersLoaded: true, ordersLoadedStatus: key });
+      set({ orders: vaccinations, ordersLoaded: true, ordersLoadedStatus: key, ordersHasLoaded: true, ordersLastQueryKey: key });
       return vaccinations;
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "Unable to load vaccinations." });
@@ -131,12 +144,14 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     });
     requestKeys.delete(`schedule:${input.patientNumber}:${input.vaccineCode}`);
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
   checkIn: async (orderNumber) => {
     const { vaccination } = await apiRequest<{ vaccination: VaccinationOrder }>(`/api/vaccinations/${encodeURIComponent(orderNumber)}/check-in`, { method: "POST" });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -146,6 +161,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
       body: JSON.stringify(input),
     });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -155,6 +171,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
       body: JSON.stringify({ decision, reason }),
     });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -166,6 +183,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     });
     requestKeys.delete(`administer:${input.orderNumber}`);
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -175,6 +193,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
       body: JSON.stringify({ reason }),
     });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -184,6 +203,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
       body: JSON.stringify({ date, time }),
     });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 
@@ -196,6 +216,7 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     });
     requestKeys.delete(`cancel:${orderNumber}`);
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
+    invalidateVaccinationReceivers(vaccination);
     return vaccination;
   },
 

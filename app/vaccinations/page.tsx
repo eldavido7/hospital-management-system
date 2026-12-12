@@ -54,7 +54,7 @@ export default function VaccinationsPage() {
   );
 
   useEffect(() => {
-    void loadOrders(undefined, true).catch((error) => toast({ title: "Unable to load vaccinations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
+    void loadOrders().catch((error) => toast({ title: "Unable to load vaccinations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
   }, [loadOrders, toast]);
 
   async function showHistory(patientNumber: string) {

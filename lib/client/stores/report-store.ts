@@ -4,16 +4,77 @@ import { create } from "zustand";
 import { apiRequest } from "@/lib/client/api/request";
 
 export type ReportsOverview = {
-  range: { from: string; to: string };
+  range: { from?: string; to?: string };
   revenue: { paid: number; paidTransactions: number; billed: number; outstanding: number };
-  operational: { patients: number; appointments: number; labRequests: number; admissions: number; medicationOrders: number; vaccinations: number; staff: number };
+  operational: { patients: number; activePatients: number; appointments: number; labRequests: number; admissions: number; medicationOrders: number; vaccinations: number; staff: number; visits: number; liveOccupancy: number };
+  executive: {
+    paidRevenue: number;
+    totalBilled: number;
+    outstanding: number;
+    newPatients: number;
+    activePatients: number;
+    totalVisits: number;
+    liveBedOccupancy: number;
+    cashRevenue: number;
+    hmoRevenue: number;
+    walletCredits: number;
+    departmentSummary: Array<{ department: string; count: number; billed: number }>;
+  };
+  financial: {
+    grossBilled: number;
+    cashCollected: number;
+    walletDeposits: number;
+    walletRedemptions: number;
+    unusedServiceCredits: number;
+    netReceivables: number;
+    paymentMethods: Array<{ method: string; count: number; amount: number; share: number }>;
+    serviceCategoryRevenue: Array<{ category: string; count: number; billed: number; collected: number; collectionRate: number }>;
+  };
+  hmo: {
+    claimsSubmitted: number;
+    approvedAmount: number;
+    rejectedAmount: number;
+    pendingClaims: number;
+    patientPayConversions: number;
+    patientPayConversionAmount: number;
+    providerPerformance: Array<{ provider: string; enrolleeVisits: number; claimsCount: number; submitted: number; approved: number; rejected: number; approvalRate: number }>;
+    claimBreakdown: Array<{ status: string; count: number; submitted: number; approved: number; rejected: number }>;
+  };
+  demographics: {
+    totalRegistered: number;
+    newRegistrations: number;
+    cashPatients: number;
+    hmoPatients: number;
+    gender: Array<{ gender: string; count: number }>;
+    ageDistribution: Array<{ label: string; count: number; percentage: number; encounterCount: number }>;
+  };
+  clinical: {
+    totalVisits: number;
+    completedVisits: number;
+    cancelledVisits: number;
+    doctorWorkload: Array<{ doctor: string; department: string; completed: number; labOrders: number; prescriptions: number }>;
+    topLabTests: Array<{ test: string; count: number; billed: number }>;
+    vaccineDoses: Array<{ vaccine: string; count: number }>;
+    ongoingInjectionCourses: number;
+    completedInjectionCourses: number;
+  };
+  inpatientPharmacy: {
+    totalAdmissions: number;
+    discharges: number;
+    averageLengthOfStay: number;
+    wardPerformance: Array<{ ward: string; totalBeds: number; occupied: number; occupancy: number; admissions: number; revenue: number }>;
+    topDispensedMedications: Array<{ name: string; quantity: number; revenue: number }>;
+    activeStockValuation: number;
+    lowStockProducts: number;
+    expiringBatches60Days: number;
+  };
   billBreakdown: Array<{ type: string; count: number; billed: number }>;
   claimBreakdown: Array<{ status: string; count: number; submitted: number; approved: number }>;
   providerBreakdown: Array<{ provider: string; count: number; submitted: number; approved: number }>;
 };
 
 export type HmoProviderReport = {
-  range: { from: string; to: string };
+  range: { from?: string; to?: string };
   provider: { id: string; name: string };
   summary: { totalClaims: number; submitted: number; approved: number };
   claims: Array<{
@@ -47,30 +108,36 @@ export type HmoProviderReport = {
 type ReportStore = {
   overview: ReportsOverview | null;
   overviewRange: string | null;
+  overviewHasLoaded: boolean;
   hmoReport: HmoProviderReport | null;
   hmoReportKey: string | null;
+  hmoReportHasLoaded: boolean;
   isLoading: boolean;
   error: string | null;
-  loadOverview: (range: { from: string; to: string }, refresh?: boolean) => Promise<ReportsOverview>;
-  loadHmoReport: (providerName: string, range: { from: string; to: string }, refresh?: boolean) => Promise<HmoProviderReport>;
+  loadOverview: (range: { from?: string; to?: string }, refresh?: boolean) => Promise<ReportsOverview>;
+  loadHmoReport: (providerName: string, range: { from?: string; to?: string }, refresh?: boolean) => Promise<HmoProviderReport>;
   invalidate: () => void;
 };
 
 export const useReportStore = create<ReportStore>((set, get) => ({
   overview: null,
   overviewRange: null,
+  overviewHasLoaded: false,
   hmoReport: null,
   hmoReportKey: null,
+  hmoReportHasLoaded: false,
   isLoading: false,
   error: null,
   loadOverview: async (range, refresh = false) => {
-    const key = `${range.from}:${range.to}`;
-    if (!refresh && get().overviewRange === key && get().overview) return get().overview!;
+    const key = range.from || range.to ? `${range.from ?? ""}:${range.to ?? ""}` : "all";
+    if (!refresh && get().overviewHasLoaded && get().overviewRange === key && get().overview) return get().overview!;
     set({ isLoading: true, error: null });
     try {
-      const params = new URLSearchParams(range);
+      const params = new URLSearchParams();
+      if (range.from) params.set("from", range.from);
+      if (range.to) params.set("to", range.to);
       const overview = await apiRequest<ReportsOverview>(`/api/reports/overview?${params.toString()}`);
-      set({ overview, overviewRange: key });
+      set({ overview, overviewRange: key, overviewHasLoaded: true });
       return overview;
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "Unable to load reports." });
@@ -80,13 +147,13 @@ export const useReportStore = create<ReportStore>((set, get) => ({
     }
   },
   loadHmoReport: async (providerName, range, refresh = false) => {
-    const key = `${providerName}:${range.from}:${range.to}`;
-    if (!refresh && get().hmoReportKey === key && get().hmoReport) return get().hmoReport!;
+    const key = `${providerName}:${range.from ?? ""}:${range.to ?? ""}`;
+    if (!refresh && get().hmoReportHasLoaded && get().hmoReportKey === key && get().hmoReport) return get().hmoReport!;
     set({ isLoading: true, error: null });
     try {
       const params = new URLSearchParams(range);
       const report = await apiRequest<HmoProviderReport>(`/api/reports/hmo/${encodeURIComponent(providerName)}?${params.toString()}`);
-      set({ hmoReport: report, hmoReportKey: key });
+      set({ hmoReport: report, hmoReportKey: key, hmoReportHasLoaded: true });
       return report;
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "Unable to load HMO report." });
@@ -98,8 +165,10 @@ export const useReportStore = create<ReportStore>((set, get) => ({
   invalidate: () => set({
     overview: null,
     overviewRange: null,
+    overviewHasLoaded: false,
     hmoReport: null,
     hmoReportKey: null,
+    hmoReportHasLoaded: false,
     isLoading: false,
     error: null,
   }),

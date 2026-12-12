@@ -142,11 +142,11 @@ export default function LaboratoryPage() {
   const canCreateOrder = user?.role === "lab" || isManager;
 
   useEffect(() => {
-    void loadTests(true).catch(() => undefined);
+    void loadTests().catch(() => undefined);
   }, [loadTests]);
 
   useEffect(() => {
-    void loadAllRequests(true).catch(() => undefined);
+    void loadAllRequests().catch(() => undefined);
   }, [loadAllRequests]);
 
   useEffect(() => {

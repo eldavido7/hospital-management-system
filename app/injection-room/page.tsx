@@ -39,7 +39,10 @@ export default function InjectionRoomPage() {
   }
 
   useEffect(() => {
-    void refresh().catch((error) => toast({
+    void Promise.all([
+      pharmacy.loadOrders(),
+      vaccination.loadOrders(),
+    ]).catch((error) => toast({
       title: "Unable to load injection queue",
       description: error instanceof Error ? error.message : "Refresh and try again.",
       variant: "destructive",
@@ -150,7 +153,7 @@ export default function InjectionRoomPage() {
           </div>;
         })}</div>
       </article>)}
-      {queue.length === 0 && <p className="py-6 text-center text-muted-foreground">{pharmacy.isLoading ? "Loading..." : "No injection orders in this queue."}</p>}
+      {queue.length === 0 && <p className="py-6 text-center text-muted-foreground">{pharmacy.isLoading && !pharmacy.ordersLoaded ? "Loading..." : "No injection orders in this queue."}</p>}
     </>;
   }
 
@@ -199,7 +202,7 @@ export default function InjectionRoomPage() {
               </article>;
             })}
             <PaginationControls page={vaccinePage} pageSize={pageSize} totalItems={vaccineOrders.length} onPageChange={setVaccinePage} />
-            {vaccineOrders.length === 0 && <p className="py-6 text-center text-muted-foreground">{vaccination.isLoading ? "Loading..." : "No vaccinations are ready for administration."}</p>}
+            {vaccineOrders.length === 0 && <p className="py-6 text-center text-muted-foreground">{vaccination.isLoading && !vaccination.ordersLoaded ? "Loading..." : "No vaccinations are ready for administration."}</p>}
           </CardContent>
         </Card>
       </div>

@@ -119,7 +119,7 @@ export default function PatientDetailsPage() {
     setPastAppointmentPage(1);
     setBillingPage(1);
     void Promise.allSettled([
-      loadPatient(patientId, true),
+      loadPatient(patientId),
       loadAppointments(patientId),
     ]).then((results) => {
       const failed = results.find((result) => result.status === "rejected");
@@ -151,8 +151,8 @@ export default function PatientDetailsPage() {
   useEffect(() => {
     if (activeTab === "payments") {
       void Promise.all([
-        loadPatientBillingHistory(patientId, true),
-        loadAccount(patientId, true),
+        loadPatientBillingHistory(patientId),
+        loadAccount(patientId),
       ]).catch(() => undefined);
     }
   }, [activeTab, patientId, loadPatientBillingHistory, loadAccount]);

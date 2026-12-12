@@ -32,6 +32,8 @@ type ClinicalStore = {
   doctorQueue: ClinicalVisit[];
   selectedVisit: ClinicalVisit | null;
   queueLoaded: Record<QueueType, boolean>;
+  hasLoaded: Record<QueueType, boolean>;
+  lastQueryKey: Record<QueueType, string | null>;
   isLoading: boolean;
   error: string | null;
   loadQueue: (type: QueueType, refresh?: boolean) => Promise<ClinicalVisit[]>;
@@ -98,13 +100,15 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
   doctorQueue: [],
   selectedVisit: null,
   queueLoaded: { vitals: false, doctor: false },
+  hasLoaded: { vitals: false, doctor: false },
+  lastQueryKey: { vitals: null, doctor: null },
   isLoading: false,
   error: null,
 
   loadQueue: async (type, refresh = false) => {
     const state = get();
     const current = type === "vitals" ? state.vitalsQueue : state.doctorQueue;
-    if (state.queueLoaded[type] && !refresh) return current;
+    if (state.hasLoaded[type] && state.lastQueryKey[type] === type && !refresh) return current;
     const pending = queueRequests.get(type);
     if (pending) return pending;
     const generation = cacheGeneration;
@@ -117,6 +121,8 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
           set((state) => ({
             [type === "vitals" ? "vitalsQueue" : "doctorQueue"]: visits,
             queueLoaded: { ...state.queueLoaded, [type]: true },
+            hasLoaded: { ...state.hasLoaded, [type]: true },
+            lastQueryKey: { ...state.lastQueryKey, [type]: type },
           }));
         }
         return visits;
@@ -278,6 +284,12 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
       queueLoaded: type
         ? { ...state.queueLoaded, [type]: false }
         : { vitals: false, doctor: false },
+      hasLoaded: type
+        ? { ...state.hasLoaded, [type]: false }
+        : { vitals: false, doctor: false },
+      lastQueryKey: type
+        ? { ...state.lastQueryKey, [type]: null }
+        : { vitals: null, doctor: null },
     }));
   },
 
