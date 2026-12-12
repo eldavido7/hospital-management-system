@@ -8,12 +8,7 @@ import { MainLayout } from "@/components/layout/main-layout";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -44,10 +39,7 @@ export default function InpatientPatients() {
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState("active");
   const pageSize = 5;
-  const canAdmit = hasFeatureRole(
-    user?.role,
-    "inpatientAdministration",
-  );
+  const canAdmit = hasFeatureRole(user?.role, "inpatientAdministration");
 
   useEffect(() => {
     void load().catch((loadError) =>
@@ -133,7 +125,7 @@ export default function InpatientPatients() {
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[250px] flex-1">
+          <div className="relative min-w-62.5 flex-1">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               className="pl-8"

@@ -121,7 +121,7 @@ const PatientSelectionCard = memo(
       <CardContent className="space-y-4">
         <div className="flex space-x-2">
           <Select defaultValue={searchBy} onValueChange={setSearchBy} disabled={disabled}>
-            <SelectTrigger className="w-[120px]">
+            <SelectTrigger className="w-30">
               <SelectValue placeholder="Search by" />
             </SelectTrigger>
             <SelectContent>

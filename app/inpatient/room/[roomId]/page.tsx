@@ -3,13 +3,7 @@
 import { use, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import {
-  ArrowLeft,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Stethoscope,
-} from "lucide-react";
+import { ArrowLeft, Loader2, Plus, RefreshCw, Stethoscope } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
@@ -102,8 +96,7 @@ export default function RoomPage({
   const { products, loadProducts, searchProducts } = usePharmacyStore();
   const { tests, loadTests, createRequest } = useLaboratoryStore();
   const admission = admissions.find(
-    (item) =>
-      item.id === resolved.roomId || item.bed.id === resolved.roomId,
+    (item) => item.id === resolved.roomId || item.bed.id === resolved.roomId,
   );
 
   const [wardNoteOpen, setWardNoteOpen] = useState(false);
@@ -147,13 +140,12 @@ export default function RoomPage({
     [],
   );
   const [wardNote, setWardNote] = useState({
-    category:
-      "DOCTOR_ROUND" as
-        | "DOCTOR_ROUND"
-        | "NURSING_MORNING"
-        | "NURSING_AFTERNOON"
-        | "NURSING_NIGHT"
-        | "INCIDENT_PROCEDURE",
+    category: "DOCTOR_ROUND" as
+      | "DOCTOR_ROUND"
+      | "NURSING_MORNING"
+      | "NURSING_AFTERNOON"
+      | "NURSING_NIGHT"
+      | "INCIDENT_PROCEDURE",
     note: "",
   });
   const [clinicalDischarge, setClinicalDischarge] = useState({
@@ -206,9 +198,9 @@ export default function RoomPage({
       }
     >
   >({});
-  const [pendingActions, setPendingActions] = useState<
-    Record<string, boolean>
-  >({});
+  const [pendingActions, setPendingActions] = useState<Record<string, boolean>>(
+    {},
+  );
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [observationPage, setObservationPage] = useState(1);
   const [treatmentPage, setTreatmentPage] = useState(1);
@@ -225,9 +217,7 @@ export default function RoomPage({
     /syringe/i.test(`${product.name} ${product.category}`),
   );
   const waterProducts = consumables.filter((product) =>
-    /water for injection|\bwfi\b/i.test(
-      `${product.name} ${product.category}`,
-    ),
+    /water for injection|\bwfi\b/i.test(`${product.name} ${product.category}`),
   );
   const cannulas = consumables.filter((product) =>
     /cannula/i.test(`${product.name} ${product.category}`),
@@ -308,8 +298,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to transfer patient",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -354,8 +343,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to record observation",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -407,8 +395,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to create treatment",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -438,8 +425,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to record administration",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -458,8 +444,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to record ward note",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -493,8 +478,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to initiate clinical discharge",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -509,10 +493,7 @@ export default function RoomPage({
     if (!admission) return;
     setPendingActions((current) => ({ ...current, checkout: true }));
     try {
-      await checkout(
-        admission.id,
-        checkoutOverrideReason.trim() || undefined,
-      );
+      await checkout(admission.id, checkoutOverrideReason.trim() || undefined);
       toast({
         title: "Admission finalized",
         description: "The bed is now awaiting cleaning/ready status.",
@@ -521,8 +502,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to finalize admission",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -540,8 +520,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to cancel admission",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -550,8 +529,7 @@ export default function RoomPage({
   }
 
   async function submitLabOrder() {
-    if (!admission || !admission.visitNumber || labTestIds.length === 0)
-      return;
+    if (!admission || !admission.visitNumber || labTestIds.length === 0) return;
     setPendingActions((current) => ({ ...current, lab: true }));
     try {
       await createRequest({
@@ -568,8 +546,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to order laboratory tests",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -595,8 +572,7 @@ export default function RoomPage({
     } catch (error) {
       toast({
         title: "Unable to order medication",
-        description:
-          error instanceof Error ? error.message : "Please retry.",
+        description: error instanceof Error ? error.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -623,35 +599,24 @@ export default function RoomPage({
   }
 
   const isAdmitted = admission?.status === "admitted";
-  const isDischargePending =
-    admission?.status === "discharge_initiated";
-  const canWriteDoctorNotes = hasFeatureRole(
-    user?.role,
-    "inpatientDoctor",
-  );
-  const canWriteNursingNotes = hasFeatureRole(
-    user?.role,
-    "inpatientNursing",
-  );
+  const isDischargePending = admission?.status === "discharge_initiated";
+  const canWriteDoctorNotes = hasFeatureRole(user?.role, "inpatientDoctor");
+  const canWriteNursingNotes = hasFeatureRole(user?.role, "inpatientNursing");
   const canRecordVitals = isAdmitted && canWriteNursingNotes;
   const canWriteWardNote =
     isAdmitted && (canWriteDoctorNotes || canWriteNursingNotes);
   const canOrderTreatment = isAdmitted && canWriteDoctorNotes;
-  const canAdministerTreatment =
-    isAdmitted && canWriteNursingNotes;
+  const canAdministerTreatment = isAdmitted && canWriteNursingNotes;
   const canOrderLab = isAdmitted && canWriteDoctorNotes;
   const canOrderMedication = isAdmitted && canWriteDoctorNotes;
   const canTransfer =
-    isAdmitted &&
-    hasFeatureRole(user?.role, "inpatientAdministration");
-  const canClinicalDischarge =
-    isAdmitted && canWriteDoctorNotes;
+    isAdmitted && hasFeatureRole(user?.role, "inpatientAdministration");
+  const canClinicalDischarge = isAdmitted && canWriteDoctorNotes;
   const canCancel =
     (isAdmitted || isDischargePending) &&
     hasFeatureRole(user?.role, "inpatientAdministration");
   const canCheckout =
-    isDischargePending &&
-    hasFeatureRole(user?.role, "inpatientBilling");
+    isDischargePending && hasFeatureRole(user?.role, "inpatientBilling");
   const canMarkBedReady =
     admission?.bed.status === "cleaning" && canWriteNursingNotes;
 
@@ -673,9 +638,7 @@ export default function RoomPage({
   useEffect(() => {
     if (
       wardNoteCategories.length > 0 &&
-      !wardNoteCategories.some(
-        (category) => category === wardNote.category,
-      )
+      !wardNoteCategories.some((category) => category === wardNote.category)
     ) {
       setWardNote((current) => ({
         ...current,
@@ -751,9 +714,7 @@ export default function RoomPage({
           </div>
         )}
         {isLoading && !isLoaded && (
-          <p className="text-sm text-muted-foreground">
-            Loading admission...
-          </p>
+          <p className="text-sm text-muted-foreground">Loading admission...</p>
         )}
         {!admission && isLoaded && !error && (
           <Card>
@@ -773,8 +734,7 @@ export default function RoomPage({
                   </p>
                   <strong>{admission.patientName}</strong>
                   <p className="text-xs text-muted-foreground">
-                    {admission.patientId} · {admission.age} /{" "}
-                    {admission.gender}
+                    {admission.patientId} · {admission.age} / {admission.gender}
                   </p>
                 </div>
                 <div>
@@ -811,9 +771,7 @@ export default function RoomPage({
                   <p className="text-xs uppercase text-muted-foreground">
                     Running Bill
                   </p>
-                  <strong>
-                    ₦{formatAmount(admission.billTotal)}
-                  </strong>
+                  <strong>₦{formatAmount(admission.billTotal)}</strong>
                   <p className="text-xs text-muted-foreground">
                     Deposit ₦{formatAmount(admission.depositAmount)} · paid ₦
                     {formatAmount(admission.balancePaid)} · due ₦
@@ -831,9 +789,7 @@ export default function RoomPage({
                 <TabsTrigger value="treatments">
                   Treatments &amp; MAR
                 </TabsTrigger>
-                <TabsTrigger value="orders">
-                  Labs &amp; Pharmacy
-                </TabsTrigger>
+                <TabsTrigger value="orders">Labs &amp; Pharmacy</TabsTrigger>
                 <TabsTrigger value="billing">
                   Billing, Transfer &amp; Discharge
                 </TabsTrigger>
@@ -848,154 +804,157 @@ export default function RoomPage({
                           open={wardNoteOpen}
                           onOpenChange={setWardNoteOpen}
                         >
-                        <DialogTrigger asChild>
-                          <Button>
-                            <Plus className="mr-2 h-4 w-4" />
-                            Add Note
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Add ward note</DialogTitle>
-                            <DialogDescription>
-                              Record a chronological clinical or nursing note.
-                            </DialogDescription>
-                          </DialogHeader>
-                          <div className="grid gap-3 py-2">
-                            <div className="space-y-2">
-                              <Label>Category</Label>
-                              <Select
-                                value={wardNote.category}
-                                onValueChange={(value) =>
-                                  setWardNote((current) => ({
-                                    ...current,
-                                    category:
-                                      value as typeof current.category,
-                                  }))
-                                }
+                          <DialogTrigger asChild>
+                            <Button>
+                              <Plus className="mr-2 h-4 w-4" />
+                              Add Note
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent>
+                            <DialogHeader>
+                              <DialogTitle>Add ward note</DialogTitle>
+                              <DialogDescription>
+                                Record a chronological clinical or nursing note.
+                              </DialogDescription>
+                            </DialogHeader>
+                            <div className="grid gap-3 py-2">
+                              <div className="space-y-2">
+                                <Label>Category</Label>
+                                <Select
+                                  value={wardNote.category}
+                                  onValueChange={(value) =>
+                                    setWardNote((current) => ({
+                                      ...current,
+                                      category:
+                                        value as typeof current.category,
+                                    }))
+                                  }
+                                >
+                                  <SelectTrigger>
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {wardNoteCategories.map((category) => (
+                                      <SelectItem
+                                        key={category}
+                                        value={category}
+                                      >
+                                        {category.replaceAll("_", " ")}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <div className="space-y-2">
+                                <Label>Note</Label>
+                                <Textarea
+                                  value={wardNote.note}
+                                  onChange={(event) =>
+                                    setWardNote((current) => ({
+                                      ...current,
+                                      note: event.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                            </div>
+                            <DialogFooter>
+                              <Button
+                                variant="outline"
+                                disabled={pendingActions.wardNote}
+                                onClick={() => setWardNoteOpen(false)}
                               >
-                                <SelectTrigger>
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {wardNoteCategories.map((category) => (
-                                    <SelectItem key={category} value={category}>
-                                      {category.replaceAll("_", " ")}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="space-y-2">
-                              <Label>Note</Label>
-                              <Textarea
-                                value={wardNote.note}
-                                onChange={(event) =>
-                                  setWardNote((current) => ({
-                                    ...current,
-                                    note: event.target.value,
-                                  }))
+                                Cancel
+                              </Button>
+                              <Button
+                                disabled={
+                                  pendingActions.wardNote ||
+                                  !wardNote.note.trim()
                                 }
-                              />
-                            </div>
-                          </div>
-                          <DialogFooter>
-                            <Button
-                              variant="outline"
-                              disabled={pendingActions.wardNote}
-                              onClick={() => setWardNoteOpen(false)}
-                            >
-                              Cancel
-                            </Button>
-                            <Button
-                              disabled={
-                                pendingActions.wardNote ||
-                                !wardNote.note.trim()
-                              }
-                              onClick={() => void submitWardNote()}
-                            >
-                              {pendingActions.wardNote && (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              )}
-                              Save Note
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
+                                onClick={() => void submitWardNote()}
+                              >
+                                {pendingActions.wardNote && (
+                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                )}
+                                Save Note
+                              </Button>
+                            </DialogFooter>
+                          </DialogContent>
                         </Dialog>
                       )}
 
                       {canRecordVitals && (
                         <Dialog open={vitalsOpen} onOpenChange={setVitalsOpen}>
-                        <DialogTrigger asChild>
-                          <Button variant="outline">
-                            <Stethoscope className="mr-2 h-4 w-4" />
-                            Record Vitals
-                          </Button>
-                        </DialogTrigger>
-                        <DialogContent className="sm:max-w-[680px]">
-                          <DialogHeader>
-                            <DialogTitle>Record vitals</DialogTitle>
-                            <DialogDescription>
-                              Add the latest inpatient observation.
-                            </DialogDescription>
-                          </DialogHeader>
-                          <div className="grid gap-3 py-2 sm:grid-cols-2">
-                            {(
-                              [
-                                ["temperature", "Temperature"],
-                                ["bloodPressure", "Blood pressure"],
-                                ["pulseRate", "Pulse"],
-                                ["respiratoryRate", "Respiratory rate"],
-                                ["oxygenSaturation", "O₂ saturation"],
-                                ["weight", "Weight"],
-                                ["height", "Height"],
-                              ] as const
-                            ).map(([key, label]) => (
-                              <div key={key} className="space-y-2">
-                                <Label>{label}</Label>
-                                <Input
-                                  value={observation[key]}
+                          <DialogTrigger asChild>
+                            <Button variant="outline">
+                              <Stethoscope className="mr-2 h-4 w-4" />
+                              Record Vitals
+                            </Button>
+                          </DialogTrigger>
+                          <DialogContent className="sm:max-w-170">
+                            <DialogHeader>
+                              <DialogTitle>Record vitals</DialogTitle>
+                              <DialogDescription>
+                                Add the latest inpatient observation.
+                              </DialogDescription>
+                            </DialogHeader>
+                            <div className="grid gap-3 py-2 sm:grid-cols-2">
+                              {(
+                                [
+                                  ["temperature", "Temperature"],
+                                  ["bloodPressure", "Blood pressure"],
+                                  ["pulseRate", "Pulse"],
+                                  ["respiratoryRate", "Respiratory rate"],
+                                  ["oxygenSaturation", "O₂ saturation"],
+                                  ["weight", "Weight"],
+                                  ["height", "Height"],
+                                ] as const
+                              ).map(([key, label]) => (
+                                <div key={key} className="space-y-2">
+                                  <Label>{label}</Label>
+                                  <Input
+                                    value={observation[key]}
+                                    onChange={(event) =>
+                                      setObservation((current) => ({
+                                        ...current,
+                                        [key]: event.target.value,
+                                      }))
+                                    }
+                                  />
+                                </div>
+                              ))}
+                              <div className="space-y-2 sm:col-span-2">
+                                <Label>Remarks</Label>
+                                <Textarea
+                                  value={observation.remarks}
                                   onChange={(event) =>
                                     setObservation((current) => ({
                                       ...current,
-                                      [key]: event.target.value,
+                                      remarks: event.target.value,
                                     }))
                                   }
                                 />
                               </div>
-                            ))}
-                            <div className="space-y-2 sm:col-span-2">
-                              <Label>Remarks</Label>
-                              <Textarea
-                                value={observation.remarks}
-                                onChange={(event) =>
-                                  setObservation((current) => ({
-                                    ...current,
-                                    remarks: event.target.value,
-                                  }))
-                                }
-                              />
                             </div>
-                          </div>
-                          <DialogFooter>
-                            <Button
-                              variant="outline"
-                              disabled={pendingActions.observation}
-                              onClick={() => setVitalsOpen(false)}
-                            >
-                              Cancel
-                            </Button>
-                            <Button
-                              disabled={pendingActions.observation}
-                              onClick={() => void submitObservation()}
-                            >
-                              {pendingActions.observation && (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              )}
-                              Record Vitals
-                            </Button>
-                          </DialogFooter>
-                        </DialogContent>
+                            <DialogFooter>
+                              <Button
+                                variant="outline"
+                                disabled={pendingActions.observation}
+                                onClick={() => setVitalsOpen(false)}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                disabled={pendingActions.observation}
+                                onClick={() => void submitObservation()}
+                              >
+                                {pendingActions.observation && (
+                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                )}
+                                Record Vitals
+                              </Button>
+                            </DialogFooter>
+                          </DialogContent>
                         </Dialog>
                       )}
                     </>
@@ -1044,7 +1003,10 @@ export default function RoomPage({
                     </CardHeader>
                     <CardContent className="space-y-3">
                       {visibleObservations.map((entry) => (
-                        <div key={entry.id} className="rounded border p-3 text-sm">
+                        <div
+                          key={entry.id}
+                          className="rounded border p-3 text-sm"
+                        >
                           <div className="flex justify-between gap-2">
                             <strong>{entry.nurse}</strong>
                             <span className="text-muted-foreground">
@@ -1058,9 +1020,7 @@ export default function RoomPage({
                             {entry.temperature
                               ? ` · ${entry.temperature}°C`
                               : ""}
-                            {entry.pulseRate
-                              ? ` · ${entry.pulseRate} bpm`
-                              : ""}
+                            {entry.pulseRate ? ` · ${entry.pulseRate} bpm` : ""}
                           </p>
                           {entry.remarks && (
                             <p className="text-muted-foreground">
@@ -1094,7 +1054,7 @@ export default function RoomPage({
                         Order Treatment
                       </Button>
                     </DialogTrigger>
-                    <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[760px]">
+                    <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-190">
                       <DialogHeader>
                         <DialogTitle>Order treatment</DialogTitle>
                         <DialogDescription>
@@ -1231,7 +1191,8 @@ export default function RoomPage({
                             }
                           />
                         </div>
-                        {selectedProduct?.form.toLowerCase() === "injection" && (
+                        {selectedProduct?.form.toLowerCase() ===
+                          "injection" && (
                           <div className="space-y-2 md:col-span-2">
                             <Label>Required &amp; optional consumables</Label>
                             {[...syringes, ...waterProducts, ...cannulas].map(
@@ -1316,42 +1277,48 @@ export default function RoomPage({
                           </div>
                           {canAdministerTreatment &&
                             order.status === "ordered" && (
-                            <div className="mt-3 grid gap-2 md:grid-cols-5">
-                              {(
-                                ["quantity", "dose", "route", "site", "notes"] as const
-                              ).map((key) => (
-                                <div key={key} className="space-y-1">
-                                  <Label>
-                                    {key[0].toUpperCase() + key.slice(1)}
-                                  </Label>
-                                  <Input
-                                    disabled={pendingActions[order.id]}
-                                    value={detail[key]}
-                                    onChange={(event) =>
-                                      setAdministration((current) => ({
-                                        ...current,
-                                        [order.id]: {
-                                          ...(current[order.id] ?? detail),
-                                          [key]: event.target.value,
-                                        },
-                                      }))
-                                    }
-                                  />
-                                </div>
-                              ))}
-                              <Button
-                                disabled={pendingActions[order.id]}
-                                onClick={() =>
-                                  void submitAdministration(order.id)
-                                }
-                              >
-                                {pendingActions[order.id] && (
-                                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                                )}
-                                Administer
-                              </Button>
-                            </div>
-                          )}
+                              <div className="mt-3 grid gap-2 md:grid-cols-5">
+                                {(
+                                  [
+                                    "quantity",
+                                    "dose",
+                                    "route",
+                                    "site",
+                                    "notes",
+                                  ] as const
+                                ).map((key) => (
+                                  <div key={key} className="space-y-1">
+                                    <Label>
+                                      {key[0].toUpperCase() + key.slice(1)}
+                                    </Label>
+                                    <Input
+                                      disabled={pendingActions[order.id]}
+                                      value={detail[key]}
+                                      onChange={(event) =>
+                                        setAdministration((current) => ({
+                                          ...current,
+                                          [order.id]: {
+                                            ...(current[order.id] ?? detail),
+                                            [key]: event.target.value,
+                                          },
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                ))}
+                                <Button
+                                  disabled={pendingActions[order.id]}
+                                  onClick={() =>
+                                    void submitAdministration(order.id)
+                                  }
+                                >
+                                  {pendingActions[order.id] && (
+                                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                  )}
+                                  Administer
+                                </Button>
+                              </div>
+                            )}
                           {order.administrations.map((entry) => (
                             <p
                               key={entry.id}
@@ -1410,9 +1377,7 @@ export default function RoomPage({
                                   setLabTestIds((current) =>
                                     event.target.checked
                                       ? [...current, test.id]
-                                      : current.filter(
-                                          (id) => id !== test.id,
-                                        ),
+                                      : current.filter((id) => id !== test.id),
                                   )
                                 }
                               />
@@ -1424,7 +1389,9 @@ export default function RoomPage({
                           <Label>Notes</Label>
                           <Textarea
                             value={labNotes}
-                            onChange={(event) => setLabNotes(event.target.value)}
+                            onChange={(event) =>
+                              setLabNotes(event.target.value)
+                            }
                           />
                         </div>
                         <DialogFooter>
@@ -1457,88 +1424,87 @@ export default function RoomPage({
                         open={medicationOpen}
                         onOpenChange={setMedicationOpen}
                       >
-                      <DialogTrigger asChild>
-                        <Button variant="outline">
-                          <Plus className="mr-2 h-4 w-4" />
-                          Order Pharmacy Med
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Order pharmacy medication</DialogTitle>
-                          <DialogDescription>
-                            Search the medicine catalog and add one inpatient
-                            medication line.
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="space-y-3 py-2">
-                          <div className="space-y-2">
-                            <Label>Medication search (3+ characters)</Label>
-                            <Input
-                              value={medicationQuery}
-                              onChange={(event) => {
-                                setMedicationQuery(event.target.value);
-                                setSelectedMedication(null);
-                              }}
-                            />
-                            {medicationResults.map((product) => (
-                              <button
-                                key={product.id}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedMedication(product);
-                                  setMedicationQuery(product.name);
-                                  setMedicationResults([]);
+                        <DialogTrigger asChild>
+                          <Button variant="outline">
+                            <Plus className="mr-2 h-4 w-4" />
+                            Order Pharmacy Med
+                          </Button>
+                        </DialogTrigger>
+                        <DialogContent>
+                          <DialogHeader>
+                            <DialogTitle>Order pharmacy medication</DialogTitle>
+                            <DialogDescription>
+                              Search the medicine catalog and add one inpatient
+                              medication line.
+                            </DialogDescription>
+                          </DialogHeader>
+                          <div className="space-y-3 py-2">
+                            <div className="space-y-2">
+                              <Label>Medication search (3+ characters)</Label>
+                              <Input
+                                value={medicationQuery}
+                                onChange={(event) => {
+                                  setMedicationQuery(event.target.value);
+                                  setSelectedMedication(null);
                                 }}
-                                className="w-full rounded border p-2 text-left hover:bg-muted"
-                              >
-                                {product.name} · {product.id} · ₦
-                                {formatAmount(product.price)} · available{" "}
-                                {product.available}
-                              </button>
-                            ))}
-                          </div>
-                          {selectedMedication && (
-                            <p className="text-sm">
-                              Selected:{" "}
-                              <strong>{selectedMedication.name}</strong>
-                            </p>
-                          )}
-                          <div className="space-y-2">
-                            <Label>Quantity</Label>
-                            <Input
-                              type="number"
-                              min="0.001"
-                              step="0.001"
-                              value={medicationQuantity}
-                              onChange={(event) =>
-                                setMedicationQuantity(event.target.value)
-                              }
-                            />
-                          </div>
-                        </div>
-                        <DialogFooter>
-                          <Button
-                            variant="outline"
-                            disabled={pendingActions.medication}
-                            onClick={() => setMedicationOpen(false)}
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            disabled={
-                              pendingActions.medication ||
-                              !selectedMedication
-                            }
-                            onClick={() => void submitMedicationOrder()}
-                          >
-                            {pendingActions.medication && (
-                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                              />
+                              {medicationResults.map((product) => (
+                                <button
+                                  key={product.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedMedication(product);
+                                    setMedicationQuery(product.name);
+                                    setMedicationResults([]);
+                                  }}
+                                  className="w-full rounded border p-2 text-left hover:bg-muted"
+                                >
+                                  {product.name} · {product.id} · ₦
+                                  {formatAmount(product.price)} · available{" "}
+                                  {product.available}
+                                </button>
+                              ))}
+                            </div>
+                            {selectedMedication && (
+                              <p className="text-sm">
+                                Selected:{" "}
+                                <strong>{selectedMedication.name}</strong>
+                              </p>
                             )}
-                            Order Medication
-                          </Button>
-                        </DialogFooter>
-                      </DialogContent>
+                            <div className="space-y-2">
+                              <Label>Quantity</Label>
+                              <Input
+                                type="number"
+                                min="0.001"
+                                step="0.001"
+                                value={medicationQuantity}
+                                onChange={(event) =>
+                                  setMedicationQuantity(event.target.value)
+                                }
+                              />
+                            </div>
+                          </div>
+                          <DialogFooter>
+                            <Button
+                              variant="outline"
+                              disabled={pendingActions.medication}
+                              onClick={() => setMedicationOpen(false)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              disabled={
+                                pendingActions.medication || !selectedMedication
+                              }
+                              onClick={() => void submitMedicationOrder()}
+                            >
+                              {pendingActions.medication && (
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                              )}
+                              Order Medication
+                            </Button>
+                          </DialogFooter>
+                        </DialogContent>
                       </Dialog>
                     )}
                   </div>
@@ -1826,7 +1792,7 @@ export default function RoomPage({
                             Initiate Clinical Discharge
                           </Button>
                         </DialogTrigger>
-                        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[760px]">
+                        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-190">
                           <DialogHeader>
                             <DialogTitle>Clinical discharge</DialogTitle>
                             <DialogDescription>
@@ -1996,10 +1962,10 @@ export default function RoomPage({
                           </DialogHeader>
                           <div className="space-y-3 py-2 text-sm">
                             <p>
-                              Running bill: ₦
-                              {formatAmount(admission.billTotal)} · balance paid:
-                              ₦{formatAmount(admission.balancePaid)} · net due:
-                              ₦{formatAmount(admission.netBalanceDue)}
+                              Running bill: ₦{formatAmount(admission.billTotal)}{" "}
+                              · balance paid: ₦
+                              {formatAmount(admission.balancePaid)} · net due: ₦
+                              {formatAmount(admission.netBalanceDue)}
                             </p>
                             {admission.hmoOverrunFlag && (
                               <p className="text-destructive">
@@ -2108,17 +2074,14 @@ export default function RoomPage({
                         Status: <strong>{admission.status}</strong>
                       </p>
                       {admission.dischargeSummary && (
-                        <p>
-                          Discharge summary: {admission.dischargeSummary}
-                        </p>
+                        <p>Discharge summary: {admission.dischargeSummary}</p>
                       )}
                       {admission.finalDiagnosis && (
                         <p>Final diagnosis: {admission.finalDiagnosis}</p>
                       )}
                       {admission.emergencyBypassReason && (
                         <p>
-                          Emergency bypass:{" "}
-                          {admission.emergencyBypassReason}
+                          Emergency bypass: {admission.emergencyBypassReason}
                         </p>
                       )}
                     </CardContent>
