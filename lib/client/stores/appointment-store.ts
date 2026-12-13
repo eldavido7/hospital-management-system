@@ -196,7 +196,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
         historyOfComplaints: appointment.historyOfComplaints,
       }),
     });
-    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
+    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, hasLoaded: false, lastQueryKey: null, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
     return result.appointment;
   },
 
@@ -227,7 +227,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     const result = await apiRequest<{ appointment: Appointment }>(`/api/appointments/${encodeURIComponent(id)}`, {
       method: "PATCH", body: JSON.stringify({ action: "check_in" }),
     });
-    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
+    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, hasLoaded: false, lastQueryKey: null, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
     invalidatePatientRecord(result.appointment.patientId);
     return result.appointment;
   },
@@ -236,7 +236,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     const result = await apiRequest<{ appointment: Appointment }>(`/api/appointments/${encodeURIComponent(id)}`, {
       method: "PATCH", body: JSON.stringify({ action: "cancel", cancellationReason: reason }),
     });
-    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
+    set((state) => ({ appointments: replaceAppointment(state.appointments, result.appointment), dashboardQueueLoaded: false, hasLoaded: false, lastQueryKey: null, patientAppointments: syncPatientAppointmentCache(state.patientAppointments, result.appointment) }));
     invalidatePatientRecord(result.appointment.patientId);
     return result.appointment;
   },

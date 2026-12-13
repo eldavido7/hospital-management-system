@@ -64,6 +64,12 @@ export function toAppointmentDto(appointment: AppointmentRecord, timezone: strin
     time,
     type: appointment.type,
     status: appointment.status === "checked_in" ? "In Progress" : appointment.status,
+    noShowAt: appointment.noShowAt?.toISOString(),
+    rescheduledFrom: appointment.rescheduledFrom ?? undefined,
+    autoClosedReason: appointment.visit?.autoClosedReason ?? undefined,
+    autoClosedCreditedAmount: appointment.visit?.autoClosedCreditedAmount
+      ? Number(appointment.visit.autoClosedCreditedAmount)
+      : undefined,
     doctor: appointment.doctor?.name,
     doctorId: appointment.doctor?.staffCode,
     consultationType: appointment.consultationType ?? undefined,

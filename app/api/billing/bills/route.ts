@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { billInclude, toBillDto } from "@/lib/server/billing";
 import { hospitalLocalDate, parseHospitalDateTime } from "@/lib/server/appointments";
+import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 function searchWhere(query: string): Prisma.BillWhereInput {
   const term = query.trim();
@@ -31,6 +32,7 @@ export async function GET(request: Request) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "billing");
+    await runStaleAppointmentAndVisitSweep();
     const url = new URL(request.url);
     const query = url.searchParams.get("q") ?? "";
     const view = url.searchParams.get("view");

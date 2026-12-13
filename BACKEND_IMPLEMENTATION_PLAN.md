@@ -408,3 +408,15 @@ The implementation must preserve the existing roles, permissions, workflow rules
 - `/reports/details/[hmoProvider]`
 
 The remaining routes already mount through the Zustand stores; mutation invalidation and logout cache reset cover cross-store receiving departments.
+
+### End-of-day stale session expiry sweep
+
+- Added `no_show` to `AppointmentStatus` plus `noShowAt` and `rescheduledFrom` tracking; appointments retain cancellation reason and visit records retain `autoClosedReason` and `autoClosedCreditedAmount`.
+- Ran `npx.cmd prisma generate` and `npx.cmd prisma db push`; the live schema is in sync and no migration files or seed scripts were run.
+- Added `lib/server/session-expiry.ts` and invoked it from Appointments, Doctor Queue, Dashboard, Billing, and Patient Details read routes.
+- The sweep marks missed appointments `no_show`, credits prepaid cash/converted unused bill items by bill item id, voids pure HMO/pending work, releases reservations, and closes stale outpatient visits through the existing patient-exit closeout rules.
+- `/appointments` now includes No-Show/Missed, Auto-Closed/Expired, Completed, Cancelled, and All status tabs with late check-in, reschedule, and cancel recovery actions.
+- `/patients/[id]` and `/doctor/queue` display no-show and auto-closed badges and recovery controls where applicable.
+- Late check-in and reschedule paths invalidate appointment caches and reset no-show metadata; linked visit and appointment statuses are synchronized in the API paths.
+- **Static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
+- No seed or live business mutation was run. Browser acceptance for the end-of-day sweep, balance credit, no-show, reschedule, late check-in, and expiry badges remains pending.

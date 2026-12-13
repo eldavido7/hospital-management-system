@@ -7,6 +7,7 @@ import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { writeAudit } from "@/lib/server/audit";
 import { createConsultationBillForVisit } from "@/lib/server/billing";
+import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const appointmentSchema = z.object({
   patientId: z.string().min(1),
@@ -30,6 +31,7 @@ export async function GET(request: Request) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "appointments");
+    await runStaleAppointmentAndVisitSweep();
     const timezone = await hospitalTimezone();
     const url = new URL(request.url);
     const patientId = url.searchParams.get("patientId");

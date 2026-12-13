@@ -76,6 +76,12 @@ export default function PatientDetailsPage() {
   const loadAppointments = useAppointmentStore(
     (state) => state.loadPatientAppointments,
   );
+  const checkInAppointment = useAppointmentStore(
+    (state) => state.checkInAppointment,
+  );
+  const cancelAppointment = useAppointmentStore(
+    (state) => state.cancelAppointment,
+  );
   const billingHistory = useBillingStore((state) => state.patientHistory);
   const billingLoading = useBillingStore((state) => state.isLoading);
   const billingError = useBillingStore((state) => state.error);
@@ -1373,6 +1379,44 @@ export default function PatientDetailsPage() {
                                   Scheduled
                                 </Badge>
                               </div>
+                              {(appointment.status === "no_show" ||
+                                appointment.status === "scheduled") && (
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                  {appointment.status === "no_show" && (
+                                    <Button
+                                      size="sm"
+                                      onClick={() =>
+                                        void checkInAppointment(appointment.id)
+                                      }
+                                    >
+                                      Late Check-In
+                                    </Button>
+                                  )}
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      router.push(
+                                        `/appointments?patientId=${appointment.patientId}&reschedule=${appointment.id}`,
+                                      )
+                                    }
+                                  >
+                                    Reschedule
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      void cancelAppointment(
+                                        appointment.id,
+                                        "Cancelled from patient record",
+                                      )
+                                    }
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              )}
                               {appointment.presentingComplaints && (
                                 <div className="mt-2">
                                   <p className="text-sm">
@@ -1444,8 +1488,12 @@ export default function PatientDetailsPage() {
                                       : "bg-red-50 text-red-800"
                                   }
                                 >
-                                  {appointment.status.charAt(0).toUpperCase() +
-                                    appointment.status.slice(1)}
+                                  {appointment.status === "no_show"
+                                    ? "No-Show"
+                                    : appointment.autoClosedReason
+                                      ? `Auto-Closed${appointment.autoClosedCreditedAmount ? ` (Credited ₦${appointment.autoClosedCreditedAmount.toLocaleString()})` : ""}`
+                                      : appointment.status.charAt(0).toUpperCase() +
+                                        appointment.status.slice(1)}
                                 </Badge>
                               </div>
                               {appointment.presentingComplaints && (

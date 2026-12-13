@@ -129,6 +129,7 @@ export function toClinicalVisitDto(visit: ClinicalVisitRecord) {
         }
       : undefined,
     cancellationReason: visit.cancellationReason ?? undefined,
+    autoClosedReason: visit.autoClosedReason ?? undefined,
     doctorReviewRequired: visit.doctorReviewRequired,
     authorizationReason: visit.authorizationReason ?? undefined,
     claimHandoffAt: visit.claimHandoffAt?.toISOString(),

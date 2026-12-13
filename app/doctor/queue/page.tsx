@@ -346,6 +346,11 @@ export default function DoctorQueuePage() {
                     <p className="mt-1 text-sm"><strong>Vitals:</strong> {activeVisit.vitals.bloodPressure || "Not recorded"} · {activeVisit.vitals.temperature || "—"} · {activeVisit.vitals.heartRate || "—"}</p>
                     <p className="mt-1 text-sm"><strong>Allergies:</strong> {Array.isArray(activeVisit.patient.allergies) ? activeVisit.patient.allergies.join(", ") || "None recorded" : "See patient record"}</p>
                     {activeVisit.authorizationReason ? <p className="mt-2 text-sm text-destructive"><strong>HMO response:</strong> {activeVisit.authorizationReason}</p> : null}
+                    {activeVisit.autoClosedReason && (
+                      <Badge variant="secondary" className="mt-2">
+                        Auto-Closed / Expired
+                      </Badge>
+                    )}
                   </section>
 
                   {activeVisit.assignmentChanges.length > 0 && (

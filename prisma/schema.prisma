@@ -41,6 +41,7 @@ enum PatientGender {
 
 enum AppointmentStatus {
   scheduled
+  no_show
   checked_in
   cancelled
   completed
@@ -473,6 +474,8 @@ model Appointment {
   createdById           String
   createdBy             StaffUser         @relation("AppointmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   checkedInAt           DateTime?
+  noShowAt               DateTime?
+  rescheduledFrom        String?
   cancelledAt           DateTime?
   cancellationReason    String?
   vaccinationDetails    Json?
@@ -503,6 +506,8 @@ model Visit {
   patientPayConsentBy            StaffUser?              @relation("VisitPatientPayConsentRecorder", fields: [patientPayConsentById], references: [id], onDelete: SetNull)
   patientPayConsentReason        String?
   cancellationReason             String?
+  autoClosedReason              String?
+  autoClosedCreditedAmount      Decimal? @db.Decimal(12, 2)
   patientPayResolutionKey        String?                 @unique
   patientPayResolutionSignature  String?
   patientExitAt                  DateTime?

@@ -1796,6 +1796,10 @@ export async function finalizeInpatientDischarge(
     await tx.bed.update({ where: { id: admission.bedId }, data: { status: "cleaning" } });
     if (admission.visitId) {
       await tx.visit.update({ where: { id: admission.visitId }, data: { status: "completed", completedAt: dischargedAt } });
+      await tx.appointment.updateMany({
+        where: { visit: { id: admission.visitId } },
+        data: { status: "completed" },
+      });
     }
     for (const treatmentOrder of admission.treatmentOrders) {
       if (treatmentOrder.status === "ordered") {
@@ -1934,6 +1938,10 @@ export async function cancelInpatientAdmission(
       await tx.visit.update({
         where: { id: admission.visitId },
         data: { status: "cancelled", cancellationReason: input.reason.trim() },
+      });
+      await tx.appointment.updateMany({
+        where: { visit: { id: admission.visitId } },
+        data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: input.reason.trim() },
       });
     }
     await writeAudit({

@@ -975,11 +975,20 @@ export default function AppointmentsPage() {
           value={activeTab}
           className="space-y-4"
         >
-          <TabsList>
+          <TabsList className="flex h-auto flex-wrap">
             <TabsTrigger value="immediate">Immediate Consultation</TabsTrigger>
             <TabsTrigger value="schedule">Schedule Appointment</TabsTrigger>
             <TabsTrigger value="today">Today's Appointments</TabsTrigger>
             <TabsTrigger value="upcoming">Upcoming Appointments</TabsTrigger>
+            <TabsTrigger value="no_show">
+              No-Show / Missed (
+              {appointments.filter((appointment) => appointment.status === "no_show").length}
+              )
+            </TabsTrigger>
+            <TabsTrigger value="expired">Auto-Closed / Expired</TabsTrigger>
+            <TabsTrigger value="completed">Completed</TabsTrigger>
+            <TabsTrigger value="cancelled">Cancelled</TabsTrigger>
+            <TabsTrigger value="all">All</TabsTrigger>
           </TabsList>
 
           <TabsContent value="immediate" className="space-y-4">
@@ -1634,6 +1643,49 @@ export default function AppointmentsPage() {
                 <PaginationControls page={todayPage} pageSize={appointmentPageSize} totalItems={todaysAppointments.length} onPageChange={setTodayPage} />
               </CardContent>
             </Card>
+          </TabsContent>
+          <TabsContent value="no_show" className="space-y-4">
+            <Card>
+              <CardHeader><CardTitle>No-Show / Missed</CardTitle><CardDescription>Prior scheduled appointments that never checked in.</CardDescription></CardHeader>
+              <CardContent className="space-y-3">
+                {appointments.filter((appointment) => appointment.status === "no_show").map((appointment) => (
+                  <div key={appointment.id} className="flex flex-wrap items-center justify-between gap-3 rounded border p-3">
+                    <div><strong>{appointment.patientName}</strong><p className="text-sm text-muted-foreground">{appointment.patientId} · {appointment.date} · {appointment.time}</p>{appointment.noShowAt && <Badge variant="destructive" className="mt-2">No-Show</Badge>}</div>
+                    <div className="flex gap-2">
+                      <Button size="sm" onClick={() => void handleCheckInAppointment(appointment.id)} disabled={pendingAppointmentActions[`check-in:${appointment.id}`]}>
+                        {pendingAppointmentActions[`check-in:${appointment.id}`] ? "Checking in..." : "Late Check-In"}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => { setSelectedPatient(appointment.patientId); setActiveTab("schedule"); }}>Reschedule</Button>
+                      <Button size="sm" variant="outline" onClick={() => void handleCancelAppointment(appointment.id)}>Cancel</Button>
+                    </div>
+                  </div>
+                ))}
+                {!appointments.some((appointment) => appointment.status === "no_show") && <p className="py-6 text-center text-muted-foreground">No missed appointments.</p>}
+              </CardContent>
+            </Card>
+          </TabsContent>
+          <TabsContent value="expired" className="space-y-4">
+            <Card>
+              <CardHeader><CardTitle>Auto-Closed / Expired</CardTitle><CardDescription>Prior visits closed by the end-of-day sweep.</CardDescription></CardHeader>
+              <CardContent className="space-y-3">
+                {appointments.filter((appointment) => appointment.autoClosedReason || (appointment.status === "cancelled" && appointment.visitStatus === "cancelled")).map((appointment) => (
+                  <div key={appointment.id} className="rounded border p-3">
+                    <strong>{appointment.patientName}</strong>
+                    <p className="text-sm text-muted-foreground">{appointment.patientId} · {appointment.date}</p>
+                    <Badge variant="secondary" className="mt-2">Auto-Closed{typeof appointment.autoClosedCreditedAmount === "number" ? ` (Credited ₦${appointment.autoClosedCreditedAmount.toLocaleString()})` : ""}</Badge>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          </TabsContent>
+          <TabsContent value="completed" className="space-y-4">
+            <Card><CardHeader><CardTitle>Completed Appointments</CardTitle></CardHeader><CardContent className="space-y-3">{appointments.filter((appointment) => appointment.status === "completed" || appointment.status === "In Progress").map((appointment) => <div key={appointment.id} className="rounded border p-3"><strong>{appointment.patientName}</strong><p className="text-sm text-muted-foreground">{appointment.patientId} · {appointment.date} · {appointment.status}</p></div>)}</CardContent></Card>
+          </TabsContent>
+          <TabsContent value="cancelled" className="space-y-4">
+            <Card><CardHeader><CardTitle>Cancelled Appointments</CardTitle></CardHeader><CardContent className="space-y-3">{appointments.filter((appointment) => appointment.status === "cancelled").map((appointment) => <div key={appointment.id} className="rounded border p-3"><strong>{appointment.patientName}</strong><p className="text-sm text-muted-foreground">{appointment.patientId} · {appointment.date} · {appointment.cancellationReason ?? "Cancelled"}</p></div>)}</CardContent></Card>
+          </TabsContent>
+          <TabsContent value="all" className="space-y-4">
+            <Card><CardHeader><CardTitle>All Appointments</CardTitle></CardHeader><CardContent className="space-y-3">{appointments.map((appointment) => <div key={appointment.id} className="rounded border p-3"><strong>{appointment.patientName}</strong><p className="text-sm text-muted-foreground">{appointment.patientId} · {appointment.date} · {appointment.status}</p></div>)}</CardContent></Card>
           </TabsContent>
 
           <TabsContent value="upcoming" className="space-y-4">

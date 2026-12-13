@@ -42,6 +42,7 @@ export type ClinicalVisit = {
     reason: string;
   };
   cancellationReason?: string;
+  autoClosedReason?: string;
   doctorReviewRequired: boolean;
   authorizationReason?: string;
   claimHandoffAt?: string;

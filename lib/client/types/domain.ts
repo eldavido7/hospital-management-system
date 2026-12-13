@@ -88,6 +88,11 @@ export interface Patient {
     vitals: Record<string, string>;
     presentingComplaints?: string;
     historyOfComplaints?: string;
+    noShowAt?: string;
+    rescheduledFrom?: string;
+    cancellationReason?: string;
+    autoClosedReason?: string;
+    autoClosedCreditedAmount?: number;
     notes?: string;
     workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
     doctorReviewRequired?: boolean;
@@ -167,7 +172,7 @@ export interface Appointment {
   date: string;
   time: string;
   type: string;
-  status: "scheduled" | "checked_in" | "cancelled" | "completed" | "In Progress";
+  status: "scheduled" | "no_show" | "checked_in" | "cancelled" | "completed" | "In Progress";
   doctor?: string;
   doctorId?: string;
   consultationType?: string;
@@ -181,6 +186,11 @@ export interface Appointment {
   visitPharmacyOrderStatuses?: string[];
   visitPrescriptionWaitingForPharmacy?: boolean;
   vaccinationDetails?: unknown;
+  noShowAt?: string;
+  rescheduledFrom?: string;
+  cancellationReason?: string;
+  autoClosedReason?: string;
+  autoClosedCreditedAmount?: number;
   createdAt?: string;
   updatedAt?: string;
 }

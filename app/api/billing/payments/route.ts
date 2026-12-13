@@ -6,11 +6,13 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { billInclude, toBillDto } from "@/lib/server/billing";
 import { parseHospitalDateTime } from "@/lib/server/appointments";
+import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 export async function GET(request: Request) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "billing");
+    await runStaleAppointmentAndVisitSweep();
     const url = new URL(request.url);
     const page = Math.max(1, Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1);
     const pageSize = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get("pageSize") ?? "25", 10) || 25));

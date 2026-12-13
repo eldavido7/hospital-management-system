@@ -4,11 +4,13 @@ import { handleApiError } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, hospitalLocalDate, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
+import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 export async function GET() {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "dashboard");
+    await runStaleAppointmentAndVisitSweep();
     const settings = await prisma.hospitalSettings.findUnique({ where: { id: "default" }, select: { timezone: true } });
     const timezone = settings?.timezone || "Africa/Lagos";
     const today = hospitalLocalDate(new Date(), timezone);

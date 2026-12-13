@@ -41,26 +41,57 @@ export async function PATCH(request: Request, context: Context) {
 
     let appointment;
     if (input.action === "check_in") {
-      if (existing.status !== "scheduled") throw new ApiError(409, "Only scheduled appointments can be checked in.", "INVALID_APPOINTMENT_STATE");
-      if (hospitalLocalDate(existing.scheduledAt, timezone) !== hospitalLocalDate(new Date(), timezone)) {
-        throw new ApiError(409, "This appointment can only be checked in on its scheduled date.", "APPOINTMENT_NOT_TODAY");
-      }
+      if (!["scheduled", "no_show"].includes(existing.status)) throw new ApiError(409, "Only scheduled or no-show appointments can be checked in.", "INVALID_APPOINTMENT_STATE");
       appointment = await prisma.$transaction(async (tx) => {
-        await tx.appointment.update({ where: { id: existing.id }, data: { status: "checked_in", checkedInAt: new Date() } });
-        const visit = await tx.visit.create({
+        const today = hospitalLocalDate(new Date(), timezone);
+        const todayAtMorning = parseHospitalDateTime(today, "12:00 AM", timezone);
+        await tx.appointment.update({
+          where: { id: existing.id },
           data: {
-            visitNumber: newVisitNumber(),
-            patientId: existing.patientId,
-            appointmentId: existing.id,
-            paymentMode: existing.patient.patientType,
-            status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
-            doctorId: existing.doctorId,
-            type: existing.consultationType || existing.type,
-            presentingComplaints: existing.presentingComplaints,
-            historyOfComplaints: existing.historyOfComplaints,
-            notes: existing.notes,
+            status: "checked_in",
+            checkedInAt: new Date(),
+            scheduledAt: existing.status === "no_show" ? todayAtMorning : existing.scheduledAt,
+            noShowAt: null,
           },
         });
+        let visit = existing.visit
+          ? await tx.visit.findUnique({ where: { id: existing.visit.id } })
+          : null;
+        if (visit) {
+          visit = await tx.visit.update({
+            where: { id: visit.id },
+            data: {
+              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
+              paymentMode: existing.patient.patientType,
+              autoClosedReason: null,
+              cancellationReason: null,
+              completedAt: null,
+              checkedInAt: new Date(),
+              doctorReviewRequired: true,
+            },
+          });
+        } else {
+          visit = await tx.visit.create({
+            data: {
+              visitNumber: newVisitNumber(),
+              patientId: existing.patientId,
+              appointmentId: existing.id,
+              paymentMode: existing.patient.patientType,
+              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
+              doctorId: existing.doctorId,
+              type: existing.consultationType || existing.type,
+              presentingComplaints: existing.presentingComplaints,
+              historyOfComplaints: existing.historyOfComplaints,
+              notes: existing.notes,
+            },
+          });
+        }
+        if (existing.visit) {
+          await tx.bill.updateMany({
+            where: { visitId: visit.id, type: "consultation" },
+            data: { sourceKey: null },
+          });
+        }
         if (existing.patient.patientType === "cash") await createConsultationBillForVisit(tx, visit.id, actor.id);
         await writeAudit({ actorId: actor.id, action: "appointment.checked_in", entityType: "appointment", entityId: existing.id, metadata: { appointmentNumber, patientNumber: existing.patient.patientNumber } }, tx);
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
@@ -88,7 +119,7 @@ export async function PATCH(request: Request, context: Context) {
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
       });
     } else {
-      if (existing.status !== "scheduled") throw new ApiError(409, "Only scheduled appointments can be edited.", "INVALID_APPOINTMENT_STATE");
+      if (!["scheduled", "no_show"].includes(existing.status)) throw new ApiError(409, "Only scheduled or no-show appointments can be edited.", "INVALID_APPOINTMENT_STATE");
       if ((input.date && !input.time) || (!input.date && input.time)) throw new ApiError(400, "Both date and time are required when rescheduling.", "INVALID_APPOINTMENT_TIME");
       let scheduledAt: Date | undefined;
       try {
@@ -116,6 +147,9 @@ export async function PATCH(request: Request, context: Context) {
           where: { id: existing.id },
           data: {
             scheduledAt,
+            status: "scheduled",
+            noShowAt: null,
+            rescheduledFrom: existing.appointmentNumber,
             patientId,
             type: input.type,
             consultationType: input.consultationType,
