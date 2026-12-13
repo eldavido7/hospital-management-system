@@ -293,7 +293,7 @@ Completed modules use authenticated Next.js Route Handlers and Neon/Postgres thr
    npm install
    ```
 
-3. Configure `DATABASE_URL` and `SESSION_SECRET` in your local `.env` file. `DATABASE_URL` should be the Neon pooled URL. The Prisma CLI derives the direct host from the same URL for `prisma db push`, so a separate `DIRECT_URL` is not needed.
+3. Configure `DATABASE_URL`, `SESSION_SECRET`, and `HOSPITAL_TIMEZONE` in your local `.env` file. `DATABASE_URL` should be the Neon pooled URL (the Prisma CLI derives the direct host from the same URL for `prisma db push`, so a separate `DIRECT_URL` is not needed), and `SESSION_SECRET` must be at least 32 bytes. Set `HOSPITAL_TIMEZONE` to an IANA timezone string (e.g., `HOSPITAL_TIMEZONE="Africa/Lagos"`) so `npm run db:seed` initializes hospital settings and date calculations in your local timezone (defaults to `Africa/Lagos` if omitted).
 4. Prepare the database and demo records:
    ```bash
    npm run db:generate
