@@ -420,3 +420,9 @@ The remaining routes already mount through the Zustand stores; mutation invalida
 - Late check-in and reschedule paths invalidate appointment caches and reset no-show metadata; linked visit and appointment statuses are synchronized in the API paths.
 - **Static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
 - No seed or live business mutation was run. Browser acceptance for the end-of-day sweep, balance credit, no-show, reschedule, late check-in, and expiry badges remains pending.
+
+### Dashboard queue raw SQL column-name correction
+
+- Fixed row-lock queries used by the dashboard-triggered stale-session sweep and bill cancellation. Prisma maps these tables to snake_case names, while their unmapped scalar columns remain camelCase (`visitId`, `billId`); the raw SQL had incorrectly used snake_case column names.
+- Audited all `$queryRaw`/`$executeRaw` calls. Remaining locks use `id` or PostgreSQL advisory-lock functions; no other raw foreign-key column names were found.
+- Confirmed the corrected `visitId` and `billId` columns exist in the connected database. `npx.cmd tsc --noEmit` and `git diff --check` pass. `npm.cmd run db:push` reported that the database was already in sync; no data or schema changes were made.

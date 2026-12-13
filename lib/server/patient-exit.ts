@@ -260,9 +260,9 @@ export async function closeVisitForPatientExit(
     });
     if (!initial) throw new ApiError(404, "Visit not found.", "VISIT_NOT_FOUND");
     await tx.$queryRaw`SELECT "id" FROM "visits" WHERE "id" = ${initial.id} FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "bills" WHERE "visit_id" = ${initial.id} ORDER BY "id" FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "lab_requests" WHERE "visit_id" = ${initial.id} ORDER BY "id" FOR UPDATE`;
-    await tx.$queryRaw`SELECT "id" FROM "medication_orders" WHERE "visit_id" = ${initial.id} ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "bills" WHERE "visitId" = ${initial.id} ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "lab_requests" WHERE "visitId" = ${initial.id} ORDER BY "id" FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "medication_orders" WHERE "visitId" = ${initial.id} ORDER BY "id" FOR UPDATE`;
 
     const visit = await tx.visit.findUniqueOrThrow({
       where: { id: initial.id },

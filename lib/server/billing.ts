@@ -732,11 +732,11 @@ export async function cancelBillInTransaction(
   }
   await tx.$queryRaw`SELECT "id" FROM "bills" WHERE "id" = ${foundBill.id} FOR UPDATE`;
   if (foundBill.type === "laboratory") {
-    await tx.$queryRaw`SELECT "id" FROM "lab_requests" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "lab_requests" WHERE "billId" = ${foundBill.id} FOR UPDATE`;
   } else if (foundBill.type === "pharmacy") {
-    await tx.$queryRaw`SELECT "id" FROM "medication_orders" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "medication_orders" WHERE "billId" = ${foundBill.id} FOR UPDATE`;
   } else if (foundBill.type === "vaccination") {
-    await tx.$queryRaw`SELECT "id" FROM "vaccination_orders" WHERE "bill_id" = ${foundBill.id} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "vaccination_orders" WHERE "billId" = ${foundBill.id} FOR UPDATE`;
   }
   const bill = await tx.bill.findUnique({ where: { id: foundBill.id }, include: billInclude });
   if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");
