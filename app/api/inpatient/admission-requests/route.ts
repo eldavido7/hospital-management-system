@@ -12,6 +12,12 @@ const requestSchema = z.object({
   recommendedWardType: z.string().trim().max(100).optional(),
   provisionalDiagnosis: z.string().trim().min(1).max(5000),
   clinicalNotes: z.string().trim().max(5000).optional(),
+  encounterDocumentation: z.object({
+    diagnosis: z.string().trim().max(5000),
+    physicalExamination: z.string().trim().max(5000),
+    notes: z.string().trim().max(5000),
+    treatmentPlan: z.string().trim().max(5000),
+  }).optional(),
   urgency: z.enum(["routine", "emergency"]),
   idempotencyKey: z.uuid(),
 });

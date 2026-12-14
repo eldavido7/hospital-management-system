@@ -11,6 +11,8 @@ This project is a comprehensive Hospital Management System designed to streamlin
 
 - **Appointment Scheduling**:
   - Schedule and manage general consultations and procedures.
+  - Configure 14 appointment/consultation types with fees, departments, routing targets, and emergency payment bypass rules.
+  - Doctors check in to configurable day, night, 24-hour, or open-ended on-call duty; same-day routing respects duty and queue availability.
   - Vaccinations use the dedicated `/vaccinations/schedule` workflow with eligibility, review, payment/HMO authorization, and administration.
   - View and manage daily and upcoming appointments.
   - Check-in patients and manage doctor queues.
@@ -294,13 +296,13 @@ Completed modules use authenticated Next.js Route Handlers and Neon/Postgres thr
    ```
 
 3. Configure `DATABASE_URL`, `SESSION_SECRET`, and `HOSPITAL_TIMEZONE` in your local `.env` file. `DATABASE_URL` should be the Neon pooled URL (the Prisma CLI derives the direct host from the same URL for `prisma db push`, so a separate `DIRECT_URL` is not needed), and `SESSION_SECRET` must be at least 32 bytes. Set `HOSPITAL_TIMEZONE` to an IANA timezone string (e.g., `HOSPITAL_TIMEZONE="Africa/Lagos"`) so `npm run db:seed` initializes hospital settings and date calculations in your local timezone (defaults to `Africa/Lagos` if omitted).
-4. Prepare the database and demo records:
+4. Prepare the database and (only on an empty development database) demo records:
    ```bash
    npm run db:generate
    npm run db:push
    npm run db:seed
    ```
-   This project intentionally uses `prisma generate` and `prisma db push`; do not use Prisma Migrate.
+   `db:seed` is destructive: it clears existing application records before inserting demo data and requires `ALLOW_DEMO_SEED=true`. Do not run it against a database containing hospital records. This project intentionally uses `prisma generate` and `prisma db push`; do not use Prisma Migrate.
 5. **Run the development server**:
 
    ```bash

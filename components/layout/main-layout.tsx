@@ -17,6 +17,7 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isMobile = useMobile();
   const [sidebarOpen, setSidebarOpen] = useState(!isMobile);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const accessDenied =
     isAuthenticated && user && !canAccessRoute(pathname, user.role);
 
@@ -29,6 +30,15 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     setSidebarOpen(!isMobile);
   }, [isMobile]);
+
+  useEffect(() => {
+    setSidebarCollapsed(window.localStorage.getItem("hms-sidebar-collapsed") === "true");
+  }, []);
+
+  const updateSidebarCollapsed = (collapsed: boolean) => {
+    setSidebarCollapsed(collapsed);
+    window.localStorage.setItem("hms-sidebar-collapsed", String(collapsed));
+  };
 
   if (isLoading) {
     return (
@@ -61,9 +71,9 @@ export function MainLayout({ children }: { children: React.ReactNode }) {
   // Always render the layout when authenticated, regardless of the page
   return (
     <div className="flex h-screen bg-background">
-      <Sidebar open={sidebarOpen} setOpen={setSidebarOpen} />
+      <Sidebar open={sidebarOpen} setOpen={setSidebarOpen} collapsed={sidebarCollapsed} />
       <div className="flex-1 flex flex-col overflow-hidden">
-        <Header sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
+        <Header sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} sidebarCollapsed={sidebarCollapsed} setSidebarCollapsed={updateSidebarCollapsed} />
         <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 bg-background">
           {children}
         </main>

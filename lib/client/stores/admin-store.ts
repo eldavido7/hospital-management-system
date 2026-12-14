@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import type { HospitalSettings, HMOProvider, Staff, Department } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
+import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 export interface ManagedStaff extends Staff {
   departmentId?: string;
@@ -34,7 +35,7 @@ type AdminStore = {
     address?: string;
     departmentId?: string;
   }) => Promise<ManagedStaff>;
-  updateStaff: (staff: ManagedStaff) => Promise<void>;
+  updateStaff: (staff: ManagedStaff, newPassword?: string) => Promise<void>;
   addHMOProvider: (provider: Omit<HMOProvider, "id" | "isActive">) => Promise<void>;
   updateHMOProvider: (provider: HMOProvider) => Promise<void>;
   addDepartment: (department: Omit<ManagedDepartment, "id">) => Promise<void>;
@@ -141,7 +142,7 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
     return result.staff;
   },
 
-  updateStaff: async (staff) => {
+  updateStaff: async (staff, newPassword) => {
     await ensureAdminDataLoaded(get);
     const generation = adminCacheGeneration;
     const result = await apiRequest<{ staff: ManagedStaff }>(`/api/admin/staff/${encodeURIComponent(staff.id)}`, {
@@ -154,11 +155,13 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
         address: staff.address,
         departmentId: staff.departmentId ?? get().departments.find((item) => item.name === staff.department)?.id ?? null,
         status: staff.status,
+        ...(newPassword ? { newPassword } : {}),
       }),
     });
     if (generation === adminCacheGeneration) {
       set({ staff: get().staff.map((item) => (item.id === staff.id ? result.staff : item)) });
     }
+    void useAppointmentStore.getState().loadOptions(true).catch(() => undefined);
   },
 
   addHMOProvider: async (provider) => {
@@ -192,6 +195,8 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
       method: "POST",
       body: JSON.stringify({
         name: department.name,
+        code: department.code ?? null,
+        description: department.description ?? null,
         isActive: department.isActive,
         headStaffCode: department.headStaffCode ?? "",
       }),
@@ -199,6 +204,7 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
     if (generation === adminCacheGeneration) {
       set({ departments: [...get().departments, result.department].sort((a, b) => a.name.localeCompare(b.name)) });
     }
+    void useAppointmentStore.getState().loadOptions(true).catch(() => undefined);
   },
 
   updateDepartment: async (department) => {
@@ -208,6 +214,8 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
       method: "PATCH",
       body: JSON.stringify({
         name: department.name,
+        code: department.code ?? null,
+        description: department.description ?? null,
         isActive: department.isActive,
         headStaffCode: department.headStaffCode ?? "",
       }),
@@ -215,6 +223,7 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
     if (generation === adminCacheGeneration) {
       set({ departments: get().departments.map((item) => (item.id === department.id ? result.department : item)) });
     }
+    void useAppointmentStore.getState().loadOptions(true).catch(() => undefined);
   },
 
   updateHospitalSettings: async (settings) => {
@@ -225,5 +234,6 @@ export const useAdminStore = create<AdminStore>((set, get) => ({
       body: JSON.stringify(settings),
     });
     if (generation === adminCacheGeneration) set({ hospitalSettings: result.hospitalSettings });
+    void useAppointmentStore.getState().loadOptions(true).catch(() => undefined);
   },
 }));

@@ -9,6 +9,8 @@ import { writeAudit } from "@/lib/server/audit";
 const updateSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
+    code: z.string().trim().max(40).optional().nullable(),
+    description: z.string().trim().max(1000).optional().nullable(),
     isActive: z.boolean().optional(),
     headStaffCode: z.string().optional().nullable(),
   })
@@ -38,7 +40,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
 
       const updated = await tx.department.update({
         where: { id },
-        data: { name: input.name, isActive: input.isActive, headStaffId },
+        data: { name: input.name, code: input.code, description: input.description, isActive: input.isActive, headStaffId },
         include: { head: { select: { staffCode: true, name: true } } },
       });
       await writeAudit(
@@ -58,6 +60,8 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       department: {
         id: department.id,
         name: department.name,
+        code: department.code,
+        description: department.description,
         isActive: department.isActive,
         head: department.head?.name ?? "",
         headStaffCode: department.head?.staffCode ?? "",

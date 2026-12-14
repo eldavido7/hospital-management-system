@@ -5,13 +5,13 @@ import type { Appointment, Staff, HospitalSettings } from "@/lib/client/types/do
 export type { Appointment } from "@/lib/client/types/domain";
 import { apiRequest } from "@/lib/client/api/request";
 
-type AppointmentDraft = Omit<Appointment, "id" | "patientName" | "status"> & { walkIn?: boolean };
+type AppointmentDraft = Omit<Appointment, "id" | "patientName" | "status"> & { walkIn?: boolean; includeStandbyOverride?: boolean; departmentId?: string };
 type AppointmentStore = {
   appointments: Appointment[];
   dashboardQueue: Appointment[];
   dashboardQueueLoaded: boolean;
   patientAppointments: Record<string, Appointment[]>;
-  options: { doctors: Staff[]; settings: HospitalSettings } | null;
+  options: { doctors: Staff[]; departments: Array<{ id: string; name: string }>; settings: HospitalSettings } | null;
   isLoading: boolean;
   isLoaded: boolean;
   hasLoaded: boolean;
@@ -36,7 +36,7 @@ const patientAppointmentRequests = new Map<string, Promise<Appointment[]>>();
 const patientAppointmentGeneration = new Map<string, number>();
 let optionsLoadRequest: Promise<void> | null = null;
 let cacheGeneration = 0;
-const emptyState = { appointments: [] as Appointment[], dashboardQueue: [] as Appointment[], dashboardQueueLoaded: false, patientAppointments: {} as Record<string, Appointment[]>, options: null as { doctors: Staff[]; settings: HospitalSettings } | null, isLoading: false, isLoaded: false, hasLoaded: false, lastQueryKey: null as string | null, error: null as string | null };
+const emptyState = { appointments: [] as Appointment[], dashboardQueue: [] as Appointment[], dashboardQueueLoaded: false, patientAppointments: {} as Record<string, Appointment[]>, options: null as { doctors: Staff[]; departments: Array<{ id: string; name: string }>; settings: HospitalSettings } | null, isLoading: false, isLoaded: false, hasLoaded: false, lastQueryKey: null as string | null, error: null as string | null };
 
 function replaceAppointment(appointments: Appointment[], appointment: Appointment) {
   return [appointment, ...appointments.filter((item) => item.id !== appointment.id)].sort((a, b) => {
@@ -74,7 +74,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
     let request!: Promise<void>;
     request = (async () => {
       try {
-        const options = await apiRequest<{ doctors: Staff[]; settings: HospitalSettings }>("/api/appointments/options");
+        const options = await apiRequest<{ doctors: Staff[]; departments: Array<{ id: string; name: string }>; settings: HospitalSettings }>("/api/appointments/options");
         if (generation === cacheGeneration) set({ options });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unable to load appointment options.";
@@ -190,6 +190,7 @@ export const useAppointmentStore = create<AppointmentStore>((set, get) => ({
         time: appointment.time,
         type: appointment.type,
         consultationType: appointment.consultationType,
+        preferredShiftCode: appointment.preferredShiftCode,
         doctorId: appointment.doctorId,
         notes: appointment.notes,
         presentingComplaints: appointment.presentingComplaints,

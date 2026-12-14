@@ -36,8 +36,12 @@ export default function HMOPage() {
   const pageSize = 5;
 
   useEffect(() => {
-    void loadAuthorizations().catch(() => undefined);
-  }, [loadAuthorizations]);
+    let active = true;
+    void loadAuthorizations().catch((loadError) => {
+      if (active) toast({ title: "Unable to load authorizations", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
+    });
+    return () => { active = false; };
+  }, [loadAuthorizations, toast]);
 
   const query = debouncedSearch.trim().toLowerCase();
   const filteredVisits = useMemo(() => visits.filter((visit) =>
@@ -105,11 +109,11 @@ export default function HMOPage() {
           <Input className="pl-8" value={search} onChange={(event) => { setSearch(event.target.value); setVisitPage(1); setLabPage(1); }} placeholder="Search patient, encounter, or request" />
         </div>
 
-        {isLoading && !isLoaded ? <p className="text-sm text-muted-foreground">Loading authorization queue…</p> : null}
+        {isLoading && !isLoaded ? <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading authorization queue…</div> : null}
         {error ? (
           <div className="space-y-2 text-sm text-destructive">
             <p>{error}</p>
-            <Button variant="outline" disabled={isLoading} onClick={() => void loadAuthorizations(true).catch(() => undefined)}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
+            <Button variant="outline" disabled={isLoading} onClick={() => void loadAuthorizations(true).catch((loadError) => toast({ title: "Unable to refresh authorizations", description: loadError instanceof Error ? loadError.message : "Please retry.", variant: "destructive" }))}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
           </div>
         ) : null}
 

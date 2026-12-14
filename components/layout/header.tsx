@@ -12,15 +12,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { Menu, Moon, Sun, User } from "lucide-react";
+import { Menu, Moon, PanelLeftClose, PanelLeftOpen, Sun, User } from "lucide-react";
 import { useTheme } from "next-themes";
 
 interface HeaderProps {
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (collapsed: boolean) => void;
 }
 
-export function Header({ sidebarOpen, setSidebarOpen }: HeaderProps) {
+export function Header({ sidebarOpen, setSidebarOpen, sidebarCollapsed, setSidebarCollapsed }: HeaderProps) {
   const { user, logout } = useAuth();
   const router = useRouter();
   const { theme, setTheme } = useTheme();
@@ -45,15 +47,16 @@ export function Header({ sidebarOpen, setSidebarOpen }: HeaderProps) {
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => setSidebarOpen(!sidebarOpen)}
+            onClick={() => {
+              if (window.innerWidth >= 1024) setSidebarCollapsed(!sidebarCollapsed);
+              else setSidebarOpen(!sidebarOpen);
+            }}
             className="mr-2"
-            aria-label="Toggle sidebar"
+            aria-label="Toggle navigation"
           >
-            <Menu className="h-5 w-5" />
+            <span className="hidden lg:block">{sidebarCollapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}</span>
+            <Menu className="h-5 w-5 lg:hidden" />
           </Button>
-          <h1 className="text-xl font-semibold text-foreground hidden md:block">
-            Hospital Management System
-          </h1>
         </div>
 
         <div className="flex items-center space-x-2">

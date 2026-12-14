@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowLeft, Loader2, Search, X } from "lucide-react";
 import AdmitPatientDialog from "@/components/admit-patient-dialog";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -151,10 +152,8 @@ export default function InpatientPatients() {
           )}
         </div>
 
-        {isLoading && !isLoaded && (
-          <p className="text-sm text-muted-foreground">
-            Loading admitted patients...
-          </p>
+        {!isLoaded && !error && (
+          <PageLoading label="Loading admitted patients..." />
         )}
 
         <Tabs

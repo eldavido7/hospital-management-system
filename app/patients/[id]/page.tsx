@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
+import { PatientCareStatusBadge } from "@/components/patient-care-status-badge";
 import {
   ArrowLeft,
   Calendar,
@@ -419,6 +420,8 @@ export default function PatientDetailsPage() {
         label: "Completed",
         className: "bg-green-50 text-green-800",
       },
+      admission_pending: { label: "Admission Pending", className: "bg-amber-50 text-amber-900" },
+      admitted: { label: "Admitted", className: "bg-emerald-50 text-emerald-900" },
       cancelled: { label: "Cancelled", className: "bg-gray-50 text-gray-700" },
     };
     return visit.workflowStatus
@@ -451,6 +454,7 @@ export default function PatientDetailsPage() {
               <div className="flex justify-between items-start">
                 <div>
                   <CardTitle className="text-2xl">{formattedName}</CardTitle>
+                  <PatientCareStatusBadge status={patient.careStatus} />
                   <CardDescription>
                     {patient.age} years, {patient.gender} • ID: {patient.id}
                   </CardDescription>

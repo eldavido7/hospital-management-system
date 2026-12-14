@@ -35,6 +35,7 @@ export default function EditConsultationPage() {
   const billId = typeof params.billid === "string" ? params.billid : "";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedDoctor, setSelectedDoctor] = useState("");
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
   const [consultationType, setConsultationType] = useState("");
   const [originalPrice, setOriginalPrice] = useState(0);
   const [newPrice, setNewPrice] = useState(0);
@@ -49,13 +50,14 @@ export default function EditConsultationPage() {
   const loadConsultationContext = useBillingStore((state) => state.loadConsultationContext);
   const changeConsultation = useBillingStore((state) => state.changeConsultation);
   const activeDoctors = options?.doctors.filter((doctor) => doctor.status === "active") ?? [];
-  const consultationTypes = options?.settings.consultationTypes ?? [
-    { value: "initial", label: "Initial Consultation" },
-    { value: "follow_up", label: "Follow-up Consultation" },
-    { value: "specialist", label: "Specialist Consultation" },
-    { value: "emergency", label: "Emergency Consultation" },
-  ];
-  const getDoctorFee = (doctorId: string) => {
+  const departments = options?.departments ?? [];
+  const consultationTypes = options?.settings.appointmentTypes?.filter((type) => type.active && type.routingTarget === "doctor") ?? [];
+  const selectedTypeConfig = consultationTypes.find((type) => type.value === consultationType);
+  const codeForDepartment = (name: string) => name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const doctorsInDepartment = activeDoctors.filter((doctor) => !selectedDepartmentId || doctor.departmentId === selectedDepartmentId);
+  const getDoctorFee = (doctorId: string, typeCode: string) => {
+    const configuredFee = options?.settings.appointmentTypes?.find((type) => type.value === typeCode && type.active)?.defaultFee;
+    if (configuredFee !== undefined) return configuredFee;
     const doctor = activeDoctors.find((item) => item.id === doctorId);
     const department = doctor?.department?.toLowerCase();
     if (department === "pediatrics") return options?.settings.pediatricsFee ?? 0;
@@ -71,9 +73,11 @@ export default function EditConsultationPage() {
       const [, context] = await Promise.all([loadOptions(refresh), loadConsultationContext(billId, refresh)]);
       if (context.bill.type !== "consultation") throw new Error("Only consultation bills can be edited.");
       if (context.bill.status === "paid" || context.paidTotal > 0) { router.replace(`/appointments/upgrade-consultation/${billId}`); return; }
-      const doctor = options?.doctors.find((item) => item.id === context.appointment.doctorId);
+      const loadedOptions = useAppointmentStore.getState().options;
+      const doctor = loadedOptions?.doctors.find((item) => item.id === context.appointment.doctorId);
       const type = context.appointment.consultationType || "initial";
       setSelectedDoctor(context.appointment.doctorId ?? "");
+      setSelectedDepartmentId(doctor?.departmentId ?? "");
       setConsultationType(type);
       setDoctorName(context.appointment.doctor || doctor?.name || "Unknown");
       setConsultationTypeLabel(consultationTypes.find((item) => item.value === type)?.label || type);
@@ -88,7 +92,14 @@ export default function EditConsultationPage() {
   };
 
   useEffect(() => { void loadData(); }, [billId]);
-  useEffect(() => { if (selectedDoctor && options) setNewPrice(getDoctorFee(selectedDoctor)); }, [selectedDoctor, options]);
+  useEffect(() => { if (selectedDoctor && options) setNewPrice(getDoctorFee(selectedDoctor, consultationType)); }, [selectedDoctor, consultationType, options]);
+  useEffect(() => {
+    if (!selectedDepartmentId && selectedTypeConfig?.defaultDepartmentCode) {
+      const defaultDepartment = departments.find((department) => codeForDepartment(department.name) === selectedTypeConfig.defaultDepartmentCode);
+      if (defaultDepartment) setSelectedDepartmentId(defaultDepartment.id);
+    }
+  }, [consultationType, selectedTypeConfig?.defaultDepartmentCode, departments]);
+  useEffect(() => { if (doctorsInDepartment.length === 1) setSelectedDoctor(doctorsInDepartment[0].id); }, [selectedDepartmentId, consultationType]);
 
   const handleSaveChanges = async () => {
     if (!selectedDoctor || !consultationType || !canEdit) return;
@@ -159,17 +170,25 @@ export default function EditConsultationPage() {
             </div>
 
             <div className="space-y-2">
+              <Label htmlFor="department">Department</Label>
+              <Select value={selectedDepartmentId} onValueChange={(value) => { setSelectedDepartmentId(value); setSelectedDoctor(""); }} disabled={!canEdit || isSubmitting}>
+                <SelectTrigger id="department"><SelectValue placeholder="Select department" /></SelectTrigger>
+                <SelectContent>{departments.map((department) => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
               <Label htmlFor="doctor">Doctor</Label>
               <Select
                 value={selectedDoctor}
-                onValueChange={setSelectedDoctor}
+                onValueChange={(value) => { setSelectedDoctor(value); setSelectedDepartmentId(activeDoctors.find((doctor) => doctor.id === value)?.departmentId ?? ""); }}
                 disabled={!canEdit || isSubmitting}
               >
                 <SelectTrigger id="doctor">
                   <SelectValue placeholder="Select doctor" />
                 </SelectTrigger>
                 <SelectContent>
-                  {activeDoctors.map((doctor) => (
+                  {doctorsInDepartment.map((doctor) => (
                     <SelectItem key={doctor.id} value={doctor.id}>
                       {doctor.name}{" "}
                       {doctor.department ? `(${doctor.department})` : ""}
@@ -183,7 +202,7 @@ export default function EditConsultationPage() {
               <Label htmlFor="consultationType">Consultation Type</Label>
               <Select
                 value={consultationType}
-                onValueChange={setConsultationType}
+                onValueChange={(value) => { setConsultationType(value); setSelectedDoctor(""); const config = consultationTypes.find((type) => type.value === value); const department = departments.find((item) => codeForDepartment(item.name) === config?.defaultDepartmentCode); setSelectedDepartmentId(department?.id ?? ""); }}
                 disabled={!canEdit || isSubmitting}
               >
                 <SelectTrigger id="consultationType">
@@ -192,7 +211,7 @@ export default function EditConsultationPage() {
                 <SelectContent>
                   {consultationTypes.map((type) => (
                     <SelectItem key={type.value} value={type.value}>
-                      {type.label}
+                      {type.label} (₦{type.defaultFee.toLocaleString()})
                     </SelectItem>
                   ))}
                 </SelectContent>

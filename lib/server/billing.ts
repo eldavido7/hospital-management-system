@@ -9,6 +9,7 @@ import { releaseReservations } from "@/lib/server/inventory";
 import { prisma } from "@/lib/server/prisma";
 import { appointmentInclude, toAppointmentDto } from "@/lib/server/appointments";
 import { completeVisitAfterPharmacyClearance } from "@/lib/server/visit-workflow";
+import { normalizeAppointmentTypes } from "@/lib/shared/hospital-config";
 
 type DbWriter = PrismaTypes.TransactionClient;
 
@@ -202,6 +203,7 @@ export async function createConsultationBillForVisit(
   tx: DbWriter,
   visitId: string,
   actorId: string,
+  feeOverride?: number,
 ) {
   const visit = await tx.visit.findUnique({
     where: { id: visitId },
@@ -230,7 +232,7 @@ export async function createConsultationBillForVisit(
     : ["cardiology", "orthopedics", "obstetrics & gynecology", "ophthalmology"].includes(department ?? "")
       ? settings.specialistFee
       : settings.generalMedicineFee;
-  const amount = money(fee);
+  const amount = money(feeOverride === undefined ? fee : new Prisma.Decimal(feeOverride));
   const billNumber = await nextBillNumber(tx);
   const label = visit.doctor?.name ? `Consultation with ${visit.doctor.name}` : "Consultation Fee";
 
@@ -264,7 +266,7 @@ export async function createConsultationBillForVisit(
   return bill;
 }
 
-async function consultationPrice(tx: DbWriter, staffCode: string) {
+async function consultationPrice(tx: DbWriter, staffCode: string, consultationType?: string) {
   const doctor = await tx.staffUser.findFirst({
     where: { staffCode, role: "doctor", status: "active" },
     include: { department: { select: { name: true } } },
@@ -272,8 +274,15 @@ async function consultationPrice(tx: DbWriter, staffCode: string) {
   if (!doctor) throw new ApiError(400, "Select an active doctor.", "INVALID_DOCTOR");
   const settings = await tx.hospitalSettings.findUnique({ where: { id: "default" } });
   if (!settings) throw new ApiError(500, "Hospital pricing settings are unavailable.", "HOSPITAL_SETTINGS_MISSING");
+  const configuredType = consultationType ? normalizeAppointmentTypes(settings.appointmentTypes).find((item) => item.value === consultationType && item.active) : undefined;
+  if (consultationType && !configuredType) throw new ApiError(400, "Select an active appointment type.", "INVALID_APPOINTMENT_TYPE");
+  if (configuredType && configuredType.routingTarget !== "doctor") throw new ApiError(400, "This appointment type is not routed to a doctor.", "INVALID_DOCTOR_APPOINTMENT_TYPE");
+  if (configuredType?.defaultDepartmentCode) {
+    const departmentCode = doctor.department?.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    if (departmentCode !== configuredType.defaultDepartmentCode) throw new ApiError(400, "Select a doctor in the appointment type's default department.", "APPOINTMENT_TYPE_DEPARTMENT_MISMATCH");
+  }
   const department = doctor.department?.name.toLowerCase();
-  const fee = department === "pediatrics"
+  const fee = configuredType ? new Prisma.Decimal(configuredType.defaultFee) : department === "pediatrics"
     ? settings.pediatricsFee
     : ["cardiology", "orthopedics", "obstetrics & gynecology", "ophthalmology"].includes(department ?? "")
       ? settings.specialistFee
@@ -357,7 +366,7 @@ export async function changeConsultationInTransaction(
   }
   const oldDoctor = visit.doctor;
   if (!oldDoctor) throw new ApiError(409, "The current consultation doctor is unavailable.", "DOCTOR_UNAVAILABLE");
-  const { doctor: newDoctor, settings, fee: newBaseFee } = await consultationPrice(tx, input.doctorCode);
+  const { doctor: newDoctor, settings, fee: newBaseFee } = await consultationPrice(tx, input.doctorCode, input.consultationType);
   const discountPercent = bill.patient.isStaff ? money(settings.staffDiscount) : money(0);
   const newNetFee = money(newBaseFee.sub(newBaseFee.mul(discountPercent).div(100)));
   const paidBills = await tx.bill.findMany({

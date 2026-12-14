@@ -31,6 +31,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { PatientCareStatusBadge } from "@/components/patient-care-status-badge";
 import { usePatientStore, type PatientSearchResult } from "@/lib/client/stores/patient-store";
 import { hasFeatureRole } from "@/lib/client/permissions";
 import { useAuth } from "@/context/auth-context";
@@ -304,7 +305,7 @@ export default function PatientSearchPage() {
                       <TableRow key={patient.id}>
                         <TableCell>{patient.id}</TableCell>
                         <TableCell className="font-medium">
-                          {patient.name}
+                          <div className="space-y-1"><div>{patient.name}</div><PatientCareStatusBadge status={patient.careStatus} /></div>
                         </TableCell>
                         <TableCell>
                           {patient.age} / {patient.gender}

@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/server/auth";
 import { assertAdminRole, staffRoles } from "@/lib/server/permissions";
 import { staffSelect, toStaffDto } from "@/lib/server/admin";
 import { writeAudit } from "@/lib/server/audit";
+import { hash } from "bcryptjs";
 
 const updateStaffSchema = z
   .object({
@@ -16,6 +17,7 @@ const updateStaffSchema = z
     address: z.string().trim().max(500).optional().nullable(),
     departmentId: z.string().optional().nullable(),
     status: z.enum(["active", "inactive", "on_leave"]).optional(),
+    newPassword: z.string().min(8).max(128).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, "At least one field must be provided.");
 
@@ -47,15 +49,17 @@ export async function PATCH(
         }
       }
 
+      const { newPassword, ...fields } = input;
       const staff = await tx.staffUser.update({
         where: { id: current.id },
         data: {
-          ...input,
-          email: input.email?.toLowerCase(),
+          ...fields,
+          ...(fields.email !== undefined ? { email: fields.email.toLowerCase() } : {}),
+          ...(newPassword ? { passwordHash: await hash(newPassword, 12) } : {}),
         },
         select: staffSelect,
       });
-      if (staff.status !== "active") {
+      if (staff.status !== "active" || newPassword) {
         await tx.authSession.deleteMany({ where: { staffId: current.id } });
       }
       await writeAudit(

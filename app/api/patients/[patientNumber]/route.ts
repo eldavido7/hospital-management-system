@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { lockPatientIdentity, normalizePhone, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
-import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const updateSchema = z.object({
   firstName: z.string().trim().min(1).max(100).optional(),
@@ -50,7 +50,7 @@ export async function GET(_request: Request, context: Context) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "patientSearch");
-    await runStaleAppointmentAndVisitSweep();
+    scheduleStaleAppointmentAndVisitSweep();
     const { patientNumber } = await context.params;
     if (["super_admin", "manager", "doctor", "vitals", "lab"].includes(user.role)) {
       const clinicalPatient = await prisma.patient.findFirst({

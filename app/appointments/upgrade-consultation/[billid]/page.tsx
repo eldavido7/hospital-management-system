@@ -47,6 +47,7 @@ export default function UpgradeConsultationPage() {
   const billId = typeof params.billid === "string" ? params.billid : "";
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedDoctor, setSelectedDoctor] = useState<string>("");
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>("");
   const [consultationType, setConsultationType] = useState<string>("");
   const [originalDoctorName, setOriginalDoctorName] = useState<string>("");
   const [originalConsultationTypeLabel, setOriginalConsultationTypeLabel] =
@@ -62,9 +63,11 @@ export default function UpgradeConsultationPage() {
   const loadConsultationContext = useBillingStore((state) => state.loadConsultationContext);
   const changeConsultation = useBillingStore((state) => state.changeConsultation);
   const activeDoctors = options?.doctors.filter((doctor) => doctor.status === "active") ?? [];
+  const departments = options?.departments ?? [];
   const selectedDoctorRecord = activeDoctors.find((doctor) => doctor.id === selectedDoctor);
+  const configuredTypeFee = options?.settings.appointmentTypes?.find((type) => type.value === consultationType && type.active)?.defaultFee;
   const grossFee = selectedDoctorRecord && options
-    ? getDoctorFee(selectedDoctorRecord.department, options.settings)
+    ? configuredTypeFee ?? getDoctorFee(selectedDoctorRecord.department, options.settings)
     : 0;
   const discountedFee = isStaffPatient && options
     ? grossFee * (1 - options.settings.staffDiscount / 100)
@@ -72,12 +75,9 @@ export default function UpgradeConsultationPage() {
   const newPrice = Math.round((discountedFee + Number.EPSILON) * 100) / 100;
   const priceDifference = Math.round((newPrice - originalPrice + Number.EPSILON) * 100) / 100;
   const isUpgrade = priceDifference > 0;
-  const consultationTypes = options?.settings.consultationTypes ?? [
-    { value: "initial", label: "Initial Consultation" },
-    { value: "follow_up", label: "Follow-up Consultation" },
-    { value: "specialist", label: "Specialist Consultation" },
-    { value: "emergency", label: "Emergency Consultation" },
-  ];
+  const consultationTypes = options?.settings.appointmentTypes?.filter((type) => type.active && type.routingTarget === "doctor") ?? [];
+  const codeForDepartment = (name: string) => name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const doctorsInDepartment = activeDoctors.filter((doctor) => !selectedDepartmentId || doctor.departmentId === selectedDepartmentId);
 
   const loadData = async (refresh = false) => {
     if (!billId) {
@@ -108,9 +108,10 @@ export default function UpgradeConsultationPage() {
       setErrorMessage(canChange ? "" : "This consultation has progressed beyond vitals and can no longer be changed.");
       setIsStaffPatient(context.bill.isStaff);
       setSelectedDoctor(context.appointment.doctorId ?? "");
+      setSelectedDepartmentId(doctor?.departmentId ?? "");
       setConsultationType(consultationType);
       setOriginalDoctorName(context.appointment.doctor || doctor?.name || "Unknown");
-      setOriginalConsultationTypeLabel(loadedOptions.settings.consultationTypes?.find((item) => item.value === consultationType)?.label || consultationType);
+      setOriginalConsultationTypeLabel(loadedOptions.settings.appointmentTypes?.find((item) => item.value === consultationType)?.label || consultationType);
       setOriginalPrice(context.paidTotal);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Unable to load consultation details.");
@@ -120,6 +121,14 @@ export default function UpgradeConsultationPage() {
   };
 
   useEffect(() => { void loadData(); }, [billId]);
+  useEffect(() => {
+    const config = consultationTypes.find((type) => type.value === consultationType);
+    if (!selectedDepartmentId && config?.defaultDepartmentCode) {
+      const department = departments.find((item) => codeForDepartment(item.name) === config.defaultDepartmentCode);
+      if (department) setSelectedDepartmentId(department.id);
+    }
+  }, [consultationType, selectedDepartmentId, departments]);
+  useEffect(() => { if (doctorsInDepartment.length === 1) setSelectedDoctor(doctorsInDepartment[0].id); }, [selectedDepartmentId, consultationType]);
 
   const handleProcessChange = async () => {
     if (!selectedDoctor || !consultationType || !canChange) return;
@@ -217,17 +226,25 @@ export default function UpgradeConsultationPage() {
             </div>
 
             <div className="space-y-2">
+              <Label htmlFor="department">Department</Label>
+              <Select value={selectedDepartmentId} onValueChange={(value) => { setSelectedDepartmentId(value); setSelectedDoctor(""); }} disabled={!canChange || isSubmitting}>
+                <SelectTrigger id="department"><SelectValue placeholder="Select department" /></SelectTrigger>
+                <SelectContent>{departments.map((department) => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-2">
               <Label htmlFor="doctor">New Doctor</Label>
               <Select
                 value={selectedDoctor}
-                onValueChange={setSelectedDoctor}
+                onValueChange={(value) => { setSelectedDoctor(value); setSelectedDepartmentId(activeDoctors.find((doctor) => doctor.id === value)?.departmentId ?? ""); }}
                 disabled={!canChange || isSubmitting}
               >
                 <SelectTrigger id="doctor">
                   <SelectValue placeholder="Select doctor" />
                 </SelectTrigger>
                 <SelectContent>
-                  {activeDoctors.map((doctor) => (
+                  {doctorsInDepartment.map((doctor) => (
                     <SelectItem key={doctor.id} value={doctor.id}>
                       {doctor.name}{" "}
                       {doctor.department ? `(${doctor.department})` : ""}
@@ -241,7 +258,7 @@ export default function UpgradeConsultationPage() {
               <Label htmlFor="consultationType">Consultation Type</Label>
               <Select
                 value={consultationType}
-                onValueChange={setConsultationType}
+                onValueChange={(value) => { setConsultationType(value); setSelectedDoctor(""); const config = consultationTypes.find((type) => type.value === value); const department = departments.find((item) => codeForDepartment(item.name) === config?.defaultDepartmentCode); setSelectedDepartmentId(department?.id ?? ""); }}
                 disabled={!canChange || isSubmitting}
               >
                 <SelectTrigger id="consultationType">
@@ -250,7 +267,7 @@ export default function UpgradeConsultationPage() {
                 <SelectContent>
                   {consultationTypes.map((type) => (
                     <SelectItem key={type.value} value={type.value}>
-                      {type.label}
+                      {type.label} (₦{type.defaultFee.toLocaleString()})
                     </SelectItem>
                   ))}
                 </SelectContent>

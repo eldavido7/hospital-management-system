@@ -1,8 +1,21 @@
 import type React from "react";
+import type { Metadata } from "next";
 import { ThemeProvider } from "@/components/theme-provider";
 import { Toaster } from "@/components/ui/toaster";
 import { AuthProvider } from "@/context/auth-context";
 import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "Hospital Management System",
+  description: "Hospital Management System",
+  generator: "David Awarri",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", type: "image/x-icon" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+  },
+};
 
 export default function RootLayout({
   children,
@@ -11,10 +24,6 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head>
-        <title>Hospital Management System</title>
-        <meta name="description" content="Hospital Management System" />
-      </head>
       <body className="h-screen overflow-hidden">
         <ThemeProvider
           attribute="class"
@@ -29,10 +38,3 @@ export default function RootLayout({
     </html>
   );
 }
-
-import "./globals.css";
-import { MainLayout } from "@/components/layout/main-layout";
-
-export const metadata = {
-  generator: "David Awarri",
-};

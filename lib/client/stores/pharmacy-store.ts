@@ -145,6 +145,10 @@ type PharmacyStore = {
 };
 
 const requestKeys = new Map<string, IdempotencyInput>();
+const productLoadRequests = new Map<string, Promise<InventoryProduct[]>>();
+let prescriptionLoadRequest: Promise<PharmacyPrescription[]> | null = null;
+const orderLoadRequests = new Map<string, Promise<MedicationOrder[]>>();
+let pharmacyCacheGeneration = 0;
 
 function requestKey(subject: string, input: unknown) {
   const signature = JSON.stringify(input);
@@ -193,23 +197,29 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   error: null,
 
   loadProducts: async (type, refresh = false) => {
+    const generation = pharmacyCacheGeneration;
     const key = type ?? "all";
     if (!refresh && get().productsLoadedType === key) return get().products;
-    set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
-    try {
-      const query = type ? `?type=${type}` : "";
-      const { products } = await apiRequest<{ products: InventoryProduct[] }>(`/api/pharmacy/catalog${query}`);
-      set({ products, productsLoadedType: key });
-      return products;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load inventory." });
-      throw error;
-    } finally {
-      set((state) => {
-        const pendingLoads = Math.max(0, state.pendingLoads - 1);
-        return { pendingLoads, isLoading: pendingLoads > 0 };
-      });
-    }
+    const pending = productLoadRequests.get(key);
+    if (pending) return pending;
+    let request!: Promise<InventoryProduct[]>;
+    request = (async () => {
+      set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
+      try {
+        const query = type ? `?type=${type}` : "";
+        const { products } = await apiRequest<{ products: InventoryProduct[] }>(`/api/pharmacy/catalog${query}`);
+        if (generation === pharmacyCacheGeneration) set({ products, productsLoadedType: key });
+        return products;
+      } catch (error) {
+        if (generation === pharmacyCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load inventory." });
+        throw error;
+      } finally {
+        if (generation === pharmacyCacheGeneration) set((state) => { const pendingLoads = Math.max(0, state.pendingLoads - 1); return { pendingLoads, isLoading: pendingLoads > 0 }; });
+        if (productLoadRequests.get(key) === request) productLoadRequests.delete(key);
+      }
+    })();
+    productLoadRequests.set(key, request);
+    return request;
   },
 
   searchProducts: async (query) => {
@@ -222,45 +232,53 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   },
 
   loadPrescriptions: async (refresh = false) => {
+    const generation = pharmacyCacheGeneration;
     if (get().prescriptionsLoaded && !refresh) return get().prescriptions;
-    set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
-    try {
-      const { prescriptions } = await apiRequest<{ prescriptions: PharmacyPrescription[] }>("/api/pharmacy/prescriptions");
-      set({ prescriptions, prescriptionsLoaded: true });
-      return prescriptions;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load prescriptions." });
-      throw error;
-    } finally {
-      set((state) => {
-        const pendingLoads = Math.max(0, state.pendingLoads - 1);
-        return { pendingLoads, isLoading: pendingLoads > 0 };
-      });
-    }
+    if (prescriptionLoadRequest) return prescriptionLoadRequest;
+    let request!: Promise<PharmacyPrescription[]>;
+    request = (async () => {
+      set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
+      try {
+        const { prescriptions } = await apiRequest<{ prescriptions: PharmacyPrescription[] }>("/api/pharmacy/prescriptions");
+        if (generation === pharmacyCacheGeneration) set({ prescriptions, prescriptionsLoaded: true });
+        return prescriptions;
+      } catch (error) {
+        if (generation === pharmacyCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load prescriptions." });
+        throw error;
+      } finally {
+        if (generation === pharmacyCacheGeneration) set((state) => { const pendingLoads = Math.max(0, state.pendingLoads - 1); return { pendingLoads, isLoading: pendingLoads > 0 }; });
+        if (prescriptionLoadRequest === request) prescriptionLoadRequest = null;
+      }
+    })();
+    prescriptionLoadRequest = request;
+    return request;
   },
 
   loadOrders: async (status, refresh = false) => {
     const queryKey = status ?? "all";
     if (!refresh && get().ordersHasLoaded && get().ordersLastQueryKey === queryKey) return get().orders;
-    set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
-    try {
-      const query = status ? `?status=${encodeURIComponent(status)}` : "";
-      const { orders } = await apiRequest<{ orders: MedicationOrder[] }>(`/api/pharmacy/orders${query}`);
-      const newestFirst = [...orders].sort((left, right) =>
-        Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
-        right.id.localeCompare(left.id),
-      );
-      set({ orders: newestFirst, ordersLoaded: !status, ordersHasLoaded: true, ordersLastQueryKey: status ?? "all" });
-      return newestFirst;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load pharmacy orders." });
-      throw error;
-    } finally {
-      set((state) => {
-        const pendingLoads = Math.max(0, state.pendingLoads - 1);
-        return { pendingLoads, isLoading: pendingLoads > 0 };
-      });
-    }
+    const pending = orderLoadRequests.get(queryKey);
+    if (pending) return pending;
+    const generation = pharmacyCacheGeneration;
+    let request!: Promise<MedicationOrder[]>;
+    request = (async () => {
+      set((state) => ({ pendingLoads: state.pendingLoads + 1, isLoading: true, error: null }));
+      try {
+        const query = status ? `?status=${encodeURIComponent(status)}` : "";
+        const { orders } = await apiRequest<{ orders: MedicationOrder[] }>(`/api/pharmacy/orders${query}`);
+        const newestFirst = [...orders].sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id.localeCompare(left.id));
+        if (generation === pharmacyCacheGeneration) set({ orders: newestFirst, ordersLoaded: !status, ordersHasLoaded: true, ordersLastQueryKey: queryKey });
+        return newestFirst;
+      } catch (error) {
+        if (generation === pharmacyCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load pharmacy orders." });
+        throw error;
+      } finally {
+        if (generation === pharmacyCacheGeneration) set((state) => { const pendingLoads = Math.max(0, state.pendingLoads - 1); return { pendingLoads, isLoading: pendingLoads > 0 }; });
+        if (orderLoadRequests.get(queryKey) === request) orderLoadRequests.delete(queryKey);
+      }
+    })();
+    orderLoadRequests.set(queryKey, request);
+    return request;
   },
   loadDeniedOrders: async () => {
     const { orders } = await apiRequest<{ orders: MedicationOrder[] }>("/api/pharmacy/orders?status=authorization_denied");
@@ -383,7 +401,12 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     return order;
   },
 
-  invalidate: () => set({
+  invalidate: () => {
+    pharmacyCacheGeneration += 1;
+    productLoadRequests.clear();
+    prescriptionLoadRequest = null;
+    orderLoadRequests.clear();
+    set({
     products: [],
     prescriptions: [],
     orders: [],
@@ -395,5 +418,6 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     pendingLoads: 0,
     isLoading: false,
     error: null,
-  }),
+    });
+  },
 }));

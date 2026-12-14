@@ -32,6 +32,8 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { PatientCareStatusBadge } from "@/components/patient-care-status-badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 // Update the imports to include the necessary icons
@@ -64,6 +66,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Toaster } from "@/components/ui/toaster";
+import { DoctorsOnDutyPanel } from "@/components/doctors-on-duty-panel";
 
 // Patient selection component - extracted and memoized to prevent unnecessary re-renders
 interface PatientSelectionCardProps {
@@ -232,9 +235,12 @@ export default function AppointmentsPage() {
   const appointmentPageSize = 5;
   const [selectedTime, setSelectedTime] = useState<string>("");
   const [appointmentType, setAppointmentType] =
-    useState<string>("consultation");
+    useState<string>("initial");
   const [consultationType, setConsultationType] = useState<string>("initial");
   const [selectedDoctor, setSelectedDoctor] = useState<string>("");
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
+  const [preferredShiftCode, setPreferredShiftCode] = useState("");
+  const [includeStandbyOverride, setIncludeStandbyOverride] = useState(false);
   const [notes, setNotes] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState<string>("");
   const debouncedSearchTerm = useDebouncedSearch(searchTerm);
@@ -296,6 +302,7 @@ export default function AppointmentsPage() {
   const hospitalSettings = appointmentOptions?.settings;
   const allDoctors = appointmentOptions?.doctors ?? [];
   const activeDoctors = allDoctors.filter((doctor) => doctor.status === "active");
+  const departments = appointmentOptions?.departments ?? [];
   const getPatientById = (id: string) => patientRecords.find((patient) => patient.id === id);
   const getAppointmentById = (id: string) => appointments.find((appointment) => appointment.id === id);
   const getStaffById = (id: string) => allDoctors.find((doctor) => doctor.id === id);
@@ -319,10 +326,34 @@ export default function AppointmentsPage() {
   const timeSlots = hospitalSettings?.appointmentTimeSlots ?? [];
 
   // Get consultation types from hospital settings or use defaults
-  const consultationTypes = hospitalSettings?.consultationTypes ?? [];
+  const consultationTypes = (hospitalSettings?.appointmentTypes ?? []).filter((type) => type.active);
 
   const configuredAppointmentTypes = hospitalSettings?.appointmentTypes ?? [];
-  const appointmentTypes = configuredAppointmentTypes.filter((type) => type.value !== "vaccination");
+  const appointmentTypes = configuredAppointmentTypes.filter((type) => type.active && type.value !== "vaccination");
+  const immediateTypeConfig = appointmentTypes.find((type) => type.value === consultationType);
+  const scheduledTypeConfig = appointmentTypes.find((type) => type.value === appointmentType);
+  const departmentCode = (name: string) => name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const defaultDepartmentId = (code?: string) => departments.find((department) => departmentCode(department.name) === code)?.id ?? "";
+  const immediateDepartmentDoctors = activeDoctors.filter((doctor) => !selectedDepartmentId || doctor.departmentId === selectedDepartmentId);
+  const immediateDoctors = immediateDepartmentDoctors.filter((doctor) => includeStandbyOverride || (doctor.isOnDuty && doctor.acceptingNewPatients) || (["emergency", "specialist"].includes(consultationType) && doctor.isStandbyOnCall));
+  const scheduledDoctors = activeDoctors.filter((doctor) => !selectedDepartmentId || doctor.departmentId === selectedDepartmentId);
+
+  useEffect(() => {
+    if (!selectedDepartmentId && immediateTypeConfig?.defaultDepartmentCode) setSelectedDepartmentId(defaultDepartmentId(immediateTypeConfig.defaultDepartmentCode));
+  }, [consultationType, immediateTypeConfig?.defaultDepartmentCode]);
+  useEffect(() => {
+    if (!selectedDepartmentId && scheduledTypeConfig?.defaultDepartmentCode) setSelectedDepartmentId(defaultDepartmentId(scheduledTypeConfig.defaultDepartmentCode));
+  }, [appointmentType, scheduledTypeConfig?.defaultDepartmentCode]);
+  useEffect(() => {
+    const choices = activeTab === "immediate" ? immediateDoctors : scheduledDoctors;
+    const eligible = choices.length === 1 ? choices[0] : undefined;
+    if (eligible) setSelectedDoctor(eligible.id);
+  }, [selectedDepartmentId, activeTab, consultationType, appointmentType, includeStandbyOverride]);
+
+  const lastCompletedVisitDate = (patientId: string | null) => {
+    const patient = patientId ? getPatientById(patientId) : undefined;
+    return patient?.visits?.filter((visit) => visit.workflowStatus === "completed").sort((left, right) => right.date.localeCompare(left.date))[0]?.date;
+  };
 
   // Filter appointments for today
   const todaysAppointments = appointments.filter(
@@ -442,7 +473,7 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (!selectedDoctor) {
+    if (immediateTypeConfig?.routingTarget === "doctor" && !selectedDoctor) {
       toast({
         title: "Doctor required",
         description: "Please select a doctor for this consultation.",
@@ -451,7 +482,7 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (!presentingComplaints) {
+    if (!presentingComplaints && immediateTypeConfig?.routingTarget !== "diagnostic_only") {
       toast({
         title: "Presenting complaints required",
         description: "Please enter the presenting complaints.",
@@ -464,17 +495,19 @@ export default function AppointmentsPage() {
 
     try {
       const patient = getPatientById(selectedPatient);
-      const doctor = getStaffById(selectedDoctor);
+      const doctor = selectedDoctor ? getStaffById(selectedDoctor) : null;
       if (!patient) throw new Error("Patient not found");
-      if (!doctor) throw new Error("Doctor not found");
-      const consultationLabel = consultationTypes.find((ct) => ct.value === consultationType)?.label || "Consultation";
+      if (immediateTypeConfig?.routingTarget === "doctor" && !doctor) throw new Error("Doctor not found");
+      const consultationLabel = immediateTypeConfig?.label || "Consultation";
       const appointment = await createAppointment({
         patientId: patient.id,
         date: format(new Date(), "yyyy-MM-dd"),
         time: format(new Date(), "hh:mm a"),
         type: "consultation",
         consultationType: consultationType as NonNullable<Appointment["consultationType"]>,
-        doctorId: doctor.id,
+        doctorId: doctor?.id,
+        departmentId: selectedDepartmentId || undefined,
+        includeStandbyOverride,
         notes: notes || `Walk-in ${consultationLabel}`,
         presentingComplaints,
         historyOfComplaints: historyOfComplaints || "",
@@ -482,13 +515,15 @@ export default function AppointmentsPage() {
       });
       toast({
         title: "Consultation created successfully",
-        description: `${consultationLabel} for ${patient.name} with ${doctor.name} has been entered. Visit status: ${appointment.visitStatus?.replaceAll("_", " ") || "awaiting payment authorization"}.`,
+        description: `${consultationLabel} for ${patient.name}${doctor ? ` with ${doctor.name}` : ""} has been entered. Visit status: ${appointment.visitStatus?.replaceAll("_", " ") || "awaiting payment authorization"}.`,
       });
 
       // Reset form
       setSelectedPatient(null);
       setConsultationType("initial");
       setSelectedDoctor("");
+      setSelectedDepartmentId("");
+      setIncludeStandbyOverride(false);
       setNotes("");
       setSearchTerm("");
       setSearchSuggestions([]);
@@ -543,7 +578,7 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (appointmentType === "consultation" && !consultationType) {
+    if (!scheduledTypeConfig) {
       toast({
         title: "Consultation type required",
         description: "Please select a consultation type.",
@@ -552,7 +587,7 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (appointmentType === "consultation" && !selectedDoctor) {
+    if (scheduledTypeConfig?.routingTarget === "doctor" && !selectedDoctor) {
       toast({
         title: "Doctor required",
         description: "Please select a doctor for this consultation.",
@@ -561,7 +596,7 @@ export default function AppointmentsPage() {
       return;
     }
 
-    if (appointmentType === "consultation" && !presentingComplaints) {
+    if (scheduledTypeConfig?.routingTarget !== "diagnostic_only" && !presentingComplaints) {
       toast({
         title: "Presenting complaints required",
         description:
@@ -581,12 +616,14 @@ export default function AppointmentsPage() {
         patientId: patient.id,
         date: format(date, "yyyy-MM-dd"),
         time: selectedTime,
-        type: appointmentType,
+        type: "consultation",
+        departmentId: selectedDepartmentId || undefined,
         doctorId: doctor?.id,
-        consultationType: appointmentType === "consultation" ? consultationType as NonNullable<Appointment["consultationType"]> : undefined,
+        consultationType: appointmentType as NonNullable<Appointment["consultationType"]>,
+        preferredShiftCode: preferredShiftCode || undefined,
         notes: notes || undefined,
-        presentingComplaints: appointmentType === "consultation" ? presentingComplaints : undefined,
-        historyOfComplaints: appointmentType === "consultation" ? historyOfComplaints || "" : undefined,
+        presentingComplaints: scheduledTypeConfig?.routingTarget !== "diagnostic_only" ? presentingComplaints : undefined,
+        historyOfComplaints: scheduledTypeConfig?.routingTarget !== "diagnostic_only" ? historyOfComplaints || "" : undefined,
       });
       toast({
         title: "Appointment scheduled successfully",
@@ -597,7 +634,8 @@ export default function AppointmentsPage() {
       setSelectedPatient(null);
       setDate(new Date());
       setSelectedTime("");
-      setAppointmentType("consultation");
+      setAppointmentType("initial");
+      setPreferredShiftCode("");
       setConsultationType("initial");
       setSelectedDoctor("");
       setNotes("");
@@ -764,6 +802,8 @@ export default function AppointmentsPage() {
     setSelectedPatient(appointment.patientId);
     setConsultationType(appointment.consultationType || "initial");
     setSelectedDoctor(appointment.doctorId || "");
+    setSelectedDepartmentId(allDoctors.find(doctor => doctor.id === appointment.doctorId)?.departmentId ?? "");
+    setPreferredShiftCode(appointment.preferredShiftCode ?? "");
     setNotes(appointment.notes || "");
     setPresentingComplaints(appointment.presentingComplaints || "");
     setHistoryOfComplaints(appointment.historyOfComplaints || "");
@@ -772,7 +812,7 @@ export default function AppointmentsPage() {
       setActiveTab("schedule");
       setDate(new Date(appointment.date));
       setSelectedTime(appointment.time);
-      setAppointmentType(appointment.type);
+      setAppointmentType(appointment.consultationType || "initial");
     } else {
       setActiveTab("immediate");
     }
@@ -793,17 +833,19 @@ export default function AppointmentsPage() {
       if (!patient) throw new Error("Patient not found");
 
       // Get doctor details
-      const doctor = getStaffById(selectedDoctor);
-      if (!doctor) throw new Error("Doctor not found");
+      const doctor = selectedDoctor ? getStaffById(selectedDoctor) : null;
+      const scheduledEdit = appointment.status === "scheduled";
+      const editTypeConfig = scheduledEdit ? scheduledTypeConfig : immediateTypeConfig;
+      if (editTypeConfig?.routingTarget === "doctor" && !doctor) throw new Error("Select an active doctor.");
 
       // Update appointment
       const updatedAppointment = {
         ...appointment,
         patientId: patient.id,
         patientName: patient.name,
-        doctor: doctor.name,
-        doctorId: doctor.id,
-        consultationType: consultationType as
+        doctor: doctor?.name,
+        doctorId: doctor?.id,
+        consultationType: (scheduledEdit ? appointmentType : consultationType) as
           | "initial"
           | "follow_up"
           | "specialist"
@@ -820,7 +862,8 @@ export default function AppointmentsPage() {
       if (appointment.status === "scheduled") {
         updatedAppointment.date = format(date || new Date(), "yyyy-MM-dd");
         updatedAppointment.time = selectedTime || appointment.time;
-        updatedAppointment.type = appointmentType || appointment.type;
+        updatedAppointment.type = "consultation";
+        updatedAppointment.preferredShiftCode = preferredShiftCode || undefined;
       }
 
       // Update appointment in store
@@ -841,14 +884,14 @@ export default function AppointmentsPage() {
       setSearchSuggestions([]);
       setDate(new Date());
       setSelectedTime("");
-      setAppointmentType("consultation");
+      setAppointmentType("initial");
       setPresentingComplaints("");
       setHistoryOfComplaints("");
     } catch (error) {
       toast({
         title: "Failed to update appointment",
         description:
-          "There was an error updating the appointment. Please try again.",
+          error instanceof Error ? error.message : "There was an error updating the appointment. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -962,6 +1005,7 @@ export default function AppointmentsPage() {
   return (
     <MainLayout>
       <div className="space-y-6">
+        <DoctorsOnDutyPanel />
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Appointments</h1>
           <p className="text-muted-foreground">
@@ -1027,10 +1071,15 @@ export default function AppointmentsPage() {
                 <CardContent>
                   <fieldset disabled={isSubmitting} className="space-y-4 border-0 p-0">
                   <div className="space-y-2">
-                    <Label htmlFor="consultationType">Consultation Type</Label>
+                    <Label htmlFor="consultationType">Appointment / Consultation Type</Label>
                     <Select
                       value={consultationType}
-                      onValueChange={setConsultationType}
+                      onValueChange={(value) => {
+                        setConsultationType(value);
+                        setSelectedDoctor("");
+                        const departmentCode = appointmentTypes.find(type => type.value === value)?.defaultDepartmentCode;
+                        if (!selectedDepartmentId && departmentCode) setSelectedDepartmentId(defaultDepartmentId(departmentCode));
+                      }}
                     >
                       <SelectTrigger id="consultationType">
                         <SelectValue placeholder="Select consultation type" />
@@ -1038,7 +1087,7 @@ export default function AppointmentsPage() {
                       <SelectContent>
                         {consultationTypes.map((type) => (
                           <SelectItem key={type.value} value={type.value}>
-                            {type.label}
+                            {type.label} (₦{type.defaultFee.toLocaleString()})
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -1046,37 +1095,49 @@ export default function AppointmentsPage() {
                   </div>
 
                   <div className="space-y-2">
+                    <Label htmlFor="immediateDepartment">Department</Label>
+                    <Select value={selectedDepartmentId || "all"} onValueChange={(value) => {
+                      const departmentId = value === "all" ? "" : value;
+                      setSelectedDepartmentId(departmentId);
+                      setSelectedDoctor("");
+                      const choices = activeDoctors.filter(doctor => !departmentId || doctor.departmentId === departmentId).filter(doctor => includeStandbyOverride || (doctor.isOnDuty && doctor.acceptingNewPatients) || (["emergency", "specialist"].includes(consultationType) && doctor.isStandbyOnCall));
+                      if (choices.length === 1) setSelectedDoctor(choices[0].id);
+                    }}>
+                      <SelectTrigger id="immediateDepartment"><SelectValue placeholder="All departments" /></SelectTrigger>
+                      <SelectContent><SelectItem value="all">All departments</SelectItem>{departments.map(department => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
                     <Label htmlFor="doctor">Doctor</Label>
                     <Select
                       value={selectedDoctor}
-                      onValueChange={setSelectedDoctor}
+                      onValueChange={(value) => { setSelectedDoctor(value); const doctor = allDoctors.find(item => item.id === value); if (doctor?.departmentId) setSelectedDepartmentId(doctor.departmentId); }}
                     >
                       <SelectTrigger id="doctor">
                         <SelectValue placeholder="Select doctor" />
                       </SelectTrigger>
                       <SelectContent>
-                        {activeDoctors.length > 0 ? (
-                          activeDoctors.map((doctor) => (
+                        {immediateDoctors.length > 0 ? (
+                          immediateDoctors.map((doctor) => (
                             <SelectItem key={doctor.id} value={doctor.id}>
-                              {doctor.name}{" "}
-                              {doctor.department
-                                ? `(${doctor.department})`
-                                : ""}
+                              {doctor.name} · {doctor.departmentName || doctor.department || "General"} · {doctor.shiftName || "On Duty"}{doctor.waitingQueueCount ? ` · ${doctor.waitingQueueCount} waiting` : ""}{doctor.isStandbyOnCall ? " [On-Call Standby]" : ""}
                             </SelectItem>
                           ))
                         ) : (
                           <SelectItem value="none" disabled>
-                            No active doctors available
+                            No eligible on-duty doctors available
                           </SelectItem>
                         )}
                       </SelectContent>
                     </Select>
-                    {activeDoctors.length === 0 && (
+                    {immediateDoctors.length === 0 && (
                       <p className="text-sm text-destructive mt-1">
-                        No active doctors available. Please contact
+                        No eligible on-duty doctors available. Enable override or contact
                         administration.
                       </p>
                     )}
+                    <label className="flex items-center gap-2 text-sm"><Checkbox checked={includeStandbyOverride} onCheckedChange={value => setIncludeStandbyOverride(value === true)} />Include Standby / Off-Duty Doctors (Override)</label>
                   </div>
 
                   <div className="space-y-2">
@@ -1125,7 +1186,7 @@ export default function AppointmentsPage() {
                           isSubmitting ||
                           !selectedPatient ||
                           !consultationType ||
-                          !selectedDoctor
+                          (immediateTypeConfig?.routingTarget === "doctor" && !selectedDoctor)
                         }
                       >
                         {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Edit className="mr-2 h-4 w-4" />}
@@ -1139,7 +1200,7 @@ export default function AppointmentsPage() {
                           isSubmitting ||
                           !selectedPatient ||
                           !consultationType ||
-                          !selectedDoctor
+                          (immediateTypeConfig?.routingTarget === "doctor" && !selectedDoctor)
                         }
                       >
                         {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Stethoscope className="mr-2 h-4 w-4" />}
@@ -1275,10 +1336,15 @@ export default function AppointmentsPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="type">Appointment Type</Label>
+                    <Label htmlFor="type">Appointment / Consultation Type</Label>
                     <Select
                       value={appointmentType}
-                      onValueChange={setAppointmentType}
+                      onValueChange={(value) => {
+                        setAppointmentType(value);
+                        setSelectedDoctor("");
+                        const departmentCode = appointmentTypes.find(type => type.value === value)?.defaultDepartmentCode;
+                        if (!selectedDepartmentId && departmentCode) setSelectedDepartmentId(defaultDepartmentId(departmentCode));
+                      }}
                     >
                       <SelectTrigger id="type">
                         <SelectValue placeholder="Select type" />
@@ -1286,48 +1352,36 @@ export default function AppointmentsPage() {
                       <SelectContent>
                         {appointmentTypes.map((type) => (
                           <SelectItem key={type.value} value={type.value}>
-                            {type.label}
+                            {type.label} (₦{type.defaultFee.toLocaleString()})
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
                   </div>
 
-                  {appointmentType === "consultation" && (
+                  {appointmentType === "follow_up" && lastCompletedVisitDate(selectedPatient) && <Badge variant="secondary">Last completed visit: {lastCompletedVisitDate(selectedPatient)}</Badge>}
+
+                  {scheduledTypeConfig?.routingTarget === "doctor" && (
                     <>
                       <div className="space-y-2">
-                        <Label htmlFor="scheduledConsultationType">
-                          Consultation Type
-                        </Label>
-                        <Select
-                          value={consultationType}
-                          onValueChange={setConsultationType}
-                        >
-                          <SelectTrigger id="scheduledConsultationType">
-                            <SelectValue placeholder="Select consultation type" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {consultationTypes.map((type) => (
-                              <SelectItem key={type.value} value={type.value}>
-                                {type.label}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
+                        <Label htmlFor="scheduledDepartment">Department</Label>
+                        <Select value={selectedDepartmentId || "all"} onValueChange={(value) => { const departmentId = value === "all" ? "" : value; setSelectedDepartmentId(departmentId); setSelectedDoctor(""); const matches = activeDoctors.filter(doctor => !departmentId || doctor.departmentId === departmentId); if (matches.length === 1) setSelectedDoctor(matches[0].id); }}>
+                          <SelectTrigger id="scheduledDepartment"><SelectValue placeholder="All departments" /></SelectTrigger>
+                          <SelectContent><SelectItem value="all">All departments</SelectItem>{departments.map(department => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent>
                         </Select>
                       </div>
-
                       <div className="space-y-2">
                         <Label htmlFor="scheduledDoctor">Doctor</Label>
                         <Select
                           value={selectedDoctor}
-                          onValueChange={setSelectedDoctor}
+                          onValueChange={(value) => { setSelectedDoctor(value); const doctor = allDoctors.find(item => item.id === value); if (doctor?.departmentId) setSelectedDepartmentId(doctor.departmentId); }}
                         >
                           <SelectTrigger id="scheduledDoctor">
                             <SelectValue placeholder="Select doctor" />
                           </SelectTrigger>
                           <SelectContent>
-                            {allDoctors.length > 0 ? (
-                              allDoctors.map((doctor) => (
+                            {scheduledDoctors.length > 0 ? (
+                              scheduledDoctors.map((doctor) => (
                                 <SelectItem key={doctor.id} value={doctor.id}>
                                   {doctor.name}{" "}
                                   {doctor.department
@@ -1350,6 +1404,14 @@ export default function AppointmentsPage() {
                     </>
                   )}
 
+                  <div className="space-y-2">
+                    <Label htmlFor="preferredShift">Preferred Doctor Shift</Label>
+                    <Select value={preferredShiftCode || "any"} onValueChange={value => setPreferredShiftCode(value === "any" ? "" : value)}>
+                      <SelectTrigger id="preferredShift"><SelectValue placeholder="No preference" /></SelectTrigger>
+                      <SelectContent><SelectItem value="any">No preference</SelectItem>{(hospitalSettings?.shiftDefinitions ?? []).filter(item => item.active).map(item => <SelectItem key={item.code} value={item.code}>{item.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  </div>
+
                   <Button
                     type="button"
                     variant="outline"
@@ -1367,7 +1429,7 @@ export default function AppointmentsPage() {
                     />
                   </div>
 
-                  {appointmentType === "consultation" && (
+                  {scheduledTypeConfig?.routingTarget !== "diagnostic_only" && (
                     <>
                       <div className="space-y-2">
                         <Label htmlFor="scheduledPresentingComplaints">
@@ -1413,8 +1475,7 @@ export default function AppointmentsPage() {
                           !date ||
                           !selectedTime ||
                           !appointmentType ||
-                          (appointmentType === "consultation" &&
-                            (!consultationType || !selectedDoctor))
+                          (scheduledTypeConfig?.routingTarget === "doctor" && !selectedDoctor)
                         }
                       >
                         <Edit className="mr-2 h-4 w-4" />
@@ -1428,7 +1489,7 @@ export default function AppointmentsPage() {
                           setSelectedPatient(null);
                           setDate(new Date());
                           setSelectedTime("");
-                          setAppointmentType("consultation");
+                          setAppointmentType("initial");
                           setConsultationType("initial");
                           setSelectedDoctor("");
                           setNotes("");
@@ -1447,8 +1508,7 @@ export default function AppointmentsPage() {
                         !date ||
                         !selectedTime ||
                         !appointmentType ||
-                        (appointmentType === "consultation" &&
-                          (!consultationType || !selectedDoctor))
+                        (scheduledTypeConfig?.routingTarget === "doctor" && !selectedDoctor)
                       }
                     >
                       {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CalendarIcon className="mr-2 h-4 w-4" />}
@@ -1487,6 +1547,7 @@ export default function AppointmentsPage() {
                             <h3 className="font-semibold">
                               {appointment.patientName}
                             </h3>
+                            <PatientCareStatusBadge status={appointment.careStatus} />
                             <Badge
                               variant="outline"
                               className={cn(
@@ -1734,6 +1795,7 @@ export default function AppointmentsPage() {
                               <h3 className="font-semibold">
                                 {appointment.patientName}
                               </h3>
+                              <PatientCareStatusBadge status={appointment.careStatus} />
                               <Badge
                                 variant="outline"
                                 className={cn(

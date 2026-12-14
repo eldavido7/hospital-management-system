@@ -37,7 +37,9 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { UserRole } from "@/context/auth-context";
 import { useAdminStore } from "@/lib/client/stores/admin-store";
+import type { ManagedStaff, ManagedDepartment } from "@/lib/client/stores/admin-store";
 import type { HospitalSettings } from "@/lib/client/types/domain";
+import { standardAppointmentTypes, standardShifts } from "@/lib/shared/hospital-config";
 import {
   Dialog,
   DialogContent,
@@ -102,6 +104,10 @@ export default function SettingsPage() {
   const [pendingStatus, setPendingStatus] = useState<Record<string, boolean>>(
     {},
   );
+  const [editingStaff, setEditingStaff] = useState<ManagedStaff | null>(null);
+  const [editingDepartment, setEditingDepartment] = useState<ManagedDepartment | null>(null);
+  const [editingHmo, setEditingHmo] = useState<import("@/lib/client/types/domain").HMOProvider | null>(null);
+  const [staffEditPassword, setStaffEditPassword] = useState("");
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditPage, setAuditPage] = useState(1);
@@ -177,7 +183,8 @@ export default function SettingsPage() {
           timezone: "Africa/Lagos",
           consultationTypes: [],
           appointmentTimeSlots: [],
-          appointmentTypes: [],
+          appointmentTypes: standardAppointmentTypes,
+          shiftDefinitions: standardShifts,
         },
     );
 
@@ -368,6 +375,46 @@ export default function SettingsPage() {
       }));
     }
   };
+
+  async function saveStaffEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingStaff) return;
+    setIsSubmitting(true);
+    try {
+      await updateStaff(editingStaff, staffEditPassword || undefined);
+      setEditingStaff(null);
+      setStaffEditPassword("");
+      toast({ title: "User updated", description: `${editingStaff.name}'s account details were saved.` });
+    } catch (error) {
+      toast({ title: "Could not update user", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    } finally { setIsSubmitting(false); }
+  }
+
+  async function saveDepartmentEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingDepartment) return;
+    setIsSubmitting(true);
+    try {
+      await updateDepartment(editingDepartment);
+      setEditingDepartment(null);
+      toast({ title: "Department updated", description: `${editingDepartment.name} was saved.` });
+    } catch (error) {
+      toast({ title: "Could not update department", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    } finally { setIsSubmitting(false); }
+  }
+
+  async function saveHmoEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingHmo) return;
+    setIsSubmitting(true);
+    try {
+      await updateHMOProvider(editingHmo);
+      setEditingHmo(null);
+      toast({ title: "HMO provider updated", description: `${editingHmo.name} was saved.` });
+    } catch (error) {
+      toast({ title: "Could not update HMO provider", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    } finally { setIsSubmitting(false); }
+  }
 
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -571,6 +618,18 @@ export default function SettingsPage() {
     });
   };
 
+  const updateShift = <K extends keyof NonNullable<HospitalSettings["shiftDefinitions"]>[number]>(index: number, field: K, value: NonNullable<HospitalSettings["shiftDefinitions"]>[number][K]) => {
+    const shifts = [...(editedHospitalSettings.shiftDefinitions ?? standardShifts)];
+    shifts[index] = { ...shifts[index], [field]: value };
+    setEditedHospitalSettings({ ...editedHospitalSettings, shiftDefinitions: shifts });
+  };
+
+  const updateAppointmentConfig = <K extends keyof NonNullable<HospitalSettings["appointmentTypes"]>[number]>(index: number, field: K, value: NonNullable<HospitalSettings["appointmentTypes"]>[number][K]) => {
+    const appointmentTypes = [...(editedHospitalSettings.appointmentTypes ?? standardAppointmentTypes)];
+    appointmentTypes[index] = { ...appointmentTypes[index], [field]: value };
+    setEditedHospitalSettings({ ...editedHospitalSettings, appointmentTypes });
+  };
+
   // Function to remove a consultation type
   const handleRemoveConsultationType = (index: number) => {
     const updatedTypes = [...(editedHospitalSettings.consultationTypes || [])];
@@ -602,7 +661,7 @@ export default function SettingsPage() {
     field: "value" | "label",
     value: string,
   ) => {
-    const updatedTypes = [...(editedHospitalSettings.appointmentTypes || [])];
+    const updatedTypes = [...(editedHospitalSettings.appointmentTypes || standardAppointmentTypes)];
     updatedTypes[index] = {
       ...updatedTypes[index],
       [field]: value,
@@ -617,7 +676,7 @@ export default function SettingsPage() {
   // Function to add a new appointment type
   const handleAddAppointmentType = () => {
     const updatedTypes = [...(editedHospitalSettings.appointmentTypes || [])];
-    updatedTypes.push({ value: "", label: "" });
+    updatedTypes.push({ value: "new_type", label: "New Appointment Type", category: "Consultation", defaultFee: 0, durationMinutes: 30, routingTarget: "doctor", bypassUpfrontPayment: false, active: false });
 
     setEditedHospitalSettings({
       ...editedHospitalSettings,
@@ -721,7 +780,7 @@ export default function SettingsPage() {
         )}
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-          <TabsList className="grid w-full grid-cols-5">
+          <TabsList className="grid w-full grid-cols-7">
             <TabsTrigger value="users">
               <Users className="mr-2 h-4 w-4" />
               Users
@@ -729,6 +788,8 @@ export default function SettingsPage() {
             <TabsTrigger value="hmo">HMO Providers</TabsTrigger>
             <TabsTrigger value="departments">Departments</TabsTrigger>
             <TabsTrigger value="hospital">Hospital Settings</TabsTrigger>
+            <TabsTrigger value="shifts">Hospital Shifts</TabsTrigger>
+            <TabsTrigger value="tariffs">Appointment Types & Tariffs</TabsTrigger>
             <TabsTrigger value="audit">Audit Logs</TabsTrigger>
           </TabsList>
 
@@ -779,6 +840,7 @@ export default function SettingsPage() {
                               </span>
                             </TableCell>
                             <TableCell>
+                              <Button variant="ghost" size="sm" onClick={() => setEditingStaff(user)}>Edit</Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -1033,6 +1095,7 @@ export default function SettingsPage() {
                               </span>
                             </TableCell>
                             <TableCell>
+                              <Button variant="ghost" size="sm" onClick={() => setEditingHmo(hmo)}>Edit</Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -1191,6 +1254,7 @@ export default function SettingsPage() {
                               </span>
                             </TableCell>
                             <TableCell>
+                              <Button variant="ghost" size="sm" onClick={() => setEditingDepartment(dept)}>Edit</Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
@@ -1705,6 +1769,48 @@ export default function SettingsPage() {
             </Card>
           </TabsContent>
 
+          <TabsContent value="shifts" className="mt-4">
+            <form onSubmit={handleSaveHospitalSettings} className="space-y-4">
+              {(editedHospitalSettings.shiftDefinitions ?? standardShifts).map((shift, index) => (
+                <Card key={shift.code}>
+                  <CardHeader><CardTitle>{shift.name}</CardTitle></CardHeader>
+                  <CardContent className="grid gap-4 md:grid-cols-4">
+                    <div className="space-y-2"><Label>Shift code</Label><Input value={shift.code} onChange={e => updateShift(index, "code", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Name</Label><Input value={shift.name} onChange={e => updateShift(index, "name", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Start (24-hour)</Label><Input placeholder="08:00" disabled={shift.isOpenEnded} value={shift.startTime} onChange={e => updateShift(index, "startTime", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>End (24-hour)</Label><Input placeholder="20:00" disabled={shift.isOpenEnded} value={shift.endTime} onChange={e => updateShift(index, "endTime", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Grace period (minutes)</Label><Input type="number" min={0} max={1440} value={shift.graceMinutes} onChange={e => updateShift(index, "graceMinutes", Number(e.target.value))} /></div>
+                    <label className="flex items-center gap-2"><Switch checked={shift.crossesMidnight} onCheckedChange={value => updateShift(index, "crossesMidnight", value)} />Crosses midnight</label>
+                    <label className="flex items-center gap-2"><Switch checked={shift.isOpenEnded} onCheckedChange={value => updateShift(index, "isOpenEnded", value)} />Open-ended</label>
+                    <label className="flex items-center gap-2"><Switch checked={shift.active} onCheckedChange={value => updateShift(index, "active", value)} />Active</label>
+                  </CardContent>
+                </Card>
+              ))}
+              <Button type="submit" disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save Hospital Shifts</Button>
+            </form>
+          </TabsContent>
+
+          <TabsContent value="tariffs" className="mt-4">
+            <form onSubmit={handleSaveHospitalSettings} className="space-y-4">
+              {(editedHospitalSettings.appointmentTypes ?? standardAppointmentTypes).map((item, index) => (
+                <Card key={item.value}>
+                  <CardHeader className="pb-3"><CardTitle className="text-base">{item.label}</CardTitle></CardHeader>
+                  <CardContent className="grid gap-4 md:grid-cols-4">
+                    <div className="space-y-2"><Label>Code</Label><Input value={item.value} onChange={e => updateAppointmentConfig(index, "value", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Label</Label><Input value={item.label} onChange={e => updateAppointmentConfig(index, "label", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Category</Label><Input value={item.category} onChange={e => updateAppointmentConfig(index, "category", e.target.value)} /></div>
+                    <div className="space-y-2"><Label>Fee (₦)</Label><Input type="number" min={0} value={item.defaultFee} onChange={e => updateAppointmentConfig(index, "defaultFee", Number(e.target.value))} /></div>
+                    <div className="space-y-2"><Label>Duration (minutes)</Label><Input type="number" min={1} value={item.durationMinutes} onChange={e => updateAppointmentConfig(index, "durationMinutes", Number(e.target.value))} /></div>
+                    <div className="space-y-2"><Label>Routing</Label><Select value={item.routingTarget} onValueChange={value => updateAppointmentConfig(index, "routingTarget", value as typeof item.routingTarget)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="doctor">Doctor</SelectItem><SelectItem value="nursing">Nursing / Triage</SelectItem><SelectItem value="diagnostic_only">Diagnostic only</SelectItem></SelectContent></Select></div>
+                    <div className="space-y-2"><Label>Default department</Label><Select value={item.defaultDepartmentCode ?? "none"} onValueChange={value => updateAppointmentConfig(index, "defaultDepartmentCode", value === "none" ? undefined : value)}><SelectTrigger><SelectValue placeholder="No default" /></SelectTrigger><SelectContent><SelectItem value="none">No default</SelectItem>{departments.filter(department => department.isActive).map(department => <SelectItem key={department.id} value={department.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}>{department.name}</SelectItem>)}</SelectContent></Select></div>
+                    <div className="flex flex-col gap-3 pt-6"><label className="flex items-center gap-2"><Switch checked={item.bypassUpfrontPayment} onCheckedChange={value => updateAppointmentConfig(index, "bypassUpfrontPayment", value)} />Bypass upfront payment</label><label className="flex items-center gap-2"><Switch checked={item.active} onCheckedChange={value => updateAppointmentConfig(index, "active", value)} />Active</label></div>
+                  </CardContent>
+                </Card>
+              ))}
+              <Button type="submit" disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save Appointment Types & Tariffs</Button>
+            </form>
+          </TabsContent>
+
           <TabsContent value="audit" className="space-y-4 mt-4">
             <Card>
               <CardHeader>
@@ -1921,6 +2027,53 @@ export default function SettingsPage() {
               </CommandGroup>
             </CommandList>
           </Command>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!editingStaff} onOpenChange={(open) => { if (!open) { setEditingStaff(null); setStaffEditPassword(""); } }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader><DialogTitle>Edit Staff User</DialogTitle><DialogDescription>Update account details and access. A new password revokes existing sessions.</DialogDescription></DialogHeader>
+          {editingStaff && <form onSubmit={saveStaffEdit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2"><Label>Name</Label><Input required value={editingStaff.name} onChange={(event) => setEditingStaff({ ...editingStaff, name: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Username</Label><Input value={editingStaff.username} disabled /></div>
+              <div className="space-y-2"><Label>Email</Label><Input required type="email" value={editingStaff.email} onChange={(event) => setEditingStaff({ ...editingStaff, email: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Phone</Label><Input value={editingStaff.phone ?? ""} onChange={(event) => setEditingStaff({ ...editingStaff, phone: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Role</Label><Select value={editingStaff.role} onValueChange={(value) => setEditingStaff({ ...editingStaff, role: value as UserRole })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["super_admin", "manager", "registration", "cash_point", "vitals", "doctor", "injection_room", "lab", "pharmacist", "hmo_desk", "hmo_admin", "records_officer"].map((role) => <SelectItem key={role} value={role}>{role.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label>Department</Label><Select value={editingStaff.departmentId ?? "none"} onValueChange={(value) => { const department = departments.find((item) => item.id === value); setEditingStaff({ ...editingStaff, departmentId: value === "none" ? undefined : value, department: department?.name }); }}><SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger><SelectContent><SelectItem value="none">No department</SelectItem>{departments.filter((item) => item.isActive).map((department) => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label>Status</Label><Select value={editingStaff.status} onValueChange={(value) => setEditingStaff({ ...editingStaff, status: value as ManagedStaff["status"] })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="active">Active</SelectItem><SelectItem value="inactive">Inactive</SelectItem><SelectItem value="on_leave">On leave</SelectItem></SelectContent></Select></div>
+              <div className="space-y-2"><Label>Staff Code</Label><Input value={editingStaff.id} disabled /></div>
+              <div className="space-y-2 sm:col-span-2"><Label>New Password (optional)</Label><Input type="password" minLength={8} maxLength={128} autoComplete="new-password" value={staffEditPassword} onChange={(event) => setStaffEditPassword(event.target.value)} placeholder="Leave blank to keep the current password" /></div>
+            </div>
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEditingStaff(null)}>Cancel</Button><Button disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save User</Button></div>
+          </form>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!editingDepartment} onOpenChange={(open) => { if (!open) setEditingDepartment(null); }}>
+        <DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Edit Department</DialogTitle><DialogDescription>Update the department name, code, description, and availability.</DialogDescription></DialogHeader>
+          {editingDepartment && <form onSubmit={saveDepartmentEdit} className="space-y-4">
+            <div className="space-y-2"><Label>Name</Label><Input required value={editingDepartment.name} onChange={(event) => setEditingDepartment({ ...editingDepartment, name: event.target.value })} /></div>
+            <div className="space-y-2"><Label>Code</Label><Input maxLength={40} value={editingDepartment.code ?? ""} onChange={(event) => setEditingDepartment({ ...editingDepartment, code: event.target.value })} /></div>
+            <div className="space-y-2"><Label>Description</Label><Textarea maxLength={1000} value={editingDepartment.description ?? ""} onChange={(event) => setEditingDepartment({ ...editingDepartment, description: event.target.value })} /></div>
+            <div className="flex items-center justify-between"><Label htmlFor="edit-department-active">Active</Label><Switch id="edit-department-active" checked={editingDepartment.isActive} onCheckedChange={(checked) => setEditingDepartment({ ...editingDepartment, isActive: checked })} /></div>
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEditingDepartment(null)}>Cancel</Button><Button disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save Department</Button></div>
+          </form>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!editingHmo} onOpenChange={(open) => { if (!open) setEditingHmo(null); }}>
+        <DialogContent className="sm:max-w-lg"><DialogHeader><DialogTitle>Edit HMO Provider</DialogTitle><DialogDescription>Update provider contact, coverage, tariff, and availability details.</DialogDescription></DialogHeader>
+          {editingHmo && <form onSubmit={saveHmoEdit} className="space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2"><Label>Name</Label><Input required value={editingHmo.name} onChange={(event) => setEditingHmo({ ...editingHmo, name: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Code</Label><Input maxLength={40} value={editingHmo.code ?? ""} onChange={(event) => setEditingHmo({ ...editingHmo, code: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Contact Person</Label><Input required value={editingHmo.contactPerson} onChange={(event) => setEditingHmo({ ...editingHmo, contactPerson: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Email</Label><Input required type="email" value={editingHmo.email} onChange={(event) => setEditingHmo({ ...editingHmo, email: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Phone</Label><Input required value={editingHmo.phone} onChange={(event) => setEditingHmo({ ...editingHmo, phone: event.target.value })} /></div>
+              <div className="space-y-2"><Label>Tariff Tier</Label><Input value={editingHmo.tariffTier ?? ""} onChange={(event) => setEditingHmo({ ...editingHmo, tariffTier: event.target.value })} /></div>
+              <div className="space-y-2 sm:col-span-2"><Label>Coverage Notes</Label><Textarea maxLength={1000} value={editingHmo.coverageNotes ?? ""} onChange={(event) => setEditingHmo({ ...editingHmo, coverageNotes: event.target.value })} /></div>
+            </div>
+            <div className="flex items-center justify-between"><Label htmlFor="edit-hmo-active">Active</Label><Switch id="edit-hmo-active" checked={editingHmo.isActive} onCheckedChange={(checked) => setEditingHmo({ ...editingHmo, isActive: checked })} /></div>
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEditingHmo(null)}>Cancel</Button><Button disabled={isSubmitting}>{isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Save Provider</Button></div>
+          </form>}
         </DialogContent>
       </Dialog>
       <Toaster />

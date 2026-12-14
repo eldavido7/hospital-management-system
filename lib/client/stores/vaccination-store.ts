@@ -65,6 +65,8 @@ type VaccinationStore = {
 };
 
 const requestKeys = new Map<string, IdempotencyRequest>();
+const orderLoadRequests = new Map<string, Promise<VaccinationOrder[]>>();
+let vaccinationCacheGeneration = 0;
 
 function requestKey(subject: string, input: unknown) {
   const signature = JSON.stringify(input);
@@ -102,18 +104,27 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
   loadOrders: async (status, refresh = false) => {
     const key = status ?? "all";
     if (!refresh && get().ordersHasLoaded && get().ordersLastQueryKey === key) return get().orders;
-    set({ isLoading: true, error: null });
-    try {
-      const query = status ? `?status=${encodeURIComponent(status)}` : "";
-      const { vaccinations } = await apiRequest<{ vaccinations: VaccinationOrder[] }>(`/api/vaccinations${query}`);
-      set({ orders: vaccinations, ordersLoaded: true, ordersLoadedStatus: key, ordersHasLoaded: true, ordersLastQueryKey: key });
-      return vaccinations;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load vaccinations." });
-      throw error;
-    } finally {
-      set({ isLoading: false });
-    }
+    const pending = orderLoadRequests.get(key);
+    if (pending) return pending;
+    const generation = vaccinationCacheGeneration;
+    let request!: Promise<VaccinationOrder[]>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const query = status ? `?status=${encodeURIComponent(status)}` : "";
+        const { vaccinations } = await apiRequest<{ vaccinations: VaccinationOrder[] }>(`/api/vaccinations${query}`);
+        if (generation === vaccinationCacheGeneration) set({ orders: vaccinations, ordersLoaded: true, ordersLoadedStatus: key, ordersHasLoaded: true, ordersLastQueryKey: key });
+        return vaccinations;
+      } catch (error) {
+        if (generation === vaccinationCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load vaccinations." });
+        throw error;
+      } finally {
+        if (generation === vaccinationCacheGeneration) set({ isLoading: false });
+        if (orderLoadRequests.get(key) === request) orderLoadRequests.delete(key);
+      }
+    })();
+    orderLoadRequests.set(key, request);
+    return request;
   },
 
   loadHistory: async (patientNumber) => {
@@ -220,7 +231,10 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     return vaccination;
   },
 
-  invalidate: () => set({
+  invalidate: () => {
+    vaccinationCacheGeneration += 1;
+    orderLoadRequests.clear();
+    set({
     orders: [],
     history: [],
     ordersLoaded: false,
@@ -228,5 +242,6 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     historyLoadedPatient: null,
     isLoading: false,
     error: null,
-  }),
+    });
+  },
 }));

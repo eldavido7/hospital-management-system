@@ -28,6 +28,13 @@ enum StaffStatus {
   on_leave
 }
 
+enum DoctorDutyStatus {
+  on_duty
+  on_call_standby
+  on_break
+  off_duty
+}
+
 enum PatientType {
   cash
   hmo
@@ -54,6 +61,8 @@ enum VisitStatus {
   awaiting_vitals
   in_progress
   ongoing_treatment
+  admission_pending
+  admitted
   completed
   cancelled
 }
@@ -272,6 +281,7 @@ model StaffUser {
   joinDate                         DateTime                           @db.Date
   departmentId                     String?
   department                       Department?                        @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: SetNull)
+  dutyShifts                       DoctorDutyShift[]
   leadsDepartment                  Department[]                       @relation("DepartmentHead")
   sessions                         AuthSession[]
   auditEvents                      AuditEvent[]
@@ -354,6 +364,8 @@ model AuthSession {
 model Department {
   id          String      @id @default(cuid())
   name        String      @unique
+  code        String?
+  description String?
   isActive    Boolean     @default(true)
   headStaffId String?
   head        StaffUser?  @relation("DepartmentHead", fields: [headStaffId], references: [id], onDelete: SetNull)
@@ -367,9 +379,12 @@ model Department {
 model HmoProvider {
   id            String     @id @default(cuid())
   name          String     @unique
+  code          String?
   contactPerson String
   email         String
   phone         String
+  coverageNotes String?
+  tariffTier    String?
   isActive      Boolean    @default(true)
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
@@ -465,6 +480,7 @@ model Appointment {
   scheduledAt           DateTime
   type                  String
   consultationType      String?
+  preferredShiftCode    String?
   status                AppointmentStatus @default(scheduled)
   doctorId              String?
   doctor                StaffUser?        @relation("AppointmentDoctor", fields: [doctorId], references: [id], onDelete: SetNull)
@@ -485,6 +501,7 @@ model Appointment {
   visit                 Visit?
   vaccinationOrder      VaccinationOrder?
 
+  @@index([status, scheduledAt])
   @@index([scheduledAt, status])
   @@index([patientId, scheduledAt])
   @@index([doctorId, scheduledAt, status])
@@ -550,6 +567,7 @@ model Visit {
 
   @@index([patientId, checkedInAt])
   @@index([status, checkedInAt])
+  @@index([status, createdAt])
   @@index([doctorId, status, checkedInAt])
   @@index([doctorId, doctorReviewRequired, status])
   @@map("visits")
@@ -610,6 +628,28 @@ model VisitAssignmentChange {
 
   @@index([visitId, createdAt])
   @@map("visit_assignment_changes")
+}
+
+model DoctorDutyShift {
+  id                    String           @id @default(cuid())
+  doctorId              String
+  doctor                StaffUser        @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  shiftCode             String
+  shiftName             String
+  status                DoctorDutyStatus
+  resumeStatus          DoctorDutyStatus?
+  acceptingNewPatients  Boolean          @default(true)
+  checkedInAt           DateTime         @default(now())
+  expectedEndAt         DateTime?
+  checkedOutAt          DateTime?
+  handoverNote          String?
+  createdById           String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@index([doctorId, checkedOutAt, status])
+  @@index([status, expectedEndAt])
+  @@map("doctor_duty_shifts")
 }
 
 model LabTest {
@@ -1255,6 +1295,7 @@ model HospitalSettings {
   consultationTypes    Json     @default("[]")
   appointmentTimeSlots Json     @default("[]")
   appointmentTypes     Json     @default("[]")
+  shiftDefinitions     Json     @default("[]")
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

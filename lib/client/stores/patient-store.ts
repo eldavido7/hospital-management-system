@@ -8,7 +8,7 @@ import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 
 type RegistrationOptions = { hmoProviders: Pick<HMOProvider, "id" | "name" | "isActive">[]; staff: Staff[]; staffDiscount: number };
 type DuplicateWarning = { patientId: string; patientType: "cash" | "hmo" } | null;
-export type PatientSearchResult = Pick<Patient, "id" | "name" | "age" | "gender" | "phone" | "email" | "lastVisit" | "patientType" | "hmoProvider">;
+export type PatientSearchResult = Pick<Patient, "id" | "name" | "age" | "gender" | "phone" | "email" | "lastVisit" | "patientType" | "hmoProvider" | "careStatus">;
 type PatientSearchPage = { patients: PatientSearchResult[]; total: number; page: number; pageSize: number };
 type PatientStore = {
   patients: Patient[];

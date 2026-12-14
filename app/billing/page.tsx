@@ -80,6 +80,7 @@ export default function BillingPage() {
   const todaysPaidBills = useBillingStore((state) => state.paidTodayBills);
   const cancelledBills = useBillingStore((state) => state.cancelledBills);
   const dashboardLoaded = useBillingStore((state) => state.dashboardLoaded);
+  const billingLoading = useBillingStore((state) => state.isLoading);
   const billingError = useBillingStore((state) => state.error);
   const account = useBillingStore((state) => state.account);
   const accountLoadingPatient = useBillingStore(
@@ -110,8 +111,11 @@ export default function BillingPage() {
   }, [bills, debouncedSearchTerm]);
 
   useEffect(() => {
-    if (!dashboardLoaded) loadDashboard().catch(() => undefined);
-  }, [dashboardLoaded, loadDashboard]);
+    if (dashboardLoaded) return;
+    let active = true;
+    void loadDashboard().catch((error) => { if (active) toast({ title: "Unable to load billing dashboard", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }); });
+    return () => { active = false; };
+  }, [dashboardLoaded, loadDashboard, toast]);
 
   useEffect(() => {
     const billId = searchParams.get("billId");
@@ -125,17 +129,17 @@ export default function BillingPage() {
       } else if (dashboardLoaded) {
         loadBill(billId)
           .then(() => setSelectedBill(billId))
-          .catch(() => undefined);
+          .catch((error) => toast({ title: "Unable to load bill", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
       }
     }
-  }, [searchParams, bills, dashboardLoaded, getBillById, loadBill]);
+  }, [searchParams, bills, dashboardLoaded, getBillById, loadBill, toast]);
 
   const selectedBillData = selectedBill ? getBillById(selectedBill) : undefined;
   useEffect(() => {
     if (selectedBillData?.canUseAccountBalance) {
-      loadAccount(selectedBillData.patientId).catch(() => undefined);
+      loadAccount(selectedBillData.patientId).catch((error) => toast({ title: "Unable to load patient account", description: error instanceof Error ? error.message : "Reload the patient's account and retry.", variant: "destructive" }));
     }
-  }, [selectedBillData?.patientId, selectedBillData?.canUseAccountBalance, loadAccount]);
+  }, [selectedBillData?.patientId, selectedBillData?.canUseAccountBalance, loadAccount, toast]);
   useEffect(() => {
     if (!selectedBillData?.canUseAccountBalance && paymentMethod === "balance") {
       setPaymentMethod("cash");
@@ -492,7 +496,9 @@ export default function BillingPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {!dashboardLoaded ? (
+        billingLoading ? <PageLoading label="Loading bills and payments..." /> : <div className="space-y-3 rounded-lg border p-6"><p role="alert" className="text-destructive">{billingError || "Billing data did not finish loading."}</p><Button variant="outline" onClick={() => void loadDashboard(true).catch((error) => toast({ title: "Unable to load billing dashboard", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }))} disabled={billingLoading}>{billingLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Retry</Button></div>
+      ) : <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-1">
             <Tabs
               onValueChange={handleTabChange}
@@ -1081,7 +1087,7 @@ export default function BillingPage() {
               </Card>
             )}
           </div>
-        </div>
+        </div>}
       </div>
       <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
         <DialogContent>

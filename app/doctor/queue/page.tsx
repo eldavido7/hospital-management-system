@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { ClipboardList, Loader2, Stethoscope } from "lucide-react";
+import { ClipboardList, Loader2, RefreshCw, Stethoscope } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
@@ -14,8 +14,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import OrderAdmissionDialog from "@/components/order-admission-dialog";
+import { PatientCareStatusBadge } from "@/components/patient-care-status-badge";
 import { useClinicalStore } from "@/lib/client/stores/clinical-store";
 import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export default function DoctorQueuePage() {
   const { user } = useAuth();
@@ -51,10 +53,17 @@ export default function DoctorQueuePage() {
   const isSubmitting = submittingAction !== null;
   const [isRetryingCatalog, setIsRetryingCatalog] = useState(false);
   const [page, setPage] = useState(1);
+  const [queueTab, setQueueTab] = useState<"waiting" | "in_progress" | "completed" | "auto_closed">("waiting");
   const pageSize = 5;
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
   const canAssign = ["doctor", "manager", "super_admin"].includes(user?.role ?? "");
-  const visibleVisits = visits.slice((page - 1) * pageSize, page * pageSize);
+  const tabVisits = visits.filter((visit) => {
+    if (queueTab === "waiting") return ["in_progress", "authorization_denied"].includes(visit.workflowStatus) && !visit.autoClosedReason;
+    if (queueTab === "in_progress") return visit.workflowStatus === "ongoing_treatment" && !visit.autoClosedReason;
+    if (queueTab === "completed") return ["completed", "admission_pending", "admitted"].includes(visit.workflowStatus) && !visit.autoClosedReason;
+    return Boolean(visit.autoClosedReason);
+  });
+  const visibleVisits = tabVisits.slice((page - 1) * pageSize, page * pageSize);
   const canEditConsultation = activeVisit?.workflowStatus === "in_progress" && activeVisit.doctorReviewRequired;
   const prescriptionItems = useMemo(() => prescriptions.split("\n").map((line) => {
     const [medication, ...instruction] = line.split(" - ");
@@ -67,12 +76,20 @@ export default function DoctorQueuePage() {
       : "complete";
 
   useEffect(() => {
-    void loadQueue("doctor").catch(() => undefined);
-  }, [loadQueue]);
+    let active = true;
+    void loadQueue("doctor").catch((loadError) => {
+      if (active) toast({ title: "Unable to load doctor queue", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
+    });
+    return () => { active = false; };
+  }, [loadQueue, toast]);
 
   useEffect(() => {
-    void loadLabTests().catch(() => undefined);
-  }, [loadLabTests]);
+    let active = true;
+    void loadLabTests().catch((loadError) => {
+      if (active) toast({ title: "Unable to load laboratory catalog", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
+    });
+    return () => { active = false; };
+  }, [loadLabTests, toast]);
 
   useEffect(() => {
     if (!activeVisit) return;
@@ -276,11 +293,24 @@ export default function DoctorQueuePage() {
   return (
     <MainLayout>
       <div className="space-y-6">
-        <div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
           <h1 className="text-3xl font-bold tracking-tight">Doctor&apos;s Queue</h1>
           <p className="text-muted-foreground">Review authorized encounters and record consultations.</p>
+          </div>
+          <Button variant="outline" disabled={isLoading} onClick={() => void loadQueue("doctor", true).then(() => toast({ title: "Doctor queue refreshed" })).catch((refreshError) => toast({ title: "Unable to refresh queue", description: refreshError instanceof Error ? refreshError.message : "Please retry.", variant: "destructive" }))}>
+            {isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh queue"}
+          </Button>
         </div>
 
+        <Tabs value={queueTab} onValueChange={(value) => { setQueueTab(value as typeof queueTab); setPage(1); setActiveVisitId(null); }}>
+          <TabsList className="grid w-full grid-cols-2 md:w-[36rem] md:grid-cols-4">
+            <TabsTrigger value="waiting">Waiting</TabsTrigger>
+            <TabsTrigger value="in_progress">In Progress</TabsTrigger>
+            <TabsTrigger value="completed">Completed / Admitted</TabsTrigger>
+            <TabsTrigger value="auto_closed">Auto-Closed</TabsTrigger>
+          </TabsList>
+        </Tabs>
         <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
           <Card>
             <CardHeader>
@@ -288,17 +318,17 @@ export default function DoctorQueuePage() {
               <CardDescription>Assigned encounters requiring doctor review</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {isLoading && !queueLoaded ? <p className="text-sm text-muted-foreground">Loading queue…</p> : null}
+              {isLoading && !queueLoaded ? <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading queue…</div> : null}
               {error ? (
                 <div className="space-y-2 text-sm text-destructive">
                   <p>{error}</p>
                   <Button variant="outline" size="sm" disabled={isLoading} onClick={() => void loadQueue("doctor", true).catch((retryError) => toast({ title: "Unable to refresh queue", description: retryError instanceof Error ? retryError.message : "Please retry.", variant: "destructive" }))}>{isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{isLoading ? "Retrying..." : "Retry"}</Button>
                 </div>
               ) : null}
-              {queueLoaded && visits.length === 0 && !error ? (
+              {queueLoaded && tabVisits.length === 0 && !error ? (
                 <div className="py-8 text-center text-muted-foreground">
                   <ClipboardList className="mx-auto mb-2 h-12 w-12 opacity-30" />
-                  <p>No encounters require review.</p>
+                  <p>No encounters in this queue.</p>
                 </div>
               ) : null}
               {visibleVisits.map((visit) => (
@@ -322,7 +352,7 @@ export default function DoctorQueuePage() {
                   <p className="mt-1 line-clamp-2 text-sm">{visit.presentingComplaints || "Consultation"}</p>
                 </button>
               ))}
-              <PaginationControls page={page} pageSize={pageSize} totalItems={visits.length} onPageChange={setPage} />
+              <PaginationControls page={page} pageSize={pageSize} totalItems={tabVisits.length} onPageChange={setPage} />
             </CardContent>
           </Card>
 
@@ -351,6 +381,7 @@ export default function DoctorQueuePage() {
                         Auto-Closed / Expired
                       </Badge>
                     )}
+                    {activeVisit.careStatus && <PatientCareStatusBadge status={activeVisit.careStatus} />}
                   </section>
 
                   {activeVisit.assignmentChanges.length > 0 && (
@@ -555,7 +586,17 @@ export default function DoctorQueuePage() {
                     ) : null}
 
                     <div className="flex flex-wrap justify-end gap-2">
-                      <OrderAdmissionDialog patientId={activeVisit.patient.id} patientName={activeVisit.patient.name} visitNumber={activeVisit.id} />
+                      {activeVisit.careStatus ? (
+                        <PatientCareStatusBadge status={activeVisit.careStatus} />
+                      ) : (
+                        <OrderAdmissionDialog
+                          patientId={activeVisit.patient.id}
+                          patientName={activeVisit.patient.name}
+                          visitNumber={activeVisit.id}
+                          encounterDocumentation={{ diagnosis, physicalExamination, notes, treatmentPlan }}
+                          disabled={!canEditConsultation || isSubmitting}
+                        />
+                      )}
                       <Button type="button" disabled={isSubmitting || !canEditConsultation} onClick={() => void submitConsultation(consultationAction)}>
                         {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" /> : null}
                         {isSubmitting

@@ -142,12 +142,16 @@ export default function LaboratoryPage() {
   const canCreateOrder = user?.role === "lab" || isManager;
 
   useEffect(() => {
-    void loadTests().catch(() => undefined);
-  }, [loadTests]);
+    let active = true;
+    void loadTests().catch((loadError) => { if (active) toast({ title: "Unable to load laboratory catalog", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" }); });
+    return () => { active = false; };
+  }, [loadTests, toast]);
 
   useEffect(() => {
-    void loadAllRequests().catch(() => undefined);
-  }, [loadAllRequests]);
+    let active = true;
+    void loadAllRequests().catch((loadError) => { if (active) toast({ title: "Unable to load laboratory requests", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" }); });
+    return () => { active = false; };
+  }, [loadAllRequests, toast]);
 
   useEffect(() => {
     setCurrentPage(1);

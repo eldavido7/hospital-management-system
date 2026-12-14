@@ -8,6 +8,20 @@ import { toSettingsDto } from "@/lib/server/admin";
 import { writeAudit } from "@/lib/server/audit";
 
 const labelValueSchema = z.object({ value: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(120) });
+const appointmentTypeSchema = z.object({
+  value: z.string().trim().min(1).max(80), label: z.string().trim().min(1).max(120),
+  category: z.string().trim().min(1).max(80), defaultFee: z.number().nonnegative().max(100_000_000),
+  durationMinutes: z.number().int().positive().max(1440),
+  routingTarget: z.enum(["doctor", "nursing", "diagnostic_only"]),
+  defaultDepartmentCode: z.string().trim().max(80).optional(),
+  bypassUpfrontPayment: z.boolean(), active: z.boolean(),
+});
+const shiftDefinitionSchema = z.object({
+  code: z.string().trim().min(1).max(80), name: z.string().trim().min(1).max(120),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
+  crossesMidnight: z.boolean(), isOpenEnded: z.boolean(), graceMinutes: z.number().int().min(0).max(1440), active: z.boolean(),
+});
 const updateSchema = z.object({
   hospitalName: z.string().trim().min(1).max(180),
   address: z.string().trim().max(500),
@@ -24,7 +38,8 @@ const updateSchema = z.object({
   timezone: z.string().trim().min(1).max(80).default("Africa/Lagos"),
   consultationTypes: z.array(labelValueSchema).max(100),
   appointmentTimeSlots: z.array(z.string().trim().min(1).max(40)).max(100),
-  appointmentTypes: z.array(labelValueSchema).max(100),
+  appointmentTypes: z.array(appointmentTypeSchema).max(100),
+  shiftDefinitions: z.array(shiftDefinitionSchema).max(30),
 });
 
 export async function GET() {

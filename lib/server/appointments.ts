@@ -1,9 +1,16 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import type { Prisma } from "@/lib/generated/prisma/client";
+import { getPatientCareStatus } from "@/lib/server/patient-care-status";
 
 export const appointmentInclude = {
-  patient: { select: { patientNumber: true, firstName: true, lastName: true, patientType: true } },
+  patient: {
+    select: {
+      patientNumber: true, firstName: true, lastName: true, patientType: true,
+      admissionRequests: { where: { status: { in: ["pending_admission", "hmo_pending"] } }, orderBy: { createdAt: "desc" }, take: 1, select: { requestNumber: true, status: true } },
+      admissions: { where: { status: { in: ["admitted", "discharge_initiated"] } }, orderBy: { admittedAt: "desc" }, take: 1, select: { admissionNumber: true, status: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } } },
+    },
+  },
   doctor: { select: { staffCode: true, name: true } },
   visit: {
     include: {
@@ -73,10 +80,12 @@ export function toAppointmentDto(appointment: AppointmentRecord, timezone: strin
     doctor: appointment.doctor?.name,
     doctorId: appointment.doctor?.staffCode,
     consultationType: appointment.consultationType ?? undefined,
+    preferredShiftCode: appointment.preferredShiftCode ?? undefined,
     notes: appointment.notes ?? undefined,
     presentingComplaints: appointment.presentingComplaints ?? undefined,
     historyOfComplaints: appointment.historyOfComplaints ?? undefined,
     visitId: appointment.visit?.visitNumber,
+    careStatus: getPatientCareStatus(appointment.patient.admissionRequests, appointment.patient.admissions),
     billId: appointment.visit?.bills[0]?.billNumber,
     visitStatus: appointment.visit?.status,
     visitLabRequestStatuses: appointment.visit?.labRequests.map((request) => request.status),

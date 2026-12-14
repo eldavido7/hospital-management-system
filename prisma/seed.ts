@@ -7,6 +7,25 @@ const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL must be configured before running the seed.");
 const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: databaseUrl }) });
 
+function nextLocalShiftEnd(time: string, dayOffset: number, timezone: string) {
+  const now = new Date();
+  const dateParts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now);
+  const values = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  const localDate = new Date(Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day) + dayOffset));
+  const date = localDate.toISOString().slice(0, 10);
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = time.split(":").map(Number);
+  const wallClock = Date.UTC(year, month - 1, day, hour, minute);
+  let guess = wallClock;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
+    const local = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    const observed = Date.UTC(Number(local.year), Number(local.month) - 1, Number(local.day), Number(local.hour), Number(local.minute));
+    guess += wallClock - observed;
+  }
+  return new Date(guess);
+}
+
 export const DEMO_ADMIN_USERNAME = "admin";
 export const DEMO_PASSWORD = "Demo123!";
 
@@ -75,8 +94,26 @@ const seedHospitalSettings = {
   ],
   appointmentTimeSlots: ["08:00 AM", "08:30 AM", "09:00 AM", "09:30 AM", "10:00 AM", "10:30 AM"],
   appointmentTypes: [
-    { value: "consultation", label: "Consultation" },
-    { value: "follow-up", label: "Follow-up" },
+    { value: "initial", label: "Initial Consultation", category: "Consultation", defaultFee: 5000, durationMinutes: 30, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "follow_up", label: "Follow-Up / Review", category: "Consultation", defaultFee: 2500, durationMinutes: 20, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "specialist", label: "Specialist / Consultant", category: "Consultation", defaultFee: 10000, durationMinutes: 45, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "urgent_walk_in", label: "Urgent / Acute Walk-In", category: "Urgent Care", defaultFee: 7500, durationMinutes: 30, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "emergency", label: "Emergency / Triage", category: "Emergency", defaultFee: 5000, durationMinutes: 30, routingTarget: "nursing", bypassUpfrontPayment: true, active: true },
+    { value: "antenatal", label: "Antenatal / Postnatal ANC", category: "Maternal Care", defaultFee: 5000, durationMinutes: 30, routingTarget: "doctor", defaultDepartmentCode: "obstetrics-gynecology", bypassUpfrontPayment: false, active: true },
+    { value: "well_baby", label: "Well-Baby / Growth Check", category: "Pediatrics", defaultFee: 5000, durationMinutes: 30, routingTarget: "doctor", defaultDepartmentCode: "pediatrics", bypassUpfrontPayment: false, active: true },
+    { value: "medical_checkup", label: "Wellness / Medical Checkup", category: "Preventive Care", defaultFee: 7500, durationMinutes: 45, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "pre_op", label: "Pre-Operative Assessment", category: "Surgical Care", defaultFee: 10000, durationMinutes: 45, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "post_op_dressing", label: "Post-Op / Wound Dressing", category: "Nursing Care", defaultFee: 5000, durationMinutes: 30, routingTarget: "nursing", bypassUpfrontPayment: false, active: true },
+    { value: "minor_procedure", label: "Minor Procedure", category: "Procedure", defaultFee: 10000, durationMinutes: 60, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "chronic_care", label: "Chronic Care Clinic", category: "Consultation", defaultFee: 5000, durationMinutes: 30, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+    { value: "diagnostic_only", label: "Diagnostic / Lab-Only", category: "Diagnostic", defaultFee: 0, durationMinutes: 15, routingTarget: "diagnostic_only", bypassUpfrontPayment: false, active: true },
+    { value: "telemedicine", label: "Telemedicine / Virtual", category: "Consultation", defaultFee: 5000, durationMinutes: 30, routingTarget: "doctor", bypassUpfrontPayment: false, active: true },
+  ],
+  shiftDefinitions: [
+    { code: "day", name: "Day Shift", startTime: "08:00", endTime: "20:00", crossesMidnight: false, isOpenEnded: false, graceMinutes: 120, active: true },
+    { code: "night", name: "Night Shift", startTime: "20:00", endTime: "08:00", crossesMidnight: true, isOpenEnded: false, graceMinutes: 120, active: true },
+    { code: "shift_24h", name: "24-Hour Shift", startTime: "08:00", endTime: "08:00", crossesMidnight: true, isOpenEnded: false, graceMinutes: 120, active: true },
+    { code: "on_call", name: "On-Call Duty", startTime: "", endTime: "", crossesMidnight: true, isOpenEnded: true, graceMinutes: 0, active: true },
   ],
 };
 
@@ -108,6 +145,7 @@ type DemoBillItem = {
 
 async function resetDatabase() {
   await prisma.authSession.deleteMany();
+  await prisma.doctorDutyShift.deleteMany();
   await prisma.auditEvent.deleteMany();
   await prisma.hmoClaimStatusHistory.deleteMany();
   await prisma.hmoClaimItem.deleteMany();
@@ -266,8 +304,25 @@ async function seedMasterData() {
       consultationTypes: seedHospitalSettings.consultationTypes ?? [],
       appointmentTimeSlots: seedHospitalSettings.appointmentTimeSlots ?? [],
       appointmentTypes: seedHospitalSettings.appointmentTypes ?? [],
+      shiftDefinitions: seedHospitalSettings.shiftDefinitions,
     },
   });
+
+  const timezone = process.env.HOSPITAL_TIMEZONE ?? seedHospitalSettings.timezone;
+  const currentParts = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const currentValues = Object.fromEntries(currentParts.map(part => [part.type, part.value]));
+  const localMinutes = Number(currentValues.hour) * 60 + Number(currentValues.minute);
+  const dayEndOffset = localMinutes > 22 * 60 ? 1 : 0;
+  const nightEndOffset = localMinutes < 8 * 60 ? 0 : 1;
+  for (const seededDuty of [
+    { username: "doctor", shiftCode: "day", shiftName: "Day Shift", status: "on_duty" as const, expectedEndAt: nextLocalShiftEnd("20:00", dayEndOffset, timezone) },
+    { username: "drjohnson", shiftCode: "night", shiftName: "Night Shift", status: "on_duty" as const, expectedEndAt: nextLocalShiftEnd("08:00", nightEndOffset, timezone) },
+    { username: "drnwachukwu", shiftCode: "on_call", shiftName: "On-Call Duty", status: "on_call_standby" as const, expectedEndAt: null },
+  ]) {
+    const doctor = staffByUsername.get(seededDuty.username);
+    if (!doctor) continue;
+    await prisma.doctorDutyShift.create({ data: { doctorId: doctor.id, shiftCode: seededDuty.shiftCode, shiftName: seededDuty.shiftName, status: seededDuty.status, acceptingNewPatients: seededDuty.status === "on_duty", expectedEndAt: seededDuty.expectedEndAt, checkedInAt: new Date(), createdById: doctor.id } });
+  }
 
   for (const test of seedLabTests) {
     const ranges = test.ranges;

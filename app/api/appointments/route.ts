@@ -4,10 +4,12 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { appointmentInclude, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
+import { appointmentInclude, hospitalLocalDate, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { writeAudit } from "@/lib/server/audit";
 import { createConsultationBillForVisit } from "@/lib/server/billing";
-import { runStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
+import { findCurrentDuty } from "@/lib/server/doctor-duty";
+import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
 
 const appointmentSchema = z.object({
   patientId: z.string().min(1),
@@ -20,6 +22,9 @@ const appointmentSchema = z.object({
   presentingComplaints: z.string().trim().max(2000).optional(),
   historyOfComplaints: z.string().trim().max(5000).optional(),
   walkIn: z.boolean().optional(),
+  includeStandbyOverride: z.boolean().optional(),
+  departmentId: z.string().optional(),
+  preferredShiftCode: z.string().max(80).optional(),
 });
 
 async function hospitalTimezone() {
@@ -31,7 +36,7 @@ export async function GET(request: Request) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "appointments");
-    await runStaleAppointmentAndVisitSweep();
+    scheduleStaleAppointmentAndVisitSweep();
     const timezone = await hospitalTimezone();
     const url = new URL(request.url);
     const patientId = url.searchParams.get("patientId");
@@ -67,14 +72,38 @@ export async function POST(request: Request) {
 
     const patient = await prisma.patient.findFirst({ where: { patientNumber: input.patientId, archivedAt: null } });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+    const settings = await prisma.hospitalSettings.findUnique({ where: { id: "default" } });
+    if (!settings) throw new ApiError(500, "Hospital settings are unavailable.", "HOSPITAL_SETTINGS_MISSING");
+    const typeCode = input.consultationType || input.type;
+    const typeConfig = normalizeAppointmentTypes(settings.appointmentTypes).find((item) => item.value === typeCode && item.active);
+    if (!typeConfig) throw new ApiError(400, "Select an active appointment type.", "INVALID_APPOINTMENT_TYPE");
+    if (input.preferredShiftCode && !normalizeShifts(settings.shiftDefinitions).some(item => item.code === input.preferredShiftCode && item.active)) throw new ApiError(400, "Select an active preferred shift.", "INVALID_SHIFT");
     let doctorId: string | null = null;
+    let selectedDoctor: { id: string; staffCode: string; departmentId: string | null } | null = null;
     if (input.doctorId) {
-      const doctor = await prisma.staffUser.findFirst({ where: { staffCode: input.doctorId, role: "doctor", status: "active" }, select: { id: true } });
+      const doctor = await prisma.staffUser.findFirst({ where: { staffCode: input.doctorId, role: "doctor", status: "active" }, select: { id: true, staffCode: true, departmentId: true } });
       if (!doctor) throw new ApiError(400, "Select an active doctor.", "INVALID_DOCTOR");
+      if (input.departmentId && doctor.departmentId !== input.departmentId) throw new ApiError(400, "The selected doctor is not in the selected department.", "DOCTOR_DEPARTMENT_MISMATCH");
+      if (typeConfig.defaultDepartmentCode && doctor.departmentId) {
+        const department = await prisma.department.findUnique({ where: { id: doctor.departmentId }, select: { name: true } });
+        const code = department?.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+        if (code !== typeConfig.defaultDepartmentCode) throw new ApiError(400, "Select a doctor in the appointment type's default department.", "APPOINTMENT_TYPE_DEPARTMENT_MISMATCH");
+      }
       doctorId = doctor.id;
+      selectedDoctor = doctor;
     }
-    if (input.walkIn && (!doctorId || !input.presentingComplaints)) {
-      throw new ApiError(400, "A doctor and presenting complaint are required for a walk-in consultation.", "WALK_IN_DETAILS_REQUIRED");
+    const doctorRequired = typeConfig.routingTarget === "doctor";
+    if (input.walkIn && ((!doctorId && doctorRequired) || (!input.presentingComplaints && typeConfig.routingTarget !== "diagnostic_only"))) {
+      throw new ApiError(400, "Select the required doctor and enter a presenting complaint.", "WALK_IN_DETAILS_REQUIRED");
+    }
+    if (input.walkIn && selectedDoctor) {
+      const duty = await findCurrentDuty(selectedDoctor.id);
+      const isToday = hospitalLocalDate(scheduledAt, timezone) === hospitalLocalDate(new Date(), timezone);
+      const normalDuty = duty?.status === "on_duty" && duty.acceptingNewPatients;
+      const emergencyStandby = ["emergency", "specialist"].includes(typeCode) && duty?.status === "on_call_standby";
+      if (isToday && !normalDuty && !emergencyStandby && !input.includeStandbyOverride) {
+        throw new ApiError(409, "This doctor is off duty or not accepting new patients. Choose an on-duty doctor or enable the duty override.", "DOCTOR_NOT_ACCEPTING_PATIENTS");
+      }
     }
 
     const appointment = await prisma.$transaction(async (tx) => {
@@ -90,6 +119,7 @@ export async function POST(request: Request) {
           scheduledAt,
           type: input.type,
           consultationType: input.consultationType,
+          preferredShiftCode: input.preferredShiftCode,
           status: input.walkIn ? "checked_in" : "scheduled",
           doctorId,
           notes: input.notes,
@@ -106,15 +136,22 @@ export async function POST(request: Request) {
             patientId: patient.id,
             appointmentId: created.id,
             paymentMode: patient.patientType,
-            status: patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
+            status: patient.patientType === "hmo"
+              ? "awaiting_hmo_authorization"
+              : typeConfig.bypassUpfrontPayment || typeConfig.defaultFee === 0
+                ? "awaiting_vitals"
+                : "awaiting_payment",
             doctorId,
-            type: input.consultationType || input.type,
+            type: typeCode,
+            doctorReviewRequired: typeConfig.routingTarget === "doctor",
             presentingComplaints: input.presentingComplaints,
             historyOfComplaints: input.historyOfComplaints,
             notes: input.notes,
           },
         });
-        if (patient.patientType === "cash") await createConsultationBillForVisit(tx, visit.id, actor.id);
+        if (patient.patientType === "cash" && !typeConfig.bypassUpfrontPayment && typeConfig.defaultFee > 0) {
+          await createConsultationBillForVisit(tx, visit.id, actor.id, typeConfig.defaultFee);
+        }
       }
       await writeAudit({ actorId: actor.id, action: input.walkIn ? "visit.walk_in_created" : "appointment.created", entityType: "appointment", entityId: created.id, metadata: { appointmentNumber: created.appointmentNumber, patientNumber: patient.patientNumber, walkIn: input.walkIn ?? false } }, tx);
       return tx.appointment.findUniqueOrThrow({ where: { id: created.id }, include: appointmentInclude });

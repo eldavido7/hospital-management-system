@@ -52,17 +52,23 @@ export default function VitalsPage() {
   );
 
   useEffect(() => {
-    void loadQueue("vitals").catch(() => undefined);
-  }, [loadQueue]);
+    let active = true;
+    void loadQueue("vitals").catch((loadError) => {
+      if (active) toast({ title: "Unable to load vitals queue", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
+    });
+    return () => { active = false; };
+  }, [loadQueue, toast]);
 
   useEffect(() => {
+    let active = true;
     void loadVaccinations("awaiting_review").catch((loadError) => {
-      toast({
+      if (active) toast({
         title: "Unable to load vaccination review queue",
         description: loadError instanceof Error ? loadError.message : "Refresh and retry.",
         variant: "destructive",
       });
     });
+    return () => { active = false; };
   }, [loadVaccinations, toast]);
 
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
@@ -152,7 +158,7 @@ export default function VitalsPage() {
               <CardDescription>Authorized encounters waiting for vitals</CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {isLoading && !queueLoaded ? <p className="text-sm text-muted-foreground">Loading queue…</p> : null}
+              {isLoading && !queueLoaded ? <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading vitals queue…</div> : null}
               {error ? (
                 <div className="space-y-2 text-sm text-destructive">
                   <p>{error}</p>

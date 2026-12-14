@@ -21,6 +21,16 @@ export interface Staff {
   phone?: string;
   address?: string;
   department?: string;
+  departmentId?: string;
+  departmentName?: string;
+  isOnDuty?: boolean;
+  isStandbyOnCall?: boolean;
+  dutyStatus?: "on_duty" | "on_call_standby" | "on_break" | "off_duty";
+  acceptingNewPatients?: boolean;
+  shiftCode?: string;
+  shiftName?: string;
+  expectedEndAt?: string | null;
+  waitingQueueCount?: number;
   status: "active" | "inactive" | "on_leave";
   joinDate: string;
 }
@@ -32,6 +42,9 @@ export interface HMOProvider {
   email: string;
   phone: string;
   isActive: boolean;
+  code?: string | null;
+  coverageNotes?: string | null;
+  tariffTier?: string | null;
 }
 
 export interface Department {
@@ -39,6 +52,8 @@ export interface Department {
   name: string;
   head: string;
   isActive: boolean;
+  code?: string | null;
+  description?: string | null;
 }
 
 export interface HospitalSettings {
@@ -57,7 +72,33 @@ export interface HospitalSettings {
   timezone?: string;
   consultationTypes?: Array<{ value: string; label: string }>;
   appointmentTimeSlots?: string[];
-  appointmentTypes?: Array<{ value: string; label: string }>;
+  appointmentTypes?: AppointmentTypeConfig[];
+  shiftDefinitions?: ShiftDefinition[];
+}
+
+export interface ShiftDefinition {
+  code: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  crossesMidnight: boolean;
+  isOpenEnded: boolean;
+  graceMinutes: number;
+  active: boolean;
+}
+
+export type AppointmentRoutingTarget = "doctor" | "nursing" | "diagnostic_only";
+
+export interface AppointmentTypeConfig {
+  value: string;
+  label: string;
+  category: string;
+  defaultFee: number;
+  durationMinutes: number;
+  routingTarget: AppointmentRoutingTarget;
+  defaultDepartmentCode?: string;
+  bypassUpfrontPayment: boolean;
+  active: boolean;
 }
 
 export interface Patient {
@@ -73,6 +114,7 @@ export interface Patient {
   address?: string;
   lastVisit?: string;
   patientType: "cash" | "hmo";
+  careStatus?: PatientCareStatus;
   hmoProvider?: string;
   hmoPolicyNumber?: string;
   medicalHistory?: string[];
@@ -94,7 +136,7 @@ export interface Patient {
     autoClosedReason?: string;
     autoClosedCreditedAmount?: number;
     notes?: string;
-    workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
+    workflowStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "admission_pending" | "admitted" | "completed" | "cancelled";
     doctorReviewRequired?: boolean;
     labRequestStatuses?: string[];
     pharmacyOrderStatuses?: string[];
@@ -165,6 +207,14 @@ export interface Patient {
   };
 }
 
+export interface PatientCareStatus {
+  kind: "admission_pending" | "admitted" | "discharge_pending";
+  requestNumber?: string;
+  admissionNumber?: string;
+  wardName?: string;
+  bedNumber?: string;
+}
+
 export interface Appointment {
   id: string;
   patientId: string;
@@ -176,12 +226,14 @@ export interface Appointment {
   doctor?: string;
   doctorId?: string;
   consultationType?: string;
+  preferredShiftCode?: string;
   notes?: string;
   presentingComplaints?: string;
   historyOfComplaints?: string;
   visitId?: string;
+  careStatus?: PatientCareStatus;
   billId?: string;
-  visitStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "completed" | "cancelled";
+  visitStatus?: "awaiting_payment" | "awaiting_hmo_authorization" | "authorization_denied" | "awaiting_vitals" | "in_progress" | "ongoing_treatment" | "admission_pending" | "admitted" | "completed" | "cancelled";
   visitLabRequestStatuses?: string[];
   visitPharmacyOrderStatuses?: string[];
   visitPrescriptionWaitingForPharmacy?: boolean;

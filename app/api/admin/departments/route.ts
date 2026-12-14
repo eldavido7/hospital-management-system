@@ -8,6 +8,8 @@ import { writeAudit } from "@/lib/server/audit";
 
 const departmentSchema = z.object({
   name: z.string().trim().min(1).max(120),
+  code: z.string().trim().max(40).optional().nullable(),
+  description: z.string().trim().max(1000).optional().nullable(),
   isActive: z.boolean().optional(),
   headStaffCode: z.string().optional().nullable(),
 });
@@ -15,12 +17,16 @@ const departmentSchema = z.object({
 function dto(department: {
   id: string;
   name: string;
+  code: string | null;
+  description: string | null;
   isActive: boolean;
   head: { staffCode: string; name: string } | null;
 }) {
   return {
     id: department.id,
     name: department.name,
+    code: department.code,
+    description: department.description,
     isActive: department.isActive,
     head: department.head?.name ?? "",
     headStaffCode: department.head?.staffCode ?? "",
@@ -55,7 +61,7 @@ export async function POST(request: Request) {
         headStaffId = head.id;
       }
       const created = await tx.department.create({
-        data: { name: input.name, isActive: input.isActive ?? true, headStaffId },
+        data: { name: input.name, code: input.code ?? null, description: input.description ?? null, isActive: input.isActive ?? true, headStaffId },
         include: { head: { select: { staffCode: true, name: true } } },
       });
       await writeAudit(

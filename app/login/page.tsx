@@ -20,6 +20,7 @@ import { AlertCircle, Loader2 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Toaster } from "@/components/ui/toaster";
 import { PageLoading } from "@/components/ui/page-loading";
+import Image from "next/image";
 
 export default function LoginPage() {
   const [username, setUsername] = useState("");
@@ -64,9 +65,8 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-background">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <h1 className="text-3xl font-bold text-primary">
-            Hospital Management System
-          </h1>
+          <Image src="/icon.svg" width={64} height={64} alt="Hospital logo" className="mx-auto mb-3" />
+          <h1 className="text-3xl font-bold text-primary">Hospital Management System</h1>
           <p className="text-muted-foreground mt-2">
             Login to access your dashboard
           </p>

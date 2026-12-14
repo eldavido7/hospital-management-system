@@ -153,7 +153,9 @@ export default function InjectionRoomPage() {
           </div>;
         })}</div>
       </article>)}
-      {queue.length === 0 && <p className="py-6 text-center text-muted-foreground">{pharmacy.isLoading && !pharmacy.ordersLoaded ? "Loading..." : "No injection orders in this queue."}</p>}
+      {queue.length === 0 && (pharmacy.isLoading && !pharmacy.ordersLoaded
+        ? <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading injection orders...</div>
+        : <p className="py-6 text-center text-muted-foreground">No injection orders in this queue.</p>)}
     </>;
   }
 
@@ -202,7 +204,9 @@ export default function InjectionRoomPage() {
               </article>;
             })}
             <PaginationControls page={vaccinePage} pageSize={pageSize} totalItems={vaccineOrders.length} onPageChange={setVaccinePage} />
-            {vaccineOrders.length === 0 && <p className="py-6 text-center text-muted-foreground">{vaccination.isLoading && !vaccination.ordersLoaded ? "Loading..." : "No vaccinations are ready for administration."}</p>}
+            {vaccineOrders.length === 0 && (vaccination.isLoading && !vaccination.ordersLoaded
+              ? <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading vaccination orders...</div>
+              : <p className="py-6 text-center text-muted-foreground">No vaccinations are ready for administration.</p>)}
           </CardContent>
         </Card>
       </div>

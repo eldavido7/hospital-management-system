@@ -56,6 +56,7 @@ export async function POST(request: Request) {
         phone: staff.phone,
         address: staff.address,
         department: staff.department?.name ?? null,
+        departmentId: staff.departmentId,
       },
     });
     response.cookies.set("hms_session", cookieValue, sessionCookieOptions(expiresAt));

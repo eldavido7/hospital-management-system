@@ -147,6 +147,9 @@ export type AdmissionRequest = {
   createdAt: string;
 };
 
+let inpatientCacheGeneration = 0;
+let inpatientSummaryRequest: Promise<InpatientSummary> | null = null;
+
 type InpatientSummary = {
   wards: Array<{ id: string; name: string; code: string; location: string; tier: string; depositAmount: number; beds: Array<{ id: string; number: string; type: string; dailyRate: number; status: string }> }>;
   beds: InpatientBed[];
@@ -163,7 +166,7 @@ type InpatientStore = InpatientSummary & {
   error: string | null;
   load: (refresh?: boolean) => Promise<InpatientSummary>;
   admit: (input: { patientNumber: string; bedId: string; doctorStaffCode: string; visitNumber?: string; diagnosis: string; notes?: string; depositAmount?: number; emergencyBypassReason?: string; hmoPreAuthCode?: string; hmoApprovedTier?: string; hmoApprovedDays?: number; hmoAuthorizationReason?: string; patientPayConsent?: boolean; patientPayConsentReason?: string; requestNumber?: string }) => Promise<InpatientAdmission>;
-  createAdmissionRequest: (input: { patientNumber: string; visitNumber?: string; recommendedWardId?: string; recommendedWardType?: string; provisionalDiagnosis: string; clinicalNotes?: string; urgency: "routine" | "emergency" }) => Promise<AdmissionRequest>;
+  createAdmissionRequest: (input: { patientNumber: string; visitNumber?: string; recommendedWardId?: string; recommendedWardType?: string; provisionalDiagnosis: string; clinicalNotes?: string; encounterDocumentation?: { diagnosis: string; physicalExamination: string; notes: string; treatmentPlan: string }; urgency: "routine" | "emergency" }) => Promise<AdmissionRequest>;
   authorizeAdmissionRequest: (requestNumber: string, input: { preAuthCode: string; approvedTier: string; approvedDays: number; reason?: string }) => Promise<AdmissionRequest>;
   resolveAdmissionRequest: (requestNumber: string, input: { resolution: "patient_pay" | "cancel"; reason: string; patientConsent?: boolean }) => Promise<AdmissionRequest>;
   createWard: (input: { name: string; code: string; location?: string; tier?: string; depositAmount: number }) => Promise<unknown>;
@@ -190,12 +193,13 @@ function replaceAdmission(admissions: InpatientAdmission[], admission: Inpatient
   return [admission, ...admissions.filter((item) => item.id !== admission.id)];
 }
 
-function invalidateInpatientReceivers() {
+function invalidateInpatientReceivers(patientNumber?: string) {
   void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
   void import("@/lib/client/stores/laboratory-store").then(({ useLaboratoryStore }) => useLaboratoryStore.getState().invalidateRequests());
   void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => usePharmacyStore.getState().invalidate());
   void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => useClinicalStore.getState().invalidateQueue());
   void import("@/lib/client/stores/appointment-store").then(({ useAppointmentStore }) => useAppointmentStore.getState().clearCache());
+  if (patientNumber) void import("@/lib/client/stores/patient-store").then(({ usePatientStore }) => usePatientStore.getState().invalidatePatient(patientNumber));
 }
 
 export const useInpatientStore = create<InpatientStore>((set, get) => ({
@@ -213,17 +217,25 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     if (get().hasLoaded && get().lastQueryKey === "summary" && !refresh) {
       return { wards: get().wards, beds: get().beds, admissions: get().admissions, admissionRequests: get().admissionRequests, stats: get().stats };
     }
-    set({ isLoading: true, error: null });
-    try {
-      const summary = await apiRequest<InpatientSummary>("/api/inpatient/admissions");
-      set({ ...summary, isLoaded: true, hasLoaded: true, lastQueryKey: "summary" });
-      return summary;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load inpatient data." });
-      throw error;
-    } finally {
-      set({ isLoading: false });
-    }
+    if (inpatientSummaryRequest) return inpatientSummaryRequest;
+    const generation = inpatientCacheGeneration;
+    let request!: Promise<InpatientSummary>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const summary = await apiRequest<InpatientSummary>("/api/inpatient/admissions");
+        if (generation === inpatientCacheGeneration) set({ ...summary, isLoaded: true, hasLoaded: true, lastQueryKey: "summary" });
+        return summary;
+      } catch (error) {
+        if (generation === inpatientCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load inpatient data." });
+        throw error;
+      } finally {
+        if (generation === inpatientCacheGeneration) set({ isLoading: false });
+        if (inpatientSummaryRequest === request) inpatientSummaryRequest = null;
+      }
+    })();
+    inpatientSummaryRequest = request;
+    return request;
   },
   admit: async (input) => {
     const { admission } = await apiRequest<{ admission: InpatientAdmission }>("/api/inpatient/admissions", {
@@ -231,7 +243,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
-    invalidateInpatientReceivers();
+    invalidateInpatientReceivers(admission.patientId);
     await get().load(true);
     return admission;
   },
@@ -240,7 +252,15 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       method: "POST",
       body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
     });
-    set((state) => ({ admissionRequests: [request, ...state.admissionRequests.filter((item) => item.id !== request.id)] }));
+    set((state) => ({ admissionRequests: [request, ...state.admissionRequests.filter((item) => item.id !== request.id)], hasLoaded: false }));
+    if (input.visitNumber) {
+      const { useClinicalStore } = await import("@/lib/client/stores/clinical-store");
+      useClinicalStore.getState().markAdmissionPending(input.visitNumber, request.id);
+    }
+    const { usePatientStore } = await import("@/lib/client/stores/patient-store");
+    usePatientStore.getState().invalidatePatient(input.patientNumber);
+    const { useAppointmentStore } = await import("@/lib/client/stores/appointment-store");
+    useAppointmentStore.getState().clearCache();
     return request;
   },
   authorizeAdmissionRequest: async (requestNumber, input) => {
@@ -249,6 +269,12 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify(input),
     });
     set((state) => ({ admissionRequests: state.admissionRequests.map((item) => item.id === request.id ? request : item) }));
+    const { usePatientStore } = await import("@/lib/client/stores/patient-store");
+    usePatientStore.getState().invalidatePatient(request.patientId);
+    if (request.visitNumber) {
+      const { useClinicalStore } = await import("@/lib/client/stores/clinical-store");
+      useClinicalStore.getState().invalidateQueue();
+    }
     return request;
   },
   resolveAdmissionRequest: async (requestNumber, input) => {
@@ -256,7 +282,20 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       method: "POST",
       body: JSON.stringify(input),
     });
-    set((state) => ({ admissionRequests: state.admissionRequests.map((item) => item.id === request.id ? request : item) }));
+    set((state) => ({
+      admissionRequests: request.status === "cancelled"
+        ? state.admissionRequests.filter((item) => item.id !== request.id)
+        : state.admissionRequests.map((item) => item.id === request.id ? request : item),
+      hasLoaded: false,
+    }));
+    const { usePatientStore } = await import("@/lib/client/stores/patient-store");
+    usePatientStore.getState().invalidatePatient(request.patientId);
+    if (request.visitNumber) {
+      const { useClinicalStore } = await import("@/lib/client/stores/clinical-store");
+      useClinicalStore.getState().invalidateQueue();
+    }
+    const { useAppointmentStore } = await import("@/lib/client/stores/appointment-store");
+    useAppointmentStore.getState().clearCache();
     return request;
   },
   createWard: async (input) => {
@@ -314,7 +353,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ overrideReason, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission), isLoaded: false }));
-    invalidateInpatientReceivers();
+    invalidateInpatientReceivers(admission.patientId);
     await get().load(true);
     return admission;
   },
@@ -324,7 +363,7 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
       body: JSON.stringify({ reason, idempotencyKey: crypto.randomUUID() }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission), isLoaded: false }));
-    invalidateInpatientReceivers();
+    invalidateInpatientReceivers(admission.patientId);
     await get().load(true);
     return admission;
   },
@@ -386,5 +425,9 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     await get().load(true);
     return admission;
   },
-  invalidate: () => set({ wards: [], beds: [], admissions: [], admissionRequests: [], stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 }, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null }),
+  invalidate: () => {
+    inpatientCacheGeneration += 1;
+    inpatientSummaryRequest = null;
+    set({ wards: [], beds: [], admissions: [], admissionRequests: [], stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 }, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
+  },
 }));

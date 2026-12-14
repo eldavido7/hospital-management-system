@@ -433,12 +433,23 @@ export async function admitInpatient(
       where: { patientNumber: input.patientNumber, archivedAt: null },
     });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+    await tx.$queryRaw`SELECT "id" FROM "patients" WHERE "id" = ${patient.id} FOR UPDATE`;
     const activeAdmission = await tx.admission.findFirst({
       where: { patientId: patient.id, status: { in: ["admitted", "discharge_initiated"] } },
       select: { admissionNumber: true },
     });
     if (activeAdmission) {
       throw new ApiError(409, `Patient already has active admission ${activeAdmission.admissionNumber}.`, "PATIENT_ALREADY_ADMITTED");
+    }
+    const admissionRequest = input.requestNumber
+      ? await tx.admissionRequest.findUnique({ where: { requestNumber: input.requestNumber }, select: { id: true, patientId: true, visitId: true, status: true } })
+      : null;
+    if (input.requestNumber && (!admissionRequest || admissionRequest.patientId !== patient.id || admissionRequest.status !== "pending_admission")) {
+      throw new ApiError(409, "This admission request is no longer awaiting bed assignment.", "INVALID_ADMISSION_REQUEST_STATE");
+    }
+    if (!input.requestNumber) {
+      const pendingRequest = await tx.admissionRequest.findFirst({ where: { patientId: patient.id, status: { in: ["pending_admission", "hmo_pending"] } }, select: { requestNumber: true } });
+      if (pendingRequest) throw new ApiError(409, "Patient already has a pending admission request.", "PENDING_ADMISSION_EXISTS");
     }
     const doctor = await tx.staffUser.findFirst({
       where: { staffCode: input.doctorStaffCode, role: "doctor", status: "active" },
@@ -448,11 +459,17 @@ export async function admitInpatient(
     const bed = await tx.bed.findUnique({ where: { id: input.bedId }, include: { ward: true } });
     if (!bed) throw new ApiError(404, "Bed not found.", "BED_NOT_FOUND");
     if (bed.status !== "available") throw new ApiError(409, "The selected bed is no longer available.", "BED_NOT_AVAILABLE");
-    let visit = input.visitNumber
-      ? await tx.visit.findUnique({ where: { visitNumber: input.visitNumber } })
+    const visitNumber = input.visitNumber;
+    let visit = visitNumber
+      ? await tx.visit.findUnique({ where: { visitNumber } })
+      : admissionRequest?.visitId
+        ? await tx.visit.findUnique({ where: { id: admissionRequest.visitId } })
       : null;
-    if (input.visitNumber && (!visit || visit.patientId !== patient.id)) {
+    if ((visitNumber || admissionRequest?.visitId) && (!visit || visit.patientId !== patient.id)) {
       throw new ApiError(400, "Select a visit belonging to this patient.", "INVALID_VISIT");
+    }
+    if (admissionRequest?.visitId && visit && admissionRequest.visitId !== visit.id) {
+      throw new ApiError(409, "Use the encounter linked to this admission request.", "ADMISSION_REQUEST_VISIT_MISMATCH");
     }
     const isHmoConverted = patient.patientType === "hmo" && input.patientPayConsent === true;
     if (isHmoConverted && !input.patientPayConsentReason?.trim()) {
@@ -561,6 +578,10 @@ export async function admitInpatient(
       },
     });
     await tx.admission.update({ where: { id: admission.id }, data: { billId: bill.id } });
+    if (visit) {
+      await tx.visit.update({ where: { id: visit.id }, data: { status: "admitted", doctorReviewRequired: false, completedAt: null } });
+      if (visit.appointmentId) await tx.appointment.update({ where: { id: visit.appointmentId }, data: { status: "completed" } });
+    }
     if (depositAmount.gt(0)) {
       const account = await tx.patientAccount.upsert({
         where: { patientId: patient.id },
@@ -582,10 +603,11 @@ export async function admitInpatient(
       });
     }
     if (input.requestNumber) {
-      await tx.admissionRequest.updateMany({
+      const linkedRequest = await tx.admissionRequest.updateMany({
         where: { requestNumber: input.requestNumber, status: { in: ["pending_admission", "hmo_pending"] } },
         data: { status: "admitted", admissionId: admission.id },
       });
+      if (linkedRequest.count !== 1) throw new ApiError(409, "This admission request was already assigned or cancelled.", "INVALID_ADMISSION_REQUEST_STATE");
     }
     await writeAudit({
       actorId: actor.id,
@@ -594,7 +616,10 @@ export async function admitInpatient(
       entityId: admission.id,
       metadata: {
         admissionNumber,
+        admissionRequestNumber: input.requestNumber ?? null,
         patientNumber: patient.patientNumber,
+        visitId: visit?.id ?? null,
+        visitNumber: visit?.visitNumber ?? null,
         bedId: bed.id,
         bedNumber: bed.bedNumber,
         doctorStaffCode: doctor.staffCode,
@@ -1127,6 +1152,7 @@ export async function createAdmissionRequest(
     recommendedWardType?: string;
     provisionalDiagnosis: string;
     clinicalNotes?: string;
+    encounterDocumentation?: { diagnosis: string; physicalExamination: string; notes: string; treatmentPlan: string };
     urgency: "routine" | "emergency";
     idempotencyKey: string;
   },
@@ -1138,6 +1164,7 @@ export async function createAdmissionRequest(
     recommendedWardType: input.recommendedWardType?.trim() ?? "",
     provisionalDiagnosis: input.provisionalDiagnosis.trim(),
     clinicalNotes: input.clinicalNotes?.trim() ?? "",
+    encounterDocumentation: input.encounterDocumentation ?? null,
     urgency: input.urgency,
   });
   return prisma.$transaction(async (tx) => {
@@ -1160,10 +1187,22 @@ export async function createAdmissionRequest(
       where: { patientNumber: input.patientNumber, archivedAt: null },
     });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+    await tx.$queryRaw`SELECT "id" FROM "patients" WHERE "id" = ${patient.id} FOR UPDATE`;
+    const activeAdmission = await tx.admission.findFirst({
+      where: { patientId: patient.id, status: { in: ["admitted", "discharge_initiated"] } },
+      select: { admissionNumber: true },
+    });
+    if (activeAdmission) throw new ApiError(409, "Patient is already admitted.", "PATIENT_ALREADY_ADMITTED");
+    const pendingRequest = await tx.admissionRequest.findFirst({
+      where: { patientId: patient.id, status: { in: ["pending_admission", "hmo_pending"] } },
+      select: { requestNumber: true },
+    });
+    if (pendingRequest) throw new ApiError(409, "Patient already has a pending admission request.", "PENDING_ADMISSION_EXISTS");
     const visit = input.visitNumber
       ? await tx.visit.findFirst({ where: { visitNumber: input.visitNumber, patientId: patient.id } })
       : null;
     if (input.visitNumber && !visit) throw new ApiError(404, "Encounter not found for this patient.", "VISIT_NOT_FOUND");
+    if (visit && actor.role === "doctor" && visit.doctorId !== actor.id) throw new ApiError(403, "You are not assigned to this encounter.", "VISIT_NOT_ASSIGNED");
     const ward = input.recommendedWardId
       ? await tx.ward.findUnique({ where: { id: input.recommendedWardId } })
       : null;
@@ -1190,12 +1229,50 @@ export async function createAdmissionRequest(
         requestedBy: true,
       },
     });
+    if (visit) {
+      const documentation = input.encounterDocumentation;
+      const diagnosis = documentation?.diagnosis.trim() || visit.diagnosis?.trim() || "";
+      const physicalExamination = documentation?.physicalExamination.trim() || visit.physicalExamination?.trim() || "";
+      const notes = documentation?.notes.trim() || visit.notes?.trim() || "";
+      const treatmentPlan = documentation?.treatmentPlan.trim() || visit.treatmentPlan?.trim() || "";
+      const hasDocumentation = Boolean(diagnosis || physicalExamination || notes || treatmentPlan);
+      await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          status: "admission_pending",
+          doctorReviewRequired: false,
+          completedAt: null,
+          diagnosis,
+          physicalExamination,
+          notes,
+          treatmentPlan,
+        },
+      });
+      if (hasDocumentation) {
+        const noteSignature = JSON.stringify({ diagnosis, physicalExamination, notes, treatmentPlan, admissionRequestId: request.id });
+        await tx.visitClinicalNote.create({
+          data: {
+            visitId: visit.id,
+            diagnosis,
+            physicalExamination,
+            notes,
+            treatmentPlan,
+            authoredById: actor.id,
+            idempotencyKey: `admission-order:${input.idempotencyKey}`,
+            requestSignature: noteSignature,
+          },
+        });
+      }
+      if (visit.appointmentId) {
+        await tx.appointment.update({ where: { id: visit.appointmentId }, data: { status: "completed" } });
+      }
+    }
     await writeAudit({
       actorId: actor.id,
       action: "inpatient.admission_request_created",
       entityType: "admission_request",
       entityId: request.id,
-      metadata: { requestNumber: request.requestNumber, patientNumber: patient.patientNumber, urgency: input.urgency },
+      metadata: { requestNumber: request.requestNumber, admissionRequestId: request.id, patientNumber: patient.patientNumber, visitId: visit?.id ?? null, visitNumber: visit?.visitNumber ?? null, urgency: input.urgency },
     }, tx);
     return admissionRequestDto(request);
   });
@@ -1215,6 +1292,12 @@ export async function recordAdmissionRequestHmoAuthorization(
     throw new ApiError(400, "HMO pre-authorization code, tier, and approved days are required.", "HMO_PREAUTH_REQUIRED");
   }
   return prisma.$transaction(async (tx) => {
+    const selectedRequest = await tx.admissionRequest.findUnique({
+      where: { requestNumber: input.requestNumber },
+      select: { patientId: true },
+    });
+    if (!selectedRequest) throw new ApiError(409, "This admission request can no longer be resolved.", "INVALID_ADMISSION_REQUEST_STATE");
+    await tx.$queryRaw`SELECT "id" FROM "patients" WHERE "id" = ${selectedRequest.patientId} FOR UPDATE`;
     const request = await tx.admissionRequest.findUnique({
       where: { requestNumber: input.requestNumber },
       include: {
@@ -1268,20 +1351,29 @@ export async function resolveAdmissionRequest(
     throw new ApiError(400, "Patient consent is required for patient-pay conversion.", "PATIENT_PAY_CONSENT_REQUIRED");
   }
   return prisma.$transaction(async (tx) => {
+    const selectedRequest = await tx.admissionRequest.findUnique({
+      where: { requestNumber: input.requestNumber },
+      select: { patientId: true },
+    });
+    if (!selectedRequest) throw new ApiError(409, "This admission request can no longer be resolved.", "INVALID_ADMISSION_REQUEST_STATE");
+    await tx.$queryRaw`SELECT "id" FROM "patients" WHERE "id" = ${selectedRequest.patientId} FOR UPDATE`;
     const request = await tx.admissionRequest.findUnique({
       where: { requestNumber: input.requestNumber },
       include: {
         patient: true,
-        visit: true,
+        visit: { include: { clinicalNotes: { select: { id: true } } } },
         recommendedWard: true,
         requestedBy: true,
       },
     });
-    if (!request || request.status !== "hmo_pending") {
-      throw new ApiError(409, "Only pending HMO admission requests can be resolved.", "INVALID_ADMISSION_REQUEST_STATE");
+    if (!request || (input.resolution === "patient_pay" && request.status !== "hmo_pending") || (input.resolution === "cancel" && !["hmo_pending", "pending_admission"].includes(request.status))) {
+      throw new ApiError(409, "This admission request can no longer be resolved.", "INVALID_ADMISSION_REQUEST_STATE");
     }
-    const updated = await tx.admissionRequest.update({
-      where: { id: request.id },
+    if (input.resolution === "patient_pay" && request.status !== "hmo_pending") {
+      throw new ApiError(409, "Only pending HMO admission requests can be converted to patient-pay.", "INVALID_ADMISSION_REQUEST_STATE");
+    }
+    const updatedRequest = await tx.admissionRequest.updateMany({
+      where: { id: request.id, status: request.status },
       data: input.resolution === "patient_pay"
         ? { status: "pending_admission", hmoDecisionReason: input.reason.trim() }
         : {
@@ -1290,6 +1382,10 @@ export async function resolveAdmissionRequest(
             cancelledAt: new Date(),
             cancelledById: actor.id,
           },
+    });
+    if (updatedRequest.count !== 1) throw new ApiError(409, "This admission request changed while being resolved. Refresh and retry.", "INVALID_ADMISSION_REQUEST_STATE");
+    const updated = await tx.admissionRequest.findUniqueOrThrow({
+      where: { id: request.id },
       include: {
         patient: true,
         visit: true,
@@ -1297,6 +1393,24 @@ export async function resolveAdmissionRequest(
         requestedBy: true,
       },
     });
+    if (input.resolution === "cancel" && request.visit) {
+      const visit = request.visit;
+      const hasRenderedConsultation = Boolean(
+        visit.clinicalNotes.length || visit.diagnosis?.trim() || visit.physicalExamination?.trim() || visit.notes?.trim() || visit.treatmentPlan?.trim(),
+      );
+      await tx.visit.update({
+        where: { id: visit.id },
+        data: {
+          status: hasRenderedConsultation ? "completed" : "cancelled",
+          doctorReviewRequired: false,
+          completedAt: hasRenderedConsultation ? new Date() : null,
+          cancellationReason: hasRenderedConsultation ? null : input.reason.trim(),
+        },
+      });
+      if (visit.appointmentId) {
+        await tx.appointment.update({ where: { id: visit.appointmentId }, data: { status: hasRenderedConsultation ? "completed" : "cancelled", cancelledAt: hasRenderedConsultation ? null : new Date(), cancellationReason: hasRenderedConsultation ? null : input.reason.trim() } });
+      }
+    }
     await writeAudit({
       actorId: actor.id,
       action: input.resolution === "patient_pay"
@@ -1304,7 +1418,7 @@ export async function resolveAdmissionRequest(
         : "inpatient.admission_request_cancelled",
       entityType: "admission_request",
       entityId: request.id,
-      metadata: { requestNumber: request.requestNumber, reason: input.reason.trim(), patientConsent: input.patientConsent ?? false },
+      metadata: { requestNumber: request.requestNumber, admissionRequestId: request.id, patientNumber: request.patient.patientNumber, visitId: request.visitId, visitNumber: request.visit?.visitNumber ?? null, reason: input.reason.trim(), patientConsent: input.patientConsent ?? false },
     }, tx);
     return admissionRequestDto(updated);
   });

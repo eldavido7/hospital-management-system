@@ -64,6 +64,7 @@ export type HmoClaim = {
 
 let cacheGeneration = 0;
 let queueRequest: Promise<void> | null = null;
+let claimsRequest: Promise<HmoClaim[]> | null = null;
 const decisionKeys = new Map<string, { signature: string; key: string }>();
 
 function requestKey(subject: string, signature: string) {
@@ -155,22 +156,31 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
   clearCache: () => {
     cacheGeneration += 1;
     queueRequest = null;
+    claimsRequest = null;
     decisionKeys.clear();
     set({ visits: [], labRequests: [], claims: [], claimsLoaded: false, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
   },
   loadClaims: async (refresh = false) => {
     if (get().claimsLoaded && !refresh) return get().claims;
-    set({ isLoading: true, error: null });
-    try {
-      const result = await apiRequest<{ claims: HmoClaim[] }>("/api/hmo/claims");
-      set({ claims: result.claims, claimsLoaded: true });
-      return result.claims;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load HMO claims." });
-      throw error;
-    } finally {
-      set({ isLoading: false });
-    }
+    if (claimsRequest) return claimsRequest;
+    const generation = cacheGeneration;
+    let request!: Promise<HmoClaim[]>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const result = await apiRequest<{ claims: HmoClaim[] }>("/api/hmo/claims");
+        if (generation === cacheGeneration) set({ claims: result.claims, claimsLoaded: true });
+        return result.claims;
+      } catch (error) {
+        if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load HMO claims." });
+        throw error;
+      } finally {
+        if (generation === cacheGeneration) set({ isLoading: false });
+        if (claimsRequest === request) claimsRequest = null;
+      }
+    })();
+    claimsRequest = request;
+    return request;
   },
   createClaim: async (input) => {
     const key = crypto.randomUUID();

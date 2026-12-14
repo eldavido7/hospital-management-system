@@ -32,11 +32,14 @@ import CashPointDashboard from "../billing/CashPointDashboard";
 import { Toaster } from "@/components/ui/toaster";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { useReportStore } from "@/lib/client/stores/report-store";
+import { DoctorDutyBanner } from "@/components/doctor-duty-banner";
+import { useToast } from "@/components/ui/use-toast";
 
 // Cash Point Dashboard Component
 
 export default function DashboardPage() {
   const router = useRouter();
+  const { toast } = useToast();
   const { user } = useAuth();
   const appointments = useAppointmentStore((state) => state.dashboardQueue);
   const loadAppointments = useAppointmentStore(
@@ -54,13 +57,16 @@ export default function DashboardPage() {
   const loadOverview = useReportStore((state) => state.loadOverview);
 
   useEffect(() => {
+    if (!user || !["super_admin", "manager", "records_officer", "hmo_admin"].includes(user.role)) return;
+    let active = true;
     const now = new Date();
     const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
       .toISOString()
       .slice(0, 10);
     const to = now.toISOString().slice(0, 10);
-    void loadOverview({ from, to }).catch(() => undefined);
-  }, [loadOverview]);
+    void loadOverview({ from, to }).catch((error) => { if (active) toast({ title: "Unable to load dashboard reports", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }); });
+    return () => { active = false; };
+  }, [loadOverview, toast, user?.role]);
 
   useEffect(() => {
     if (user?.role === "cash_point") return;
@@ -75,12 +81,14 @@ export default function DashboardPage() {
           );
       })
       .catch((error) => {
-        if (active)
+        if (active) {
           setQueueLoadError(
             error instanceof Error
               ? error.message
               : "Unable to load today's queue.",
           );
+          toast({ title: "Unable to load today's queue", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" });
+        }
       })
       .finally(() => {
         if (active) setQueueLoadFinished(true);
@@ -88,7 +96,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, [loadAppointments, user?.role]);
+  }, [loadAppointments, toast, user?.role]);
 
   const stats = [
     {
@@ -483,6 +491,7 @@ export default function DashboardPage() {
   return (
     <MainLayout>
       <div className="flex-1 space-y-4 p-4 md:p-8 pt-6">
+        {user?.role === "doctor" && <DoctorDutyBanner />}
         <div className="flex items-center justify-between">
           <h2 className="text-3xl font-bold tracking-tight">Dashboard</h2>
           <div className="flex items-center space-x-2">

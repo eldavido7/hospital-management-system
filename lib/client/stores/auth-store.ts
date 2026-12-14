@@ -19,6 +19,7 @@ export const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface ClientUser {
   id: string;
+  staffCode: string;
   name: string;
   username: string;
   role: StaffRole;
@@ -26,6 +27,7 @@ export interface ClientUser {
   phone?: string | null;
   address?: string | null;
   department?: string | null;
+  departmentId?: string | null;
 }
 
 type AuthStore = {

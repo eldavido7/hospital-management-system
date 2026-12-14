@@ -7,6 +7,7 @@ import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, hospitalLocalDate, newVisitNumber, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { writeAudit } from "@/lib/server/audit";
 import { cancelBillInTransaction, createConsultationBillForVisit } from "@/lib/server/billing";
+import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
 
 const commandSchema = z.object({
   action: z.enum(["update", "check_in", "cancel"]),
@@ -15,6 +16,7 @@ const commandSchema = z.object({
   time: z.string().regex(/^\d{1,2}:[0-5]\d\s*(AM|PM)$/i).optional(),
   type: z.string().trim().min(1).max(80).optional(),
   consultationType: z.string().trim().max(80).optional(),
+  preferredShiftCode: z.string().trim().max(80).optional(),
   doctorId: z.string().optional(),
   notes: z.string().trim().max(2000).optional(),
   presentingComplaints: z.string().trim().max(2000).optional(),
@@ -38,6 +40,9 @@ export async function PATCH(request: Request, context: Context) {
     const timezone = await hospitalTimezone();
     const existing = await prisma.appointment.findFirst({ where: { appointmentNumber }, include: appointmentInclude });
     if (!existing) throw new ApiError(404, "Appointment not found.", "APPOINTMENT_NOT_FOUND");
+    const hospitalSettings = await prisma.hospitalSettings.findUnique({ where: { id: "default" } });
+    if (!hospitalSettings) throw new ApiError(500, "Hospital settings are unavailable.", "HOSPITAL_SETTINGS_MISSING");
+    const appointmentConfig = normalizeAppointmentTypes(hospitalSettings.appointmentTypes).find(item => item.value === (existing.consultationType || "initial")) ?? normalizeAppointmentTypes(hospitalSettings.appointmentTypes)[0];
 
     let appointment;
     if (input.action === "check_in") {
@@ -61,13 +66,13 @@ export async function PATCH(request: Request, context: Context) {
           visit = await tx.visit.update({
             where: { id: visit.id },
             data: {
-              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
+              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
               paymentMode: existing.patient.patientType,
               autoClosedReason: null,
               cancellationReason: null,
               completedAt: null,
               checkedInAt: new Date(),
-              doctorReviewRequired: true,
+              doctorReviewRequired: appointmentConfig.routingTarget === "doctor",
             },
           });
         } else {
@@ -77,9 +82,10 @@ export async function PATCH(request: Request, context: Context) {
               patientId: existing.patientId,
               appointmentId: existing.id,
               paymentMode: existing.patient.patientType,
-              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : "awaiting_payment",
+              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
               doctorId: existing.doctorId,
               type: existing.consultationType || existing.type,
+              doctorReviewRequired: appointmentConfig.routingTarget === "doctor",
               presentingComplaints: existing.presentingComplaints,
               historyOfComplaints: existing.historyOfComplaints,
               notes: existing.notes,
@@ -92,7 +98,7 @@ export async function PATCH(request: Request, context: Context) {
             data: { sourceKey: null },
           });
         }
-        if (existing.patient.patientType === "cash") await createConsultationBillForVisit(tx, visit.id, actor.id);
+        if (existing.patient.patientType === "cash" && !appointmentConfig.bypassUpfrontPayment && appointmentConfig.defaultFee > 0) await createConsultationBillForVisit(tx, visit.id, actor.id, appointmentConfig.defaultFee);
         await writeAudit({ actorId: actor.id, action: "appointment.checked_in", entityType: "appointment", entityId: existing.id, metadata: { appointmentNumber, patientNumber: existing.patient.patientNumber } }, tx);
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
       });
@@ -128,14 +134,23 @@ export async function PATCH(request: Request, context: Context) {
         throw new ApiError(400, "Appointment date and time are invalid for the hospital timezone.", "INVALID_APPOINTMENT_TIME");
       }
       let doctorId: string | null | undefined;
+      const updatedTypeCode = input.consultationType || input.type || existing.consultationType || "initial";
+      const updatedConfig = normalizeAppointmentTypes(hospitalSettings.appointmentTypes).find(item => item.value === updatedTypeCode && item.active);
+      if (!updatedConfig) throw new ApiError(400, "Select an active appointment type.", "INVALID_APPOINTMENT_TYPE");
       if (input.doctorId !== undefined) {
         if (!input.doctorId) doctorId = null;
         else {
-          const doctor = await prisma.staffUser.findFirst({ where: { staffCode: input.doctorId, role: "doctor", status: "active" }, select: { id: true } });
+          const doctor = await prisma.staffUser.findFirst({ where: { staffCode: input.doctorId, role: "doctor", status: "active" }, select: { id: true, departmentId: true } });
           if (!doctor) throw new ApiError(400, "Select an active doctor.", "INVALID_DOCTOR");
+          if (updatedConfig.defaultDepartmentCode && doctor.departmentId) {
+            const department = await prisma.department.findUnique({ where: { id: doctor.departmentId }, select: { name: true } });
+            const code = department?.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+            if (code !== updatedConfig.defaultDepartmentCode) throw new ApiError(400, "Select a doctor in the appointment type's default department.", "APPOINTMENT_TYPE_DEPARTMENT_MISMATCH");
+          }
           doctorId = doctor.id;
         }
       }
+      if (input.preferredShiftCode && !normalizeShifts(hospitalSettings.shiftDefinitions).some(item => item.code === input.preferredShiftCode && item.active)) throw new ApiError(400, "Select an active preferred shift.", "INVALID_SHIFT");
       let patientId: string | undefined;
       if (input.patientId !== undefined) {
         const patient = await prisma.patient.findFirst({ where: { patientNumber: input.patientId, archivedAt: null }, select: { id: true } });
@@ -153,6 +168,7 @@ export async function PATCH(request: Request, context: Context) {
             patientId,
             type: input.type,
             consultationType: input.consultationType,
+            preferredShiftCode: input.preferredShiftCode,
             doctorId,
             notes: input.notes,
             presentingComplaints: input.presentingComplaints,

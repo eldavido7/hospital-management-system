@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { clinicalVisitInclude, toClinicalVisitDto } from "@/lib/server/clinical";
+import { getPatientCareStatus } from "@/lib/server/patient-care-status";
 
 export function normalizePhone(value: string) {
   return value.replace(/\D/g, "") || value.trim().toLowerCase();
@@ -35,6 +36,8 @@ export function toPatientSearchDto(patient: {
   hmoProviderLabel: string | null;
   hmoProvider: { name: string } | null;
   visits: { checkedInAt: Date }[];
+  admissionRequests: { requestNumber: string; status: string }[];
+  admissions: { admissionNumber: string; status: string; bed: { bedNumber: string; ward: { name: string } } }[];
 }) {
   return {
     id: patient.patientNumber,
@@ -46,6 +49,7 @@ export function toPatientSearchDto(patient: {
     lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
     patientType: patient.patientType,
     hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
+    careStatus: getPatientCareStatus(patient.admissionRequests, patient.admissions),
   };
 }
 
@@ -65,6 +69,7 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
     lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
     patientType: patient.patientType,
     hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
+    careStatus: getPatientCareStatus(patient.admissionRequests, patient.admissions),
     hmoPolicyNumber: patient.hmoPolicyNumber ?? undefined,
     medicalHistory: stringArray(patient.medicalHistory),
     allergies: stringArray(patient.allergies),
@@ -214,6 +219,18 @@ export const patientInclude = {
         select: { medicationOrders: { select: { status: true } } },
       },
     },
+  },
+  admissionRequests: {
+    where: { status: { in: ["pending_admission", "hmo_pending"] } },
+    orderBy: { createdAt: "desc" as const },
+    take: 1,
+    select: { requestNumber: true, status: true },
+  },
+  admissions: {
+    where: { status: { in: ["admitted", "discharge_initiated"] } },
+    orderBy: { admittedAt: "desc" as const },
+    take: 1,
+    select: { admissionNumber: true, status: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } },
   },
 } satisfies Prisma.PatientInclude;
 

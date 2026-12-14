@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Loader2, Plus } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -514,10 +515,8 @@ export default function WardAdministrationPage() {
             {error}
           </div>
         )}
-        {isLoading && !isLoaded && (
-          <p className="text-sm text-muted-foreground">
-            Loading ward administration...
-          </p>
+        {!isLoaded && !error && (
+          <PageLoading label="Loading ward administration..." />
         )}
 
         <div className="space-y-4">

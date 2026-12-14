@@ -8,9 +8,12 @@ import { writeAudit } from "@/lib/server/audit";
 
 const hmoSchema = z.object({
   name: z.string().trim().min(1).max(160),
+  code: z.string().trim().max(40).optional().nullable(),
   contactPerson: z.string().trim().min(1).max(160),
   email: z.email().max(254),
   phone: z.string().trim().min(1).max(40),
+  coverageNotes: z.string().trim().max(1000).optional().nullable(),
+  tariffTier: z.string().trim().max(80).optional().nullable(),
   isActive: z.boolean().optional(),
 });
 

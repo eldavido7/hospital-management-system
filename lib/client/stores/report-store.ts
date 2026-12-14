@@ -105,6 +105,10 @@ export type HmoProviderReport = {
   }>;
 };
 
+let reportCacheGeneration = 0;
+const overviewRequests = new Map<string, Promise<ReportsOverview>>();
+const hmoReportRequests = new Map<string, Promise<HmoProviderReport>>();
+
 type ReportStore = {
   overview: ReportsOverview | null;
   overviewRange: string | null;
@@ -131,38 +135,60 @@ export const useReportStore = create<ReportStore>((set, get) => ({
   loadOverview: async (range, refresh = false) => {
     const key = range.from || range.to ? `${range.from ?? ""}:${range.to ?? ""}` : "all";
     if (!refresh && get().overviewHasLoaded && get().overviewRange === key && get().overview) return get().overview!;
-    set({ isLoading: true, error: null });
-    try {
-      const params = new URLSearchParams();
-      if (range.from) params.set("from", range.from);
-      if (range.to) params.set("to", range.to);
-      const overview = await apiRequest<ReportsOverview>(`/api/reports/overview?${params.toString()}`);
-      set({ overview, overviewRange: key, overviewHasLoaded: true });
-      return overview;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load reports." });
-      throw error;
-    } finally {
-      set({ isLoading: false });
-    }
+    const pending = overviewRequests.get(key);
+    if (pending) return pending;
+    const generation = reportCacheGeneration;
+    let request!: Promise<ReportsOverview>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const params = new URLSearchParams();
+        if (range.from) params.set("from", range.from);
+        if (range.to) params.set("to", range.to);
+        const overview = await apiRequest<ReportsOverview>(`/api/reports/overview?${params.toString()}`);
+        if (generation === reportCacheGeneration) set({ overview, overviewRange: key, overviewHasLoaded: true });
+        return overview;
+      } catch (error) {
+        if (generation === reportCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load reports." });
+        throw error;
+      } finally {
+        if (generation === reportCacheGeneration) set({ isLoading: false });
+        if (overviewRequests.get(key) === request) overviewRequests.delete(key);
+      }
+    })();
+    overviewRequests.set(key, request);
+    return request;
   },
   loadHmoReport: async (providerName, range, refresh = false) => {
     const key = `${providerName}:${range.from ?? ""}:${range.to ?? ""}`;
     if (!refresh && get().hmoReportHasLoaded && get().hmoReportKey === key && get().hmoReport) return get().hmoReport!;
-    set({ isLoading: true, error: null });
-    try {
-      const params = new URLSearchParams(range);
-      const report = await apiRequest<HmoProviderReport>(`/api/reports/hmo/${encodeURIComponent(providerName)}?${params.toString()}`);
-      set({ hmoReport: report, hmoReportKey: key, hmoReportHasLoaded: true });
-      return report;
-    } catch (error) {
-      set({ error: error instanceof Error ? error.message : "Unable to load HMO report." });
-      throw error;
-    } finally {
-      set({ isLoading: false });
-    }
+    const pending = hmoReportRequests.get(key);
+    if (pending) return pending;
+    const generation = reportCacheGeneration;
+    let request!: Promise<HmoProviderReport>;
+    request = (async () => {
+      set({ isLoading: true, error: null });
+      try {
+        const params = new URLSearchParams(range);
+        const report = await apiRequest<HmoProviderReport>(`/api/reports/hmo/${encodeURIComponent(providerName)}?${params.toString()}`);
+        if (generation === reportCacheGeneration) set({ hmoReport: report, hmoReportKey: key, hmoReportHasLoaded: true });
+        return report;
+      } catch (error) {
+        if (generation === reportCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load HMO report." });
+        throw error;
+      } finally {
+        if (generation === reportCacheGeneration) set({ isLoading: false });
+        if (hmoReportRequests.get(key) === request) hmoReportRequests.delete(key);
+      }
+    })();
+    hmoReportRequests.set(key, request);
+    return request;
   },
-  invalidate: () => set({
+  invalidate: () => {
+    reportCacheGeneration += 1;
+    overviewRequests.clear();
+    hmoReportRequests.clear();
+    set({
     overview: null,
     overviewRange: null,
     overviewHasLoaded: false,
@@ -171,5 +197,6 @@ export const useReportStore = create<ReportStore>((set, get) => ({
     hmoReportHasLoaded: false,
     isLoading: false,
     error: null,
-  }),
+    });
+  },
 }));

@@ -9,6 +9,7 @@ import { createConsultationBillForVisit } from "@/lib/server/billing";
 import { createLabRequestInTransaction, labRequestInclude } from "@/lib/server/laboratory";
 import { prisma } from "@/lib/server/prisma";
 import { effectiveVisitPaymentMode } from "@/lib/server/visit-payment";
+import { getPatientCareStatus } from "@/lib/server/patient-care-status";
 
 export const clinicalVisitInclude = {
   patient: {
@@ -53,6 +54,16 @@ export const clinicalVisitInclude = {
   labRequests: {
     orderBy: { createdAt: "desc" as const },
     include: labRequestInclude,
+  },
+  admissionRequests: {
+    where: { status: { in: ["pending_admission", "hmo_pending"] as const } },
+    orderBy: { createdAt: "desc" as const }, take: 1,
+    select: { requestNumber: true, status: true },
+  },
+  admissions: {
+    where: { status: { in: ["admitted", "discharge_initiated"] as const } },
+    orderBy: { admittedAt: "desc" as const }, take: 1,
+    select: { admissionNumber: true, status: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } },
   },
 } satisfies PrismaTypes.VisitInclude;
 
@@ -119,6 +130,7 @@ export function toClinicalVisitDto(visit: ClinicalVisitRecord) {
     notes: visit.notes ?? firstNote?.notes ?? "",
     treatmentPlan: visit.treatmentPlan ?? firstNote?.treatmentPlan ?? "",
     workflowStatus: visit.status,
+    careStatus: getPatientCareStatus(visit.admissionRequests, visit.admissions),
     paymentMode: effectiveVisitPaymentMode(visit),
     isHmoConverted: visit.isHmoConverted,
     patientPayConsent: visit.patientPayConsentAt
@@ -208,12 +220,16 @@ function bmiInterpretation(bmi: number) {
 }
 
 export async function listClinicalQueue(actor: AuthenticatedUser, queue: "vitals" | "doctor") {
+  const historySince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const where: PrismaTypes.VisitWhereInput = queue === "vitals"
     ? { status: "awaiting_vitals" }
     : {
-        status: { in: ["in_progress", "authorization_denied"] },
-        doctorReviewRequired: true,
         ...(actor.role === "doctor" ? { doctorId: actor.id } : {}),
+        OR: [
+          { status: { in: ["in_progress", "authorization_denied", "ongoing_treatment"] }, doctorReviewRequired: true },
+          { status: { in: ["completed", "admission_pending", "admitted"] }, checkedInAt: { gte: historySince } },
+          { autoClosedReason: { not: null }, checkedInAt: { gte: historySince } },
+        ],
       };
   const visits = await prisma.visit.findMany({
     where,

@@ -103,6 +103,7 @@ export default function ReportsPage() {
   function exportCsv() {
     if (!overview) return;
     const suffix = preset === "all" ? "all-time" : `${from || "start"}-${to || "today"}`;
+    try {
     if (activeTab === "overview") {
       downloadCsv(`reports-overview-${suffix}.csv`, [
         ["Metric", "Value"],
@@ -148,6 +149,10 @@ export default function ReportsPage() {
         ["Medication", "Quantity", "Revenue"],
         ...overview.inpatientPharmacy.topDispensedMedications.map((row) => [row.name, row.quantity, row.revenue]),
       ]);
+    }
+      toast({ title: "Report exported", description: "The current report was downloaded as a CSV file." });
+    } catch (exportError) {
+      toast({ title: "Unable to export report", description: exportError instanceof Error ? exportError.message : "Please retry the export.", variant: "destructive" });
     }
   }
 

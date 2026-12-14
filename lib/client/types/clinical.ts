@@ -1,3 +1,5 @@
+import type { PatientCareStatus } from "@/lib/client/types/domain";
+
 export type ClinicalVitals = {
   bloodPressure: string;
   temperature: string;
@@ -32,8 +34,11 @@ export type ClinicalVisit = {
     | "awaiting_vitals"
     | "in_progress"
     | "ongoing_treatment"
+    | "admission_pending"
+    | "admitted"
     | "completed"
     | "cancelled";
+  careStatus?: PatientCareStatus;
   paymentMode: "cash" | "hmo";
   isHmoConverted: boolean;
   patientPayConsent?: {

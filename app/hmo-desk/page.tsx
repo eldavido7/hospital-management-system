@@ -41,8 +41,12 @@ export default function HMODeskPage() {
   const pageSize = 5;
 
   useEffect(() => {
-    void loadClaims().catch(() => undefined);
-  }, [loadClaims]);
+    let active = true;
+    void loadClaims().catch((loadError) => {
+      if (active) toast({ title: "Unable to load HMO claims", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
+    });
+    return () => { active = false; };
+  }, [loadClaims, toast]);
 
   const pending = useMemo(() => claims.filter((claim) => claim.status === "submitted"), [claims]);
   const decided = useMemo(() => claims.filter((claim) => ["approved", "rejected", "cancelled"].includes(claim.status)), [claims]);
@@ -134,14 +138,14 @@ export default function HMODeskPage() {
                 </Link>
               </Button>
             )}
-            <Button variant="outline" onClick={() => void loadClaims(true)} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
+            <Button variant="outline" onClick={() => void loadClaims(true).catch((loadError) => toast({ title: "Unable to refresh claims", description: loadError instanceof Error ? loadError.message : "Please retry.", variant: "destructive" }))} disabled={isLoading}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Refreshing..." : "Refresh"}</Button>
           </div>
         </div>
 
         {error && (
           <div role="alert" className="space-y-2 text-sm text-destructive">
             <p>{error}</p>
-            <Button variant="outline" disabled={isLoading} onClick={() => void loadClaims(true)}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
+            <Button variant="outline" disabled={isLoading} onClick={() => void loadClaims(true).catch((loadError) => toast({ title: "Unable to refresh claims", description: loadError instanceof Error ? loadError.message : "Please retry.", variant: "destructive" }))}>{isLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isLoading ? "Retrying..." : "Retry"}</Button>
           </div>
         )}
 
@@ -169,7 +173,7 @@ export default function HMODeskPage() {
         <Card>
           <CardHeader><CardTitle>Pending claims ({pending.length})</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            {isLoading && !isLoaded && <p className="py-6 text-center text-muted-foreground">Loading claims...</p>}
+            {isLoading && !isLoaded && <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading claims...</div>}
             {isLoaded && pending.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No submitted claims are pending.</p>}
             {visiblePending.map((claim) => (
               <article key={claim.id} className="space-y-3 rounded border p-4">

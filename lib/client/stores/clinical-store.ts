@@ -46,6 +46,7 @@ type ClinicalStore = {
   resolveDeniedVisit: (visitNumber: string, input: DeniedVisitResolution) => Promise<ClinicalVisit>;
   resolveRejectedLabItems: (input: RejectedLabResolution) => Promise<void>;
   invalidateQueue: (type?: QueueType) => void;
+  markAdmissionPending: (visitNumber: string, requestNumber?: string) => void;
   clearCache: () => void;
 };
 
@@ -293,6 +294,20 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
     }));
   },
 
+  markAdmissionPending: (visitNumber, requestNumber) => {
+    const previous = visitCache.get(visitNumber);
+    const updated = previous
+      ? { ...previous, workflowStatus: "admission_pending" as const, doctorReviewRequired: false, careStatus: { kind: "admission_pending" as const, requestNumber } }
+      : undefined;
+    if (updated) visitCache.set(visitNumber, updated);
+    set((state) => ({
+      doctorQueue: state.doctorQueue.filter((visit) => visit.id !== visitNumber),
+      vitalsQueue: state.vitalsQueue.filter((visit) => visit.id !== visitNumber),
+      selectedVisit: state.selectedVisit?.id === visitNumber ? updated ?? null : state.selectedVisit,
+      hasLoaded: { ...state.hasLoaded, doctor: false, vitals: false },
+    }));
+  },
+
   clearCache: () => {
     cacheGeneration += 1;
     queueRequests.clear();
@@ -307,6 +322,8 @@ export const useClinicalStore = create<ClinicalStore>((set, get) => ({
       doctorQueue: [],
       selectedVisit: null,
       queueLoaded: { vitals: false, doctor: false },
+      hasLoaded: { vitals: false, doctor: false },
+      lastQueryKey: { vitals: null, doctor: null },
       isLoading: false,
       error: null,
     });

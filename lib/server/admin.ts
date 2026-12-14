@@ -1,5 +1,6 @@
 import "server-only";
 import { Prisma } from "@/lib/generated/prisma/client";
+import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
 
 export const staffSelect = {
   id: true,
@@ -49,6 +50,7 @@ export function toSettingsDto(settings: {
   consultationTypes: Prisma.JsonValue;
   appointmentTimeSlots: Prisma.JsonValue;
   appointmentTypes: Prisma.JsonValue;
+  shiftDefinitions: Prisma.JsonValue;
 }) {
   return {
     ...settings,
@@ -57,5 +59,7 @@ export function toSettingsDto(settings: {
     pediatricsFee: Number(settings.pediatricsFee),
     specialistFee: Number(settings.specialistFee),
     staffDiscount: Number(settings.staffDiscount),
+    appointmentTypes: normalizeAppointmentTypes(settings.appointmentTypes),
+    shiftDefinitions: normalizeShifts(settings.shiftDefinitions),
   };
 }

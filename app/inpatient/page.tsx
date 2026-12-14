@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, BedDouble, Loader2, RefreshCw, Users } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import AdmitPatientDialog from "@/components/admit-patient-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -334,6 +335,8 @@ export default function InpatientDashboard() {
           </div>
         )}
 
+        {!isLoaded && !error && <PageLoading label="Loading inpatient dashboard..." />}
+
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <Card>
             <CardHeader className="pb-2">
@@ -342,7 +345,7 @@ export default function InpatientDashboard() {
               </CardTitle>
             </CardHeader>
             <CardContent className="flex items-center justify-between text-2xl font-bold">
-              <span>{stats.totalBeds}</span>
+              <span>{isLoaded ? stats.totalBeds : "—"}</span>
               <BedDouble className="h-6 w-6 text-muted-foreground" />
             </CardContent>
           </Card>
@@ -353,7 +356,7 @@ export default function InpatientDashboard() {
               </CardTitle>
             </CardHeader>
             <CardContent className="flex items-center justify-between text-2xl font-bold">
-              <span>{stats.occupiedBeds}</span>
+              <span>{isLoaded ? stats.occupiedBeds : "—"}</span>
               <Users className="h-6 w-6 text-muted-foreground" />
             </CardContent>
           </Card>
@@ -364,7 +367,7 @@ export default function InpatientDashboard() {
               </CardTitle>
             </CardHeader>
             <CardContent className="text-2xl font-bold">
-              {stats.availableBeds}
+              {isLoaded ? stats.availableBeds : "—"}
             </CardContent>
           </Card>
           <Card>
@@ -374,7 +377,7 @@ export default function InpatientDashboard() {
               </CardTitle>
             </CardHeader>
             <CardContent className="text-2xl font-bold">
-              {admissionRequests.length}
+              {isLoaded ? admissionRequests.length : "—"}
             </CardContent>
           </Card>
         </div>
@@ -456,6 +459,9 @@ export default function InpatientDashboard() {
                                 requestNumber={request.id}
                                 triggerLabel="Admit Patient"
                               />
+                            )}
+                            {request.status === "pending_admission" && canHmoRequestAction && (
+                              <AdmissionRequestActionDialog request={request} action="cancel" />
                             )}
                           </div>
                         </TableCell>

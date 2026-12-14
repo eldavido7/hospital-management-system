@@ -9,9 +9,12 @@ import { writeAudit } from "@/lib/server/audit";
 const updateSchema = z
   .object({
     name: z.string().trim().min(1).max(160).optional(),
+    code: z.string().trim().max(40).optional().nullable(),
     contactPerson: z.string().trim().min(1).max(160).optional(),
     email: z.email().max(254).optional(),
     phone: z.string().trim().min(1).max(40).optional(),
+    coverageNotes: z.string().trim().max(1000).optional().nullable(),
+    tariffTier: z.string().trim().max(80).optional().nullable(),
     isActive: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0);

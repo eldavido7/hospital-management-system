@@ -320,7 +320,7 @@ export default function PharmacyPage() {
               <CardHeader><CardTitle>Prescriptions awaiting pharmacy order</CardTitle><CardDescription>Choose catalog products and quantities to create an itemized bill. Cash orders wait for payment; HMO orders wait for authorization.</CardDescription></CardHeader>
               <CardContent className="space-y-4">
                 <Input aria-label="Search prescriptions" placeholder="Search patient, patient number, or visit" value={query} onChange={(event) => { setQuery(event.target.value); setPrescriptionPage(1); }} />
-                {filteredPrescriptions.length === 0 ? <p className="py-8 text-center text-muted-foreground">{isLoading ? "Loading prescriptions..." : "No prescriptions are waiting for an order."}</p> : (
+                {filteredPrescriptions.length === 0 ? (isLoading ? <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading prescriptions...</div> : <p className="py-8 text-center text-muted-foreground">No prescriptions are waiting for an order.</p>) : (
                   <div className="grid gap-3 md:grid-cols-2">
                     {visiblePrescriptions.map((item) => (
                       <button key={item.prescriptionId} type="button" onClick={() => { setSelectedPrescriptionId(item.prescriptionId); setCart([]); }} className={`rounded-lg border p-4 text-left ${selectedPrescriptionId === item.prescriptionId ? "border-primary bg-primary/5" : ""}`}>

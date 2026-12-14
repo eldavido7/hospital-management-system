@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Loader2, Plus, RefreshCw, Stethoscope } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -713,8 +714,8 @@ export default function RoomPage({
             </Button>
           </div>
         )}
-        {isLoading && !isLoaded && (
-          <p className="text-sm text-muted-foreground">Loading admission...</p>
+        {!isLoaded && !error && (
+          <PageLoading label="Loading inpatient chart..." />
         )}
         {!admission && isLoaded && !error && (
           <Card>

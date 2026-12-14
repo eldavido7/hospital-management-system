@@ -73,6 +73,16 @@ export async function GET(request: Request) {
         orderBy: { checkedInAt: "desc" as const },
         take: 1,
       },
+      admissionRequests: {
+        where: { status: { in: ["pending_admission", "hmo_pending"] } },
+        orderBy: { createdAt: "desc" as const }, take: 1,
+        select: { requestNumber: true, status: true },
+      },
+      admissions: {
+        where: { status: { in: ["admitted", "discharge_initiated"] } },
+        orderBy: { admittedAt: "desc" as const }, take: 1,
+        select: { admissionNumber: true, status: true, bed: { select: { bedNumber: true, ward: { select: { name: true } } } } },
+      },
     } satisfies Prisma.PatientSelect;
     if (by === "id") where.patientNumber = { contains: term, mode: "insensitive" };
     else if (by === "phone") {

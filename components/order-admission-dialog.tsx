@@ -15,10 +15,14 @@ export default function OrderAdmissionDialog({
   patientId,
   patientName,
   visitNumber,
+  encounterDocumentation,
+  disabled = false,
 }: {
   patientId: string;
   patientName: string;
   visitNumber: string;
+  encounterDocumentation?: { diagnosis: string; physicalExamination: string; notes: string; treatmentPlan: string };
+  disabled?: boolean;
 }) {
   const { toast } = useToast();
   const { wards, load, createAdmissionRequest } = useInpatientStore();
@@ -31,8 +35,10 @@ export default function OrderAdmissionDialog({
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (open) void load(true).catch(() => undefined);
-  }, [open, load]);
+    if (!open) return;
+    void load(true).catch(() => undefined);
+    setProvisionalDiagnosis(encounterDocumentation?.diagnosis ?? "");
+  }, [open, load, encounterDocumentation?.diagnosis]);
 
   async function submit() {
     if (!provisionalDiagnosis.trim()) return;
@@ -45,6 +51,7 @@ export default function OrderAdmissionDialog({
         recommendedWardType: recommendedWardType.trim() || undefined,
         provisionalDiagnosis,
         clinicalNotes,
+        encounterDocumentation,
         urgency,
       });
       toast({ title: "Admission request ordered", description: `${patientName} is waiting in the Admission Requests queue.` });
@@ -58,7 +65,7 @@ export default function OrderAdmissionDialog({
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild><Button type="button" variant="secondary">Order Admission</Button></DialogTrigger>
+      <DialogTrigger asChild><Button type="button" variant="secondary" disabled={disabled}>Order Admission</Button></DialogTrigger>
       <DialogContent>
         <DialogHeader><DialogTitle>Order inpatient admission</DialogTitle><DialogDescription>Send {patientName} to the ward admissions queue.</DialogDescription></DialogHeader>
         <fieldset disabled={submitting} className="grid gap-4 border-0 p-0">

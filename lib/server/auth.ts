@@ -20,6 +20,7 @@ export interface AuthenticatedUser {
   address: string | null;
   status: "active" | "inactive" | "on_leave";
   department: string | null;
+  departmentId?: string | null;
 }
 
 function getSessionSecret() {
@@ -110,6 +111,7 @@ export async function getCurrentSession() {
       address: session.staff.address,
       status: session.staff.status,
       department: session.staff.department?.name ?? null,
+      departmentId: session.staff.departmentId,
     } satisfies AuthenticatedUser,
     cookieValue: encodeCookie(sessionId),
     expiresAt,

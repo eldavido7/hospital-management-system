@@ -426,3 +426,13 @@ The remaining routes already mount through the Zustand stores; mutation invalida
 - Fixed row-lock queries used by the dashboard-triggered stale-session sweep and bill cancellation. Prisma maps these tables to snake_case names, while their unmapped scalar columns remain camelCase (`visitId`, `billId`); the raw SQL had incorrectly used snake_case column names.
 - Audited all `$queryRaw`/`$executeRaw` calls. Remaining locks use `id` or PostgreSQL advisory-lock functions; no other raw foreign-key column names were found.
 - Confirmed the corrected `visitId` and `billId` columns exist in the connected database. `npx.cmd tsc --noEmit` and `git diff --check` pass. `npm.cmd run db:push` reported that the database was already in sync; no data or schema changes were made.
+
+### Hospital doctor duty and appointment tariff configuration
+
+- Added persisted doctor duty sessions with configured Day, Night, 24-Hour, and open-ended On-Call shifts, hospital-timezone end calculation, early check-in grace, break/resume, stop-accepting, extension/switch, audited manager/front-desk actions, and same-department patient handover with visit assignment history.
+- Added shift status to appointment doctor options and a reusable doctor duty banner on the Doctor Dashboard and Doctor Queue. The Appointments screen includes a Doctors on Duty panel for reception and managers.
+- Expanded `HospitalSettings.appointmentTypes` to 14 configurable types with fee, duration, routing, optional default department, upfront-payment bypass, and active flag. Added Hospital Shifts and Appointment Types & Tariffs settings tabs.
+- Same-day walk-ins require an on-duty doctor accepting new patients, except configured emergency/specialist standby routing or an explicit override. Department and doctor selectors filter each other; future appointments can store a preferred shift. Emergency cash visits can enter triage without upfront payment and diagnostic-only visits can be created without a doctor or consultation charge.
+- Seed definitions now include four standard shifts, all 14 appointment types, and Day/Night/On-Call doctor duty examples. The demo seed was not run because `prisma/seed.ts` deletes all existing operational records.
+- Added the supplied public favicon and SVG mark to app metadata, login, header, and sidebar.
+- **Static verification:** `npx.cmd prisma validate`, `npm.cmd run db:generate`, `npx.cmd tsc --noEmit`, and `git diff --check` pass. `npm.cmd run db:push` synchronized the additive schema. Seed and browser acceptance were not run.
