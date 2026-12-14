@@ -847,10 +847,13 @@ export async function enterLabResults(
       },
     });
     if (request.visitId) {
-      await tx.visit.update({
-        where: { id: request.visitId },
-        data: { doctorReviewRequired: true },
-      });
+      const visit = await tx.visit.findUnique({ where: { id: request.visitId }, select: { id: true, routingTarget: true, appointmentId: true } });
+      if (visit?.routingTarget === "diagnostic_only") {
+        await tx.visit.update({ where: { id: visit.id }, data: { status: "completed", completedAt: new Date(), doctorReviewRequired: false } });
+        if (visit.appointmentId) await tx.appointment.update({ where: { id: visit.appointmentId }, data: { status: "completed" } });
+      } else {
+        await tx.visit.update({ where: { id: request.visitId }, data: { doctorReviewRequired: true } });
+      }
     }
     await writeAudit({
       actorId: actor.id,

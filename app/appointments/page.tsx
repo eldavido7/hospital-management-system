@@ -67,6 +67,18 @@ import {
 } from "@/components/ui/dialog";
 import { Toaster } from "@/components/ui/toaster";
 import { DoctorsOnDutyPanel } from "@/components/doctors-on-duty-panel";
+import { apiRequest } from "@/lib/client/api/request";
+
+type LabCatalogItem = { id: string; testCode: string; name: string; price: number };
+function LabTestPicker({ selected, onChange }: { selected: string[]; onChange: (ids: string[]) => void }) {
+  const [query, setQuery] = useState("");
+  const [tests, setTests] = useState<LabCatalogItem[]>([]);
+  const [matches, setMatches] = useState<LabCatalogItem[]>([]);
+  useEffect(() => { let live = true; void apiRequest<{ tests: LabCatalogItem[] }>("/api/appointments/lab-tests").then(result => { if (live) setTests(result.tests); }).catch(() => undefined); return () => { live = false; }; }, []);
+  useEffect(() => { const timer = setTimeout(() => setMatches(query.trim().length >= 3 ? tests.filter(test => `${test.name} ${test.testCode}`.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 8) : []), 250); return () => clearTimeout(timer); }, [query, tests]);
+  const chosen = tests.filter(test => selected.includes(test.testCode));
+  return <div className="space-y-2 rounded-md border p-3"><Label>Search laboratory tests (3 characters minimum)</Label><Input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search test name or code" />{matches.length > 0 && <div className="max-h-40 overflow-auto rounded border">{matches.map(test => <button type="button" key={test.id} className="flex w-full justify-between px-3 py-2 text-left hover:bg-muted" onClick={() => { if (!selected.includes(test.testCode)) onChange([...selected, test.testCode]); setQuery(""); }}><span>{test.name} ({test.testCode})</span><span>₦{Number(test.price).toLocaleString()}</span></button>)}</div>}{chosen.map(test => <div key={test.testCode} className="flex justify-between text-sm"><span>{test.name} · ₦{Number(test.price).toLocaleString()}</span><Button type="button" variant="ghost" size="sm" onClick={() => onChange(selected.filter(code => code !== test.testCode))}>Remove</Button></div>)}<p className="text-sm font-medium">Total Lab Fee: ₦{chosen.reduce((sum, test) => sum + Number(test.price), 0).toLocaleString()}</p></div>;
+}
 
 // Patient selection component - extracted and memoized to prevent unnecessary re-renders
 interface PatientSelectionCardProps {
@@ -242,6 +254,8 @@ export default function AppointmentsPage() {
   const [preferredShiftCode, setPreferredShiftCode] = useState("");
   const [includeStandbyOverride, setIncludeStandbyOverride] = useState(false);
   const [notes, setNotes] = useState<string>("");
+  const [immediateLabTestIds, setImmediateLabTestIds] = useState<string[]>([]);
+  const [scheduledLabTestIds, setScheduledLabTestIds] = useState<string[]>([]);
   const [searchTerm, setSearchTerm] = useState<string>("");
   const debouncedSearchTerm = useDebouncedSearch(searchTerm);
   const [searchBy, setSearchBy] = useState<string>("name");
@@ -481,8 +495,9 @@ export default function AppointmentsPage() {
       });
       return;
     }
+    if (immediateTypeConfig?.routingTarget === "diagnostic_only" && !immediateLabTestIds.length) { toast({ title: "Laboratory test required", description: "Select at least one lab test.", variant: "destructive" }); return; }
 
-    if (!presentingComplaints && immediateTypeConfig?.routingTarget !== "diagnostic_only") {
+    if (!presentingComplaints && (immediateTypeConfig?.routingTarget === "doctor" || consultationType === "emergency")) {
       toast({
         title: "Presenting complaints required",
         description: "Please enter the presenting complaints.",
@@ -512,6 +527,7 @@ export default function AppointmentsPage() {
         presentingComplaints,
         historyOfComplaints: historyOfComplaints || "",
         walkIn: true,
+        labTestIds: immediateLabTestIds,
       });
       toast({
         title: "Consultation created successfully",
@@ -529,6 +545,7 @@ export default function AppointmentsPage() {
       setSearchSuggestions([]);
       setPresentingComplaints("");
       setHistoryOfComplaints("");
+      setImmediateLabTestIds([]);
     } catch (error) {
       toast({
         title: "Failed to create consultation",
@@ -595,8 +612,9 @@ export default function AppointmentsPage() {
       });
       return;
     }
+    if (scheduledTypeConfig?.routingTarget === "diagnostic_only" && !scheduledLabTestIds.length) { toast({ title: "Laboratory test required", description: "Select at least one lab test.", variant: "destructive" }); return; }
 
-    if (scheduledTypeConfig?.routingTarget !== "diagnostic_only" && !presentingComplaints) {
+    if ((scheduledTypeConfig?.routingTarget === "doctor" || appointmentType === "emergency") && !presentingComplaints) {
       toast({
         title: "Presenting complaints required",
         description:
@@ -620,6 +638,7 @@ export default function AppointmentsPage() {
         departmentId: selectedDepartmentId || undefined,
         doctorId: doctor?.id,
         consultationType: appointmentType as NonNullable<Appointment["consultationType"]>,
+        labTestIds: scheduledLabTestIds,
         preferredShiftCode: preferredShiftCode || undefined,
         notes: notes || undefined,
         presentingComplaints: scheduledTypeConfig?.routingTarget !== "diagnostic_only" ? presentingComplaints : undefined,
@@ -643,6 +662,7 @@ export default function AppointmentsPage() {
       setSearchSuggestions([]);
       setPresentingComplaints("");
       setHistoryOfComplaints("");
+      setScheduledLabTestIds([]);
     } catch (error) {
       toast({
         title: "Failed to schedule appointment",
@@ -1108,8 +1128,8 @@ export default function AppointmentsPage() {
                     </Select>
                   </div>
 
-                  <div className="space-y-2">
-                    <Label htmlFor="doctor">Doctor</Label>
+                  <div className={`space-y-2 ${immediateTypeConfig?.routingTarget === "doctor" || consultationType === "emergency" ? "" : "hidden"}`}>
+                    <Label htmlFor="doctor">{consultationType === "emergency" ? "Doctor (Optional — auto-route to Emergency Triage or pick available doctor)" : "Doctor"}</Label>
                     <Select
                       value={selectedDoctor}
                       onValueChange={(value) => { setSelectedDoctor(value); const doctor = allDoctors.find(item => item.id === value); if (doctor?.departmentId) setSelectedDepartmentId(doctor.departmentId); }}
@@ -1138,9 +1158,14 @@ export default function AppointmentsPage() {
                       </p>
                     )}
                     <label className="flex items-center gap-2 text-sm"><Checkbox checked={includeStandbyOverride} onCheckedChange={value => setIncludeStandbyOverride(value === true)} />Include Standby / Off-Duty Doctors (Override)</label>
+                    {includeStandbyOverride && selectedDoctor && !immediateDoctors.find(doctor => doctor.id === selectedDoctor)?.isOnDuty && <p className="text-sm text-amber-700">Selected doctor is currently Off Duty — confirm physical availability before creating consultation.</p>}
                   </div>
 
-                  <div className="space-y-2">
+                  {immediateTypeConfig?.routingTarget === "diagnostic_only" && <><p className="rounded-md bg-muted p-3 text-sm">Lab-Only Visit (₦0 Consultation Fee) — Select tests below. Patient will go straight to Cash Point (or HMO) and Laboratory.</p><LabTestPicker selected={immediateLabTestIds} onChange={setImmediateLabTestIds} /> </>}
+                  {immediateTypeConfig?.routingTarget === "nursing" && <p className="rounded-md bg-muted p-3 text-sm">Nursing / Dressing Visit — Routes directly to Cash Point (or HMO) and Injection / Nursing Room.</p>}
+                  {consultationType === "emergency" && <Badge variant="destructive">Emergency Fast-Track: Bypasses upfront payment gate</Badge>}
+
+                  {immediateTypeConfig?.routingTarget === "doctor" || consultationType === "emergency" ? <div className="space-y-2">
                     <Label htmlFor="presentingComplaints">
                       Presenting Complaints{" "}
                       <span className="text-red-500">*</span>
@@ -1152,7 +1177,7 @@ export default function AppointmentsPage() {
                       onChange={(e) => setPresentingComplaints(e.target.value)}
                       rows={3}
                     />
-                  </div>
+                  </div> : null}
 
                   <div className="space-y-2">
                     <Label htmlFor="historyOfComplaints">
@@ -1361,7 +1386,7 @@ export default function AppointmentsPage() {
 
                   {appointmentType === "follow_up" && lastCompletedVisitDate(selectedPatient) && <Badge variant="secondary">Last completed visit: {lastCompletedVisitDate(selectedPatient)}</Badge>}
 
-                  {scheduledTypeConfig?.routingTarget === "doctor" && (
+                  {(scheduledTypeConfig?.routingTarget === "doctor" || appointmentType === "emergency") && (
                     <>
                       <div className="space-y-2">
                         <Label htmlFor="scheduledDepartment">Department</Label>
@@ -1371,7 +1396,7 @@ export default function AppointmentsPage() {
                         </Select>
                       </div>
                       <div className="space-y-2">
-                        <Label htmlFor="scheduledDoctor">Doctor</Label>
+                        <Label htmlFor="scheduledDoctor">{appointmentType === "emergency" ? "Doctor (Optional — auto-route to Emergency Triage or pick available doctor)" : "Doctor"}</Label>
                         <Select
                           value={selectedDoctor}
                           onValueChange={(value) => { setSelectedDoctor(value); const doctor = allDoctors.find(item => item.id === value); if (doctor?.departmentId) setSelectedDepartmentId(doctor.departmentId); }}
@@ -1404,6 +1429,10 @@ export default function AppointmentsPage() {
                     </>
                   )}
 
+                  {scheduledTypeConfig?.routingTarget === "diagnostic_only" && <><p className="rounded-md bg-muted p-3 text-sm">Lab-Only Visit (₦0 Consultation Fee) — Select tests below. Patient will go straight to Cash Point (or HMO) and Laboratory.</p><LabTestPicker selected={scheduledLabTestIds} onChange={setScheduledLabTestIds} /></>}
+                  {scheduledTypeConfig?.routingTarget === "nursing" && <p className="rounded-md bg-muted p-3 text-sm">Nursing / Dressing Visit — Routes directly to Cash Point (or HMO) and Injection / Nursing Room.</p>}
+                  {appointmentType === "emergency" && <Badge variant="destructive">Emergency Fast-Track: Bypasses upfront payment gate</Badge>}
+
                   <div className="space-y-2">
                     <Label htmlFor="preferredShift">Preferred Doctor Shift</Label>
                     <Select value={preferredShiftCode || "any"} onValueChange={value => setPreferredShiftCode(value === "any" ? "" : value)}>
@@ -1429,7 +1458,7 @@ export default function AppointmentsPage() {
                     />
                   </div>
 
-                  {scheduledTypeConfig?.routingTarget !== "diagnostic_only" && (
+                  {(scheduledTypeConfig?.routingTarget === "doctor" || appointmentType === "emergency") && (
                     <>
                       <div className="space-y-2">
                         <Label htmlFor="scheduledPresentingComplaints">

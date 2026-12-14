@@ -30,9 +30,7 @@ type PatientStore = {
   clearCache: () => void;
 };
 
-const patientSearchCache = new Map<string, Patient[]>();
 const patientSearchRequests = new Map<string, Promise<Patient[]>>();
-const patientPageSearchCache = new Map<string, PatientSearchPage>();
 const patientPageSearchRequests = new Map<string, Promise<PatientSearchPage>>();
 const patientRequests = new Map<string, Promise<Patient>>();
 const patientGeneration = new Map<string, number>();
@@ -86,8 +84,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     const normalized = term.trim();
     if (normalized.length < 3) return [];
     const key = `${searchBy}:${normalized.toLowerCase()}`;
-    const cached = patientSearchCache.get(key);
-    if (cached) return cached;
     const pending = patientSearchRequests.get(key);
     if (pending) return pending;
     const generation = cacheGeneration;
@@ -97,7 +93,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
       try {
         const result = await apiRequest<{ patients: Patient[] }>(`/api/patients?q=${encodeURIComponent(normalized)}&by=${encodeURIComponent(searchBy)}`);
         if (generation === cacheGeneration) {
-          patientSearchCache.set(key, result.patients);
           set((state) => ({ patients: result.patients.reduce((all, patient) => mergePatient(all, patient), state.patients), isLoaded: true, hasLoaded: true, lastQueryKey: key }));
         }
         return result.patients;
@@ -118,8 +113,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
     const normalized = term.trim();
     if (normalized.length < 3) return { patients: [], total: 0, page, pageSize };
     const key = `${searchBy}:${normalized.toLowerCase()}:${page}:${pageSize}`;
-    const cached = patientPageSearchCache.get(key);
-    if (cached) return cached;
     const pending = patientPageSearchRequests.get(key);
     if (pending) return pending;
     const generation = cacheGeneration;
@@ -134,9 +127,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
           pageSize: String(pageSize),
         });
         const result = await apiRequest<PatientSearchPage>(`/api/patients?${params}`);
-        if (generation === cacheGeneration) {
-          patientPageSearchCache.set(key, result);
-        }
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : "Unable to search patients.";
@@ -176,8 +166,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
 
   createPatient: async (input) => {
     const result = await apiRequest<{ patient: Patient; duplicateWarning: DuplicateWarning }>("/api/patients", { method: "POST", body: JSON.stringify(input) });
-    patientSearchCache.clear();
-    patientPageSearchCache.clear();
     set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient, isLoaded: true }));
     return { patient: result.patient, duplicateWarning: result.duplicateWarning };
   },
@@ -195,8 +183,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
         allergies: (patient as Patient & { allergiesStr?: string }).allergiesStr?.split(",").map((item) => item.trim()).filter(Boolean) ?? patient.allergies,
       }),
     });
-    patientSearchCache.clear();
-    patientPageSearchCache.clear();
     set((state) => ({ patients: mergePatient(state.patients, result.patient), selectedPatient: result.patient }));
     useAppointmentStore.getState().clearCache();
     return result.patient;
@@ -204,8 +190,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
 
   archivePatient: async (id) => {
     await apiRequest<{ success: boolean }>(`/api/patients/${encodeURIComponent(id)}`, { method: "DELETE" });
-    patientSearchCache.clear();
-    patientPageSearchCache.clear();
     set((state) => ({ patients: state.patients.filter((patient) => patient.id !== id), selectedPatient: null }));
     useAppointmentStore.getState().clearCache();
   },
@@ -213,8 +197,6 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
   invalidatePatient: (id) => {
     patientGeneration.set(id, (patientGeneration.get(id) ?? 0) + 1);
     patientRequests.delete(id);
-    patientSearchCache.clear();
-    patientPageSearchCache.clear();
     set((state) => ({
       patients: state.patients.filter((patient) => patient.id !== id),
       selectedPatient: state.selectedPatient?.id === id ? null : state.selectedPatient,
@@ -225,9 +207,7 @@ export const usePatientStore = create<PatientStore>((set, get) => ({
   clearCache: () => {
     cacheGeneration += 1;
     patientGeneration.clear();
-    patientSearchCache.clear();
     patientSearchRequests.clear();
-    patientPageSearchCache.clear();
     patientPageSearchRequests.clear();
     optionLoadRequest = null;
     patientRequests.clear();

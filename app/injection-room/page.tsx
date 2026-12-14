@@ -14,6 +14,7 @@ import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
 import type { MedicationOrder } from "@/lib/client/stores/pharmacy-store";
 import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
 import { Loader2, RefreshCw, Syringe } from "lucide-react";
+import { apiRequest } from "@/lib/client/api/request";
 
 export default function InjectionRoomPage() {
   const { toast } = useToast();
@@ -27,21 +28,34 @@ export default function InjectionRoomPage() {
   const [search, setSearch] = useState("");
   const [submitting, setSubmitting] = useState<Record<string, boolean>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [dressings, setDressings] = useState<Array<{ visitNumber: string; patientName: string; patientNumber: string; notes: string }>>([]);
+  const [dressingDetails, setDressingDetails] = useState<Record<string, { notes: string; consumables: string }>>({});
   const pageSize = 5;
 
   async function refresh() {
     setIsRefreshing(true);
     try {
-      await Promise.all([pharmacy.loadOrders(undefined, true), vaccination.loadOrders(undefined, true)]);
+      await Promise.all([pharmacy.loadOrders(undefined, true), vaccination.loadOrders(undefined, true), loadDressings()]);
     } finally {
       setIsRefreshing(false);
     }
+  }
+
+  async function loadDressings() { const result = await apiRequest<{ visits: typeof dressings }>("/api/injection-room/wound-dressings"); setDressings(result.visits); }
+  async function completeDressing(visitNumber: string) {
+    const detail = dressingDetails[visitNumber];
+    if (!detail?.notes.trim()) { toast({ title: "Dressing notes required", variant: "destructive" }); return; }
+    setSubmitting(current => ({ ...current, [visitNumber]: true }));
+    try { await apiRequest("/api/injection-room/wound-dressings", { method: "POST", body: JSON.stringify({ visitNumber, notes: detail.notes, consumables: detail.consumables }) }); await loadDressings(); toast({ title: "Dressing completed", description: visitNumber }); }
+    catch (error) { toast({ title: "Unable to complete dressing", description: error instanceof Error ? error.message : "Try again.", variant: "destructive" }); }
+    finally { setSubmitting(current => ({ ...current, [visitNumber]: false })); }
   }
 
   useEffect(() => {
     void Promise.all([
       pharmacy.loadOrders(),
       vaccination.loadOrders(),
+      loadDressings(),
     ]).catch((error) => toast({
       title: "Unable to load injection queue",
       description: error instanceof Error ? error.message : "Refresh and try again.",
@@ -187,6 +201,10 @@ export default function InjectionRoomPage() {
             </Tabs>
           </CardContent>
         </Card>
+        <Card><CardHeader><CardTitle>Wound Dressing / Nursing Tasks</CardTitle><CardDescription>Paid or authorized post-operative dressing visits ready for nursing care.</CardDescription></CardHeader><CardContent className="space-y-3">
+          {dressings.map(task => <div key={task.visitNumber} className="space-y-2 rounded border p-3"><strong>{task.patientName}</strong><span className="ml-2 text-sm text-muted-foreground">{task.patientNumber} · {task.visitNumber}</span>{task.notes && <p className="text-sm">Intake notes: {task.notes}</p>}<Textarea placeholder="Dressing notes (required)" value={dressingDetails[task.visitNumber]?.notes ?? ""} onChange={event => setDressingDetails(current => ({ ...current, [task.visitNumber]: { notes: event.target.value, consumables: current[task.visitNumber]?.consumables ?? "" } }))} /><Input placeholder="Consumables used (optional)" value={dressingDetails[task.visitNumber]?.consumables ?? ""} onChange={event => setDressingDetails(current => ({ ...current, [task.visitNumber]: { notes: current[task.visitNumber]?.notes ?? "", consumables: event.target.value } }))} /><Button disabled={!!submitting[task.visitNumber]} onClick={() => void completeDressing(task.visitNumber)}>{submitting[task.visitNumber] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Complete Dressing</Button></div>)}
+          {dressings.length === 0 && <p className="text-sm text-muted-foreground">No dressing tasks are ready.</p>}
+        </CardContent></Card>
         <Card>
           <CardHeader><CardTitle>Vaccinations ready for administration</CardTitle><CardDescription>Clinical review and payment/HMO authorization must be complete before administration.</CardDescription></CardHeader>
           <CardContent className="space-y-4">

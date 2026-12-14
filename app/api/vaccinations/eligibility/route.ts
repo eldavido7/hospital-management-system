@@ -10,7 +10,7 @@ const doseTypeSchema = z.enum(["initial", "review", "subsequent", "one_off"]);
 export async function GET(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "vaccinations");
+    assertFeatureRole(actor, "vaccinationScheduling");
     const params = new URL(request.url).searchParams;
     const patientNumber = z.string().min(1).parse(params.get("patientNumber"));
     const vaccineCode = z.string().min(1).parse(params.get("vaccineCode"));

@@ -5,7 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { lockPatientIdentity, normalizePhone, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto } from "@/lib/server/patients";
+import { lockPatientIdentity, normalizePhone, phoneLookupValues, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
 import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
@@ -123,11 +123,19 @@ export async function PATCH(request: Request, context: Context) {
 
     const phone = input.phone ?? existing.phone;
     const normalizedPhone = normalizePhone(phone);
+    if (!normalizedPhone) throw new ApiError(400, "Enter a valid phone number.", "INVALID_PHONE");
+    const phoneValues = phoneLookupValues(phone);
+    const hmoProviderUpdate = nextType !== existing.patientType
+      ? providerId ? { connect: { id: providerId } } : { disconnect: true }
+      : nextProviderName && providerId ? { connect: { id: providerId } } : undefined;
+    const staffUserUpdate = input.isStaff === false
+      ? { disconnect: true }
+      : input.staffId && staffUserId ? { connect: { id: staffUserId } } : undefined;
     const updated = await prisma.$transaction(async (tx) => {
       if (phone !== existing.phone || nextType !== existing.patientType) {
         await lockPatientIdentity(tx, normalizedPhone, nextType);
-        const duplicate = await tx.patient.findFirst({ where: { id: { not: existing.id }, normalizedPhone, patientType: nextType, archivedAt: null }, select: { patientNumber: true } });
-        if (duplicate) throw new ApiError(409, `A ${nextType} patient with this phone number already exists (ID: ${duplicate.patientNumber}).`, "DUPLICATE_PATIENT");
+        const duplicate = await tx.patient.findFirst({ where: { id: { not: existing.id }, normalizedPhone: { in: phoneValues }, patientType: nextType, archivedAt: null }, select: { patientNumber: true, firstName: true, lastName: true } });
+        if (duplicate) throw new ApiError(409, `A ${nextType} patient with this phone number already exists (${duplicate.patientNumber} — ${duplicate.firstName} ${duplicate.lastName}).`, "DUPLICATE_PATIENT");
       }
       const record = await tx.patient.update({
         where: { id: existing.id },
@@ -141,14 +149,14 @@ export async function PATCH(request: Request, context: Context) {
           email: input.email,
           address: input.address,
           patientType: input.patientType,
-          hmoProviderId: nextType !== existing.patientType || nextProviderName ? providerId : undefined,
+          hmoProvider: hmoProviderUpdate,
           hmoProviderLabel: nextType === "hmo" ? (nextProviderName ?? existing.hmoProviderLabel) : null,
           hmoPolicyNumber: input.hmoPolicyNumber,
           medicalHistory: input.medicalHistory as Prisma.InputJsonValue | undefined,
           allergies: input.allergies as Prisma.InputJsonValue | undefined,
           isStaff: input.isStaff,
           isMinor,
-          staffUserId,
+          staffUser: staffUserUpdate,
           guardianName: guardian?.name,
           guardianRelationship: guardian?.relationship,
           guardianPhone: guardian?.phone,
@@ -174,7 +182,7 @@ export async function PATCH(request: Request, context: Context) {
     return NextResponse.json({ patient: toPatientDto(updated) });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      return NextResponse.json({ error: "A patient with this phone number and patient type already exists.", code: "DUPLICATE_PATIENT" }, { status: 409 });
+      return NextResponse.json({ error: "A unique patient record conflict occurred. Please retry or contact an administrator if it persists.", code: "PATIENT_UNIQUE_CONFLICT" }, { status: 409 });
     }
     return handleApiError(error);
   }

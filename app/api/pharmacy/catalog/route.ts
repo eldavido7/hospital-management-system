@@ -7,6 +7,12 @@ import {
   saveInventoryProduct,
 } from "@/lib/server/pharmacy";
 import { assertFeatureRole } from "@/lib/server/permissions";
+import { prisma } from "@/lib/server/prisma";
+
+async function assertCatalogMutationRole(actor: Awaited<ReturnType<typeof requireUser>>, input: { code?: string; type: "medicine" | "consumable" | "vaccine" }) {
+  const existing = input.code ? await prisma.inventoryProduct.findUnique({ where: { code: input.code }, select: { type: true } }) : null;
+  assertFeatureRole(actor, input.type === "vaccine" || existing?.type === "vaccine" ? "vaccineManagement" : "inventoryManagement");
+}
 
 const productSchema = z.object({
   code: z.string().trim().min(1).max(100).optional(),
@@ -45,8 +51,8 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inventoryManagement");
     const input = await readJson(request, productSchema);
+    await assertCatalogMutationRole(actor, input);
     const product = await saveInventoryProduct(actor, input);
     return NextResponse.json({ product }, { status: 201 });
   } catch (error) {
@@ -57,8 +63,8 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inventoryManagement");
     const input = await readJson(request, productSchema.extend({ code: z.string().trim().min(1).max(100) }));
+    await assertCatalogMutationRole(actor, input);
     const product = await saveInventoryProduct(actor, input);
     return NextResponse.json({ product });
   } catch (error) {

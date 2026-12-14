@@ -60,8 +60,8 @@ export default function ManageVaccinesPage() {
   const [deactivateDialogOpen, setDeactivateDialogOpen] = useState(false);
   const [deactivateCode, setDeactivateCode] = useState("");
   const vaccines = useMemo(() => products.filter((item) => item.type === "vaccine"), [products]);
-  const canManage = ["manager", "super_admin", "pharmacist", "registration"].includes(user?.role ?? "");
-  const canReceive = ["manager", "super_admin", "pharmacist"].includes(user?.role ?? "");
+  const canManage = ["manager", "super_admin"].includes(user?.role ?? "");
+  const canReceive = canManage;
   const filtered = vaccines.filter((item) => `${item.name} ${item.id} ${item.category}`.toLowerCase().includes(query.toLowerCase()));
   const visibleVaccines = filtered.slice((page - 1) * pageSize, page * pageSize);
 

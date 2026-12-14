@@ -9,7 +9,7 @@ type Context = { params: Promise<{ orderNumber: string }> };
 export async function POST(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "vaccinations");
+    assertFeatureRole(actor, "vaccinationAdministration");
     const { orderNumber } = await context.params;
     const vaccination = await checkInVaccination(actor, orderNumber);
     return NextResponse.json({ vaccination });

@@ -5,11 +5,57 @@ import { clinicalVisitInclude, toClinicalVisitDto } from "@/lib/server/clinical"
 import { getPatientCareStatus } from "@/lib/server/patient-care-status";
 
 export function normalizePhone(value: string) {
-  return value.replace(/\D/g, "") || value.trim().toLowerCase();
+  let digits = value.replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (/^0\d{10}$/.test(digits)) return `234${digits.slice(1)}`;
+  if (/^234\d{10}$/.test(digits)) return digits;
+  return digits;
+}
+
+export function phoneLookupValues(value: string) {
+  const digits = value.replace(/\D/g, "");
+  const canonical = normalizePhone(value);
+  if (!canonical) return [];
+  const variants = new Set([canonical, digits]);
+  if (/^234\d{10}$/.test(canonical)) variants.add(`0${canonical.slice(3)}`);
+  return [...variants].filter(Boolean);
+}
+
+export function optionalPatientText(value: string | null | undefined) {
+  const trimmed = value?.trim();
+  return trimmed || null;
+}
+
+export async function nextPatientNumber(tx: Prisma.TransactionClient) {
+  const rows = await tx.$queryRaw<Array<{ maxNumber: number | null }>>`
+    SELECT MAX(SUBSTRING("patientNumber" FROM 3)::integer) AS "maxNumber"
+    FROM patients
+    WHERE "patientNumber" ~ '^P-[0-9]+$'
+  `;
+  return (rows[0]?.maxNumber ?? 1000) + 1;
 }
 
 export async function lockPatientIdentity(writer: Prisma.TransactionClient, normalizedPhone: string, patientType: "cash" | "hmo") {
   await writer.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${normalizedPhone}:${patientType}`}, 0))`;
+}
+
+type PatientCreateData = Omit<Prisma.PatientCreateInput, "registeredBy" | "hmoProvider" | "staffUser"> & {
+  registeredById: string;
+  hmoProviderId?: string | null;
+  staffUserId?: string | null;
+};
+
+export async function createPatient(tx: Prisma.TransactionClient, input: PatientCreateData) {
+  const { registeredById, hmoProviderId, staffUserId, ...patientData } = input;
+  return tx.patient.create({
+    data: {
+      ...patientData,
+      registeredBy: { connect: { id: registeredById } },
+      hmoProvider: hmoProviderId ? { connect: { id: hmoProviderId } } : undefined,
+      staffUser: staffUserId ? { connect: { id: staffUserId } } : undefined,
+    },
+    include: patientInclude,
+  });
 }
 
 function stringArray(value: Prisma.JsonValue): string[] {
@@ -31,7 +77,7 @@ export function toPatientSearchDto(patient: {
   dateOfBirth: Date;
   gender: string;
   phone: string;
-  email: string;
+  email: string | null;
   patientType: "cash" | "hmo";
   hmoProviderLabel: string | null;
   hmoProvider: { name: string } | null;
@@ -45,7 +91,7 @@ export function toPatientSearchDto(patient: {
     age: calculateAge(patient.dateOfBirth),
     gender: patient.gender,
     phone: patient.phone,
-    email: patient.email,
+    email: patient.email ?? "",
     lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
     patientType: patient.patientType,
     hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
@@ -64,8 +110,8 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
     age: calculateAge(patient.dateOfBirth),
     gender: patient.gender,
     phone: patient.phone,
-    email: patient.email,
-    address: patient.address,
+    email: patient.email ?? "",
+    address: patient.address ?? "",
     lastVisit: patient.visits[0]?.checkedInAt.toISOString().slice(0, 10) ?? "",
     patientType: patient.patientType,
     hmoProvider: patient.hmoProvider?.name ?? patient.hmoProviderLabel ?? undefined,
@@ -94,7 +140,8 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
       ),
     })),
     bills: [],
-    balance: 0,
+    balance: Number(patient.account?.balance ?? 0),
+    accountBalance: Number(patient.account?.balance ?? 0),
     isStaff: patient.isStaff,
     staffId: patient.staffUser?.staffCode,
     isMinor: patient.isMinor,
@@ -105,18 +152,18 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
       email: patient.guardianEmail ?? undefined,
       address: patient.guardianAddress ?? undefined,
     } : undefined,
-    salutation: patient.salutation,
-    maritalStatus: patient.maritalStatus,
-    religion: patient.religion,
-    nationality: patient.nationality,
-    stateOfOrigin: patient.stateOfOrigin,
-    occupation: patient.occupation,
-    bloodGroup: patient.bloodGroup,
+    salutation: patient.salutation ?? "",
+    maritalStatus: patient.maritalStatus ?? "",
+    religion: patient.religion ?? "",
+    nationality: patient.nationality ?? "",
+    stateOfOrigin: patient.stateOfOrigin ?? "",
+    occupation: patient.occupation ?? "",
+    bloodGroup: patient.bloodGroup ?? "",
     nextOfKin: {
       fullName: patient.nextOfKinName,
       phone: patient.nextOfKinPhone,
-      address: patient.nextOfKinAddress,
-      relationship: patient.nextOfKinRelationship,
+      address: patient.nextOfKinAddress ?? "",
+      relationship: patient.nextOfKinRelationship ?? "",
     },
   };
 }
@@ -206,6 +253,7 @@ export function toPatientClinicalDto(
 }
 
 export const patientInclude = {
+  account: { select: { balance: true } },
   hmoProvider: true,
   staffUser: { select: { staffCode: true } },
   visits: {

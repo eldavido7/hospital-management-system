@@ -60,6 +60,28 @@ const seedStaff: SeedStaff[] = [
   { id: "STAFF-016", name: "Dr. Nwachukwu", username: "drnwachukwu", role: "doctor", email: "nwachukwu@hospital.com", phone: "08045678901", department: "Orthopedics", status: "active", joinDate: "2021-03-15" },
 ] ;
 
+const requiredDemoRoles = [
+  "super_admin",
+  "manager",
+  "registration",
+  "cash_point",
+  "vitals",
+  "doctor",
+  "injection_room",
+  "lab",
+  "pharmacist",
+  "hmo_desk",
+  "hmo_admin",
+  "records_officer",
+] as const satisfies readonly SeedStaff["role"][];
+
+const rolesWithoutActiveDemoUsers = requiredDemoRoles.filter(
+  (role) => !seedStaff.some((staff) => staff.role === role && staff.status === "active"),
+);
+if (rolesWithoutActiveDemoUsers.length) {
+  throw new Error(`Add an active demo account for each staff role. Missing: ${rolesWithoutActiveDemoUsers.join(", ")}`);
+}
+
 const seedDepartments = [
   { id: "DEPT-001", name: "General Medicine", head: "Dr. James Wilson", isActive: true },
   { id: "DEPT-002", name: "Pediatrics", head: "Dr. Sarah Thompson", isActive: true },
@@ -364,6 +386,7 @@ async function seedDemoRecords(
     if (!providerId) throw new Error(`Missing seeded HMO provider: ${name}`);
     return providerId;
   };
+  // These are the actors needed to create sample outpatient records, not the full demo-user list.
   const doctor = requiredStaff("doctor");
   const pediatrician = requiredStaff("drjohnson");
   const registration = requiredStaff("reception");
@@ -1842,6 +1865,7 @@ async function seed() {
   await seedInventoryAndWards();
   await seedInpatientRecords(staffByUsername);
   console.info(`Demo login: ${DEMO_ADMIN_USERNAME} / ${DEMO_PASSWORD}`);
+  console.info("Role test accounts: super_admin=admin, manager=manager, registration=reception, cash_point=cashier, vitals=nurse, doctor=doctor, injection_room=injection, lab=lab, pharmacist=pharmacy, hmo_desk=hmodesk, hmo_admin=hmoadmin, records_officer=records.");
   console.info("All seeded staff usernames use the same demo password.");
 }
 

@@ -316,3 +316,4 @@ Completed modules use authenticated Next.js Route Handlers and Neon/Postgres thr
    password: Demo123!
    ```
    Seeded staff usernames defined in `prisma/seed.ts` use the same demo password. These credentials are for the initial deployment seed only.
+   admin, manager, reception, cashier, nurse, doctor, injection, lab, pharmacy, hmodesk, hmoadmin, records

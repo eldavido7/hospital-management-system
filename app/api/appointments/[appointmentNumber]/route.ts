@@ -8,6 +8,7 @@ import { appointmentInclude, hospitalLocalDate, newVisitNumber, parseHospitalDat
 import { writeAudit } from "@/lib/server/audit";
 import { cancelBillInTransaction, createConsultationBillForVisit } from "@/lib/server/billing";
 import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
+import { createLabRequestInTransaction } from "@/lib/server/laboratory";
 
 const commandSchema = z.object({
   action: z.enum(["update", "check_in", "cancel"]),
@@ -66,13 +67,14 @@ export async function PATCH(request: Request, context: Context) {
           visit = await tx.visit.update({
             where: { id: visit.id },
             data: {
-              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
+              status: existing.consultationType === "emergency" ? "awaiting_vitals" : existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
               paymentMode: existing.patient.patientType,
               autoClosedReason: null,
               cancellationReason: null,
               completedAt: null,
               checkedInAt: new Date(),
-              doctorReviewRequired: appointmentConfig.routingTarget === "doctor",
+              routingTarget: existing.consultationType === "emergency" ? "doctor" : appointmentConfig.routingTarget,
+              doctorReviewRequired: appointmentConfig.routingTarget === "doctor" || existing.consultationType === "emergency",
             },
           });
         } else {
@@ -82,15 +84,23 @@ export async function PATCH(request: Request, context: Context) {
               patientId: existing.patientId,
               appointmentId: existing.id,
               paymentMode: existing.patient.patientType,
-              status: existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
+              status: existing.consultationType === "emergency" ? "awaiting_vitals" : existing.patient.patientType === "hmo" ? "awaiting_hmo_authorization" : appointmentConfig.bypassUpfrontPayment || appointmentConfig.defaultFee === 0 ? "awaiting_vitals" : "awaiting_payment",
               doctorId: existing.doctorId,
               type: existing.consultationType || existing.type,
-              doctorReviewRequired: appointmentConfig.routingTarget === "doctor",
+              routingTarget: existing.consultationType === "emergency" ? "doctor" : appointmentConfig.routingTarget,
+              doctorReviewRequired: appointmentConfig.routingTarget === "doctor" || existing.consultationType === "emergency",
               presentingComplaints: existing.presentingComplaints,
               historyOfComplaints: existing.historyOfComplaints,
               notes: existing.notes,
             },
           });
+        }
+        if (appointmentConfig.routingTarget === "diagnostic_only") {
+          if (!existing.labTestIds.length) throw new ApiError(409, "This appointment has no selected laboratory tests.", "LAB_TEST_REQUIRED");
+          const existingLabRequest = await tx.labRequest.findFirst({ where: { visitId: visit.id }, select: { id: true } });
+          if (!existingLabRequest) {
+            await createLabRequestInTransaction(tx, { patientNumber: existing.patient.patientNumber, visitNumber: visit.visitNumber, testIds: existing.labTestIds, notes: existing.notes ?? undefined, actorId: actor.id });
+          }
         }
         if (existing.visit) {
           await tx.bill.updateMany({
@@ -98,7 +108,7 @@ export async function PATCH(request: Request, context: Context) {
             data: { sourceKey: null },
           });
         }
-        if (existing.patient.patientType === "cash" && !appointmentConfig.bypassUpfrontPayment && appointmentConfig.defaultFee > 0) await createConsultationBillForVisit(tx, visit.id, actor.id, appointmentConfig.defaultFee);
+        if (existing.patient.patientType === "cash" && existing.consultationType !== "emergency" && !appointmentConfig.bypassUpfrontPayment && appointmentConfig.defaultFee > 0) await createConsultationBillForVisit(tx, visit.id, actor.id, appointmentConfig.defaultFee);
         await writeAudit({ actorId: actor.id, action: "appointment.checked_in", entityType: "appointment", entityId: existing.id, metadata: { appointmentNumber, patientNumber: existing.patient.patientNumber } }, tx);
         return tx.appointment.findUniqueOrThrow({ where: { id: existing.id }, include: appointmentInclude });
       });

@@ -13,13 +13,14 @@ const bodySchema = z.object({
   minutes: z.number().int().min(15).max(720).optional(),
   handoverToDoctorCode: z.string().optional(), finishQueueOnly: z.boolean().optional(),
   handoverNote: z.string().trim().max(2000).optional(),
+  reason: z.string().trim().max(500).optional(),
 });
-const managers = ["super_admin", "manager", "registration"];
+const managers = ["super_admin", "manager"];
 
 export async function GET() {
   try {
     const actor = await requireUser();
-    if (actor.role !== "doctor" && !managers.includes(actor.role)) throw new ApiError(403, "You do not have permission to view doctor duty status.", "FORBIDDEN");
+    if (actor.role !== "doctor" && ![...managers, "registration"].includes(actor.role)) throw new ApiError(403, "You do not have permission to view doctor duty status.", "FORBIDDEN");
     const where = actor.role === "doctor" ? { role: "doctor" as const, id: actor.id } : { role: "doctor" as const, status: "active" as const };
     const [doctors, handoverRows, settings, shiftDefinitions] = await Promise.all([
       prisma.staffUser.findMany({ where, include: { department: { select: { id: true, name: true } } }, orderBy: { name: "asc" } }),
@@ -46,7 +47,8 @@ export async function POST(request: Request) {
     const actor = await requireUser();
     const input = await readJson(request, bodySchema);
     const delegated = actor.role !== "doctor";
-    if (delegated && !managers.includes(actor.role)) throw new ApiError(403, "Only a doctor, manager, or front desk may update doctor duty status.", "FORBIDDEN");
+    if (delegated && !managers.includes(actor.role)) throw new ApiError(403, "Only a doctor, manager, or super admin may update doctor duty status.", "FORBIDDEN");
+    if (delegated && input.doctorCode && !input.reason?.trim()) throw new ApiError(400, "A reason is required when managing another doctor's shift.", "DUTY_OVERRIDE_REASON_REQUIRED");
     const doctor = delegated
       ? await prisma.staffUser.findFirst({ where: { staffCode: input.doctorCode, role: "doctor", status: "active" } })
       : await prisma.staffUser.findUnique({ where: { id: actor.id } });
@@ -90,7 +92,7 @@ export async function POST(request: Request) {
           if (!updated) updated = await tx.doctorDutyShift.update({ where: { id: current.id }, data: { status: "off_duty", checkedOutAt: now, acceptingNewPatients: false, handoverNote: input.handoverNote ?? null } });
         }
       }
-      await writeAudit({ actorId: actor.id, action: `doctor.duty.${input.action}`, entityType: "doctor_duty_shift", entityId: updated.id, metadata: { doctorId: doctor.id, doctorCode: doctor.staffCode, shiftCode: updated.shiftCode, delegated } }, tx);
+      await writeAudit({ actorId: actor.id, action: `doctor.duty.${input.action}`, entityType: "doctor_duty_shift", entityId: updated.id, metadata: { doctorId: doctor.id, doctorCode: doctor.staffCode, shiftCode: updated.shiftCode, delegated, reason: delegated ? input.reason!.trim() : null } }, tx);
       return updated;
     });
     return NextResponse.json({ duty: result });

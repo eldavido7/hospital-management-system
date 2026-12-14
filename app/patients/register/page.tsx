@@ -43,6 +43,7 @@ export default function PatientRegisterPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRetryingOptions, setIsRetryingOptions] = useState(false);
   const [optionsLoadError, setOptionsLoadError] = useState<string | null>(null);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   // Form state
   const [formData, setFormData] = useState({
@@ -55,6 +56,7 @@ export default function PatientRegisterPage() {
     address: "",
     patientType: "cash",
     hmoProvider: "",
+    hmoPolicyNumber: "",
     medicalHistory: "",
     allergies: "",
     isStaff: false,
@@ -103,6 +105,7 @@ export default function PatientRegisterPage() {
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
   ) => {
     const { name, value } = e.target;
+    setFormErrors((current) => { const next = { ...current }; delete next[name]; return next; });
 
     // Check if this is a guardian field
     if (name.startsWith("guardian.")) {
@@ -132,55 +135,37 @@ export default function PatientRegisterPage() {
 
   const handleSelectChange = (name: string, value: any) => {
     setFormData((prev) => ({ ...prev, [name]: value }));
+    setFormErrors((current) => { const next = { ...current }; delete next[name]; return next; });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsSubmitting(true);
-
     try {
-      // Validate form
-      if (
-        !formData.firstName ||
-        !formData.lastName ||
-        !formData.dob ||
-        !formData.phone
-      ) {
-        toast({
-          title: "Missing required fields",
-          description: "Please fill in all required fields.",
-          variant: "destructive",
-        });
-        setIsSubmitting(false);
-        return;
-      }
+      const errors: Record<string, string> = {};
+      if (!formData.firstName.trim()) errors.firstName = "First name is required.";
+      if (!formData.lastName.trim()) errors.lastName = "Last name is required.";
+      if (!formData.dob || Number.isNaN(formData.dob.getTime())) errors.dob = "Date of birth is required.";
+      else if (formData.dob > new Date()) errors.dob = "Date of birth cannot be in the future.";
+      if (!formData.phone.trim() || !/\d/.test(formData.phone)) errors.phone = "Enter a valid phone number.";
+      if (!formData.gender) errors.gender = "Select a gender.";
+      if (!formData.patientType) errors.patientType = "Select a patient type.";
+      if (formData.patientType === "hmo" && !formData.hmoProvider.trim()) errors.hmoProvider = "Select an HMO provider.";
+      if (formData.patientType === "hmo" && !formData.hmoPolicyNumber.trim()) errors.hmoPolicyNumber = "HMO enrollee or policy ID is required.";
+      if (!formData.nextOfKin.fullName.trim()) errors["nextOfKin.fullName"] = "Next of kin full name is required.";
+      if (!formData.nextOfKin.phone.trim()) errors["nextOfKin.phone"] = "Next of kin phone is required.";
 
       // Validate guardian details if patient is a minor
       const patientIsMinor = isMinor(formData.dob);
-      if (
-        patientIsMinor &&
-        (!formData.guardian.name || !formData.guardian.phone)
-      ) {
-        toast({
-          title: "Missing guardian details",
-          description:
-            "Please fill in required guardian details for minor patient.",
-          variant: "destructive",
-        });
-        setIsSubmitting(false);
+      if (patientIsMinor && !formData.guardian.name.trim()) errors["guardian.name"] = "Guardian name is required for a minor.";
+      if (patientIsMinor && !formData.guardian.phone.trim()) errors["guardian.phone"] = "Guardian phone is required for a minor.";
+      setFormErrors(errors);
+      if (Object.keys(errors).length) {
+        toast({ title: "Check required fields", description: "Complete the fields marked below before registering.", variant: "destructive" });
         return;
       }
 
-      // Validate next of kin details
-      if (!formData.nextOfKin.fullName || !formData.nextOfKin.phone) {
-        toast({
-          title: "Missing next of kin details",
-          description: "Please fill in required next of kin details.",
-          variant: "destructive",
-        });
-        setIsSubmitting(false);
-        return;
-      }
+      setIsSubmitting(true);
+      const optional = (value: string) => value.trim() || undefined;
 
       const result = await createPatient({
         firstName: formData.firstName,
@@ -188,10 +173,11 @@ export default function PatientRegisterPage() {
         dob: format(formData.dob!, "yyyy-MM-dd"),
         gender: formData.gender,
         phone: formData.phone,
-        email: formData.email,
-        address: formData.address,
+        email: optional(formData.email),
+        address: optional(formData.address),
         patientType: formData.patientType,
         hmoProvider: formData.patientType === "hmo" ? formData.hmoProvider : undefined,
+        hmoPolicyNumber: formData.patientType === "hmo" ? optional(formData.hmoPolicyNumber) : undefined,
         medicalHistory: formData.medicalHistory
           ? formData.medicalHistory.split("\n")
           : [],
@@ -199,15 +185,15 @@ export default function PatientRegisterPage() {
         isStaff: formData.isStaff || false,
         isMinor: patientIsMinor,
         staffId: formData.isStaff ? formData.staffId : undefined,
-        ...(patientIsMinor && { guardian: formData.guardian }),
-        salutation: formData.salutation,
-        maritalStatus: formData.maritalStatus,
-        religion: formData.religion,
-        nationality: formData.nationality,
-        stateOfOrigin: formData.stateOfOrigin,
-        occupation: formData.occupation,
-        bloodGroup: formData.bloodGroup,
-        nextOfKin: formData.nextOfKin,
+        ...(patientIsMinor && { guardian: { name: formData.guardian.name.trim(), phone: formData.guardian.phone.trim(), relationship: optional(formData.guardian.relationship), email: optional(formData.guardian.email), address: optional(formData.guardian.address) } }),
+        salutation: optional(formData.salutation),
+        maritalStatus: optional(formData.maritalStatus),
+        religion: optional(formData.religion),
+        nationality: optional(formData.nationality),
+        stateOfOrigin: optional(formData.stateOfOrigin),
+        occupation: optional(formData.occupation),
+        bloodGroup: optional(formData.bloodGroup),
+        nextOfKin: { fullName: formData.nextOfKin.fullName.trim(), phone: formData.nextOfKin.phone.trim(), address: optional(formData.nextOfKin.address), relationship: optional(formData.nextOfKin.relationship) },
       });
       const patient = result.patient;
 
@@ -302,7 +288,7 @@ export default function PatientRegisterPage() {
           </Button>
         </div>
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <fieldset disabled={isSubmitting} className="border-0 p-0">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <Card>
@@ -315,7 +301,7 @@ export default function PatientRegisterPage() {
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="salutation">Salutation</Label>
+                    <Label htmlFor="salutation">Salutation (Optional)</Label>
                     <Select
                       value={formData.salutation}
                       onValueChange={(value) =>
@@ -346,8 +332,10 @@ export default function PatientRegisterPage() {
                       value={formData.firstName}
                       onChange={handleInputChange}
                       placeholder="Enter patient's first name"
+                      aria-invalid={!!formErrors.firstName}
                       required
                     />
+                    {formErrors.firstName && <p role="alert" className="text-sm text-destructive">{formErrors.firstName}</p>}
                   </div>
 
                   <div className="space-y-2">
@@ -360,8 +348,10 @@ export default function PatientRegisterPage() {
                       value={formData.lastName}
                       onChange={handleInputChange}
                       placeholder="Enter patient's last name"
+                      aria-invalid={!!formErrors.lastName}
                       required
                     />
+                    {formErrors.lastName && <p role="alert" className="text-sm text-destructive">{formErrors.lastName}</p>}
                   </div>
                 </div>
 
@@ -374,7 +364,8 @@ export default function PatientRegisterPage() {
                       id="dob"
                       name="dob"
                       type="date"
-                      max={new Date().toISOString().split("T")[0]}
+                      max={format(new Date(), "yyyy-MM-dd")}
+                      aria-invalid={!!formErrors.dob}
                       onChange={(e) => {
                         const date = e.target.value
                           ? new Date(e.target.value)
@@ -383,6 +374,7 @@ export default function PatientRegisterPage() {
                       }}
                       required
                     />
+                    {formErrors.dob && <p role="alert" className="text-sm text-destructive">{formErrors.dob}</p>}
                   </div>
 
                   <div className="space-y-2">
@@ -392,6 +384,8 @@ export default function PatientRegisterPage() {
                     <RadioGroup
                       defaultValue="Male"
                       value={formData.gender}
+                      required
+                      aria-invalid={!!formErrors.gender}
                       onValueChange={(value) =>
                         handleSelectChange("gender", value)
                       }
@@ -416,12 +410,13 @@ export default function PatientRegisterPage() {
                         </Label>
                       </div>
                     </RadioGroup>
+                    {formErrors.gender && <p role="alert" className="text-sm text-destructive">{formErrors.gender}</p>}
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="maritalStatus">Marital Status</Label>
+                    <Label htmlFor="maritalStatus">Marital Status (Optional)</Label>
                     <Select
                       value={formData.maritalStatus}
                       onValueChange={(value) =>
@@ -442,7 +437,7 @@ export default function PatientRegisterPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="religion">Religion</Label>
+                    <Label htmlFor="religion">Religion (Optional)</Label>
                     <Input
                       id="religion"
                       name="religion"
@@ -455,7 +450,7 @@ export default function PatientRegisterPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="nationality">Nationality</Label>
+                    <Label htmlFor="nationality">Nationality (Optional)</Label>
                     <Input
                       id="nationality"
                       name="nationality"
@@ -466,7 +461,7 @@ export default function PatientRegisterPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="stateOfOrigin">State of Origin</Label>
+                    <Label htmlFor="stateOfOrigin">State of Origin (Optional)</Label>
                     <Input
                       id="stateOfOrigin"
                       name="stateOfOrigin"
@@ -488,12 +483,14 @@ export default function PatientRegisterPage() {
                       value={formData.phone}
                       onChange={handleInputChange}
                       placeholder="Enter phone number"
+                      aria-invalid={!!formErrors.phone}
                       required
                     />
+                    {formErrors.phone && <p role="alert" className="text-sm text-destructive">{formErrors.phone}</p>}
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="email">Email Address</Label>
+                    <Label htmlFor="email">Email Address (Optional)</Label>
                     <Input
                       id="email"
                       name="email"
@@ -507,7 +504,7 @@ export default function PatientRegisterPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="space-y-2">
-                    <Label htmlFor="occupation">Occupation</Label>
+                    <Label htmlFor="occupation">Occupation (Optional)</Label>
                     <Input
                       id="occupation"
                       name="occupation"
@@ -518,7 +515,7 @@ export default function PatientRegisterPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="bloodGroup">Blood Group</Label>
+                    <Label htmlFor="bloodGroup">Blood Group (Optional)</Label>
                     <Select
                       value={formData.bloodGroup}
                       onValueChange={(value) =>
@@ -543,7 +540,7 @@ export default function PatientRegisterPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="address">Address</Label>
+                  <Label htmlFor="address">Address (Optional)</Label>
                   <Textarea
                     id="address"
                     name="address"
@@ -570,6 +567,8 @@ export default function PatientRegisterPage() {
                   <RadioGroup
                     defaultValue="cash"
                     value={formData.patientType}
+                    required
+                    aria-invalid={!!formErrors.patientType}
                     onValueChange={(value) =>
                       handleSelectChange("patientType", value)
                     }
@@ -588,6 +587,7 @@ export default function PatientRegisterPage() {
                       </Label>
                     </div>
                   </RadioGroup>
+                  {formErrors.patientType && <p role="alert" className="text-sm text-destructive">{formErrors.patientType}</p>}
                 </div>
 
                 {formData.patientType === "hmo" && (
@@ -596,26 +596,24 @@ export default function PatientRegisterPage() {
                       HMO Provider <span className="text-red-500">*</span>
                     </Label>
                     <Select
+                      required={formData.patientType === "hmo"}
                       value={formData.hmoProvider}
                       onValueChange={(value) =>
                         handleSelectChange("hmoProvider", value)
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger id="hmoProvider" aria-required="true" aria-invalid={!!formErrors.hmoProvider}>
                         <SelectValue placeholder="Select HMO provider" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="AXA Mansard">AXA Mansard</SelectItem>
-                        <SelectItem value="Hygeia HMO">Hygeia HMO</SelectItem>
-                        <SelectItem value="Avon HMO">Avon HMO</SelectItem>
-                        <SelectItem value="NHIS">NHIS</SelectItem>
-                        <SelectItem value="Reliance HMO">
-                          Reliance HMO
-                        </SelectItem>
+                        {registrationOptions.hmoProviders.filter((provider) => provider.isActive).map((provider) => <SelectItem key={provider.id} value={provider.name}>{provider.name}</SelectItem>)}
                       </SelectContent>
                     </Select>
+                    {formErrors.hmoProvider && <p role="alert" className="text-sm text-destructive">{formErrors.hmoProvider}</p>}
                   </div>
                 )}
+
+                {formData.patientType === "hmo" && <div className="space-y-2"><Label htmlFor="hmoPolicyNumber">HMO Enrollee / Policy ID <span className="text-red-500">*</span></Label><Input id="hmoPolicyNumber" name="hmoPolicyNumber" value={formData.hmoPolicyNumber} onChange={handleInputChange} required aria-invalid={!!formErrors.hmoPolicyNumber} placeholder="Enter the HMO ID on the patient's card" />{formErrors.hmoPolicyNumber && <p role="alert" className="text-sm text-destructive">{formErrors.hmoPolicyNumber}</p>}</div>}
 
                 {/* Staff Patient Section */}
                 <div className="space-y-2">
@@ -630,12 +628,12 @@ export default function PatientRegisterPage() {
                         })
                       }
                     />
-                    <Label htmlFor="isStaff">Register as Staff Member</Label>
+                    <Label htmlFor="isStaff">Register as Staff Member (Optional)</Label>
                   </div>
 
                   {formData.isStaff && (
                     <div className="space-y-2 pl-6 mt-2">
-                      <Label htmlFor="staffId">Select Staff</Label>
+                      <Label htmlFor="staffId">Staff Account Link (Optional)</Label>
                       <Select
                         value={formData.staffId || ""}
                         onValueChange={(value) => {
@@ -675,7 +673,7 @@ export default function PatientRegisterPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="medicalHistory">Medical History</Label>
+                  <Label htmlFor="medicalHistory">Medical History (Optional)</Label>
                   <Textarea
                     id="medicalHistory"
                     name="medicalHistory"
@@ -690,7 +688,7 @@ export default function PatientRegisterPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="allergies">Allergies</Label>
+                  <Label htmlFor="allergies">Allergies (Optional)</Label>
                   <Textarea
                     id="allergies"
                     name="allergies"
@@ -724,12 +722,14 @@ export default function PatientRegisterPage() {
                     value={formData.nextOfKin.fullName}
                     onChange={handleInputChange}
                     placeholder="Enter next of kin's full name"
+                    aria-invalid={!!formErrors["nextOfKin.fullName"]}
                     required
                   />
+                  {formErrors["nextOfKin.fullName"] && <p role="alert" className="text-sm text-destructive">{formErrors["nextOfKin.fullName"]}</p>}
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="nextOfKin.relationship">Relationship</Label>
+                  <Label htmlFor="nextOfKin.relationship">Relationship (Optional)</Label>
                   <Select
                     value={formData.nextOfKin.relationship}
                     onValueChange={(value) => {
@@ -766,12 +766,14 @@ export default function PatientRegisterPage() {
                     value={formData.nextOfKin.phone}
                     onChange={handleInputChange}
                     placeholder="Enter next of kin's phone number"
+                    aria-invalid={!!formErrors["nextOfKin.phone"]}
                     required
                   />
+                  {formErrors["nextOfKin.phone"] && <p role="alert" className="text-sm text-destructive">{formErrors["nextOfKin.phone"]}</p>}
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="nextOfKin.address">Address</Label>
+                  <Label htmlFor="nextOfKin.address">Address (Optional)</Label>
                   <Textarea
                     id="nextOfKin.address"
                     name="nextOfKin.address"
@@ -806,13 +808,11 @@ export default function PatientRegisterPage() {
                       placeholder="Enter guardian's full name"
                       required={formData.isMinor}
                     />
+                    {formErrors["guardian.name"] && <p role="alert" className="text-sm text-destructive">{formErrors["guardian.name"]}</p>}
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="guardian.relationship">
-                      Relationship to Patient{" "}
-                      <span className="text-red-500">*</span>
-                    </Label>
+                    <Label htmlFor="guardian.relationship">Relationship to Patient (Optional)</Label>
                     <Select
                       value={formData.guardian.relationship}
                       onValueChange={(value) => {
@@ -857,12 +857,11 @@ export default function PatientRegisterPage() {
                       placeholder="Enter guardian's phone number"
                       required={formData.isMinor}
                     />
+                    {formErrors["guardian.phone"] && <p role="alert" className="text-sm text-destructive">{formErrors["guardian.phone"]}</p>}
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="guardian.email">
-                      Guardian's Email Address
-                    </Label>
+                    <Label htmlFor="guardian.email">Guardian's Email Address (Optional)</Label>
                     <Input
                       id="guardian.email"
                       name="guardian.email"
@@ -874,7 +873,7 @@ export default function PatientRegisterPage() {
                   </div>
 
                   <div className="space-y-2">
-                    <Label htmlFor="guardian.address">Guardian's Address</Label>
+                    <Label htmlFor="guardian.address">Guardian's Address (Optional)</Label>
                     <Textarea
                       id="guardian.address"
                       name="guardian.address"

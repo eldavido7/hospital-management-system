@@ -10,6 +10,7 @@ import { createConsultationBillForVisit } from "@/lib/server/billing";
 import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 import { findCurrentDuty } from "@/lib/server/doctor-duty";
 import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
+import { createLabRequestInTransaction } from "@/lib/server/laboratory";
 
 const appointmentSchema = z.object({
   patientId: z.string().min(1),
@@ -17,6 +18,7 @@ const appointmentSchema = z.object({
   time: z.string().regex(/^\d{1,2}:[0-5]\d\s*(AM|PM)$/i),
   type: z.string().trim().min(1).max(80),
   consultationType: z.string().trim().max(80).optional(),
+  labTestIds: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
   doctorId: z.string().optional(),
   notes: z.string().trim().max(2000).optional(),
   presentingComplaints: z.string().trim().max(2000).optional(),
@@ -93,7 +95,9 @@ export async function POST(request: Request) {
       selectedDoctor = doctor;
     }
     const doctorRequired = typeConfig.routingTarget === "doctor";
-    if (input.walkIn && ((!doctorId && doctorRequired) || (!input.presentingComplaints && typeConfig.routingTarget !== "diagnostic_only"))) {
+    const emergency = typeCode === "emergency";
+    if (typeConfig.routingTarget === "diagnostic_only" && !input.labTestIds?.length) throw new ApiError(400, "Select at least one laboratory test.", "LAB_TEST_REQUIRED");
+    if (input.walkIn && ((!doctorId && doctorRequired) || (!input.presentingComplaints && (doctorRequired || emergency)))) {
       throw new ApiError(400, "Select the required doctor and enter a presenting complaint.", "WALK_IN_DETAILS_REQUIRED");
     }
     if (input.walkIn && selectedDoctor) {
@@ -119,6 +123,7 @@ export async function POST(request: Request) {
           scheduledAt,
           type: input.type,
           consultationType: input.consultationType,
+          labTestIds: input.labTestIds ?? [],
           preferredShiftCode: input.preferredShiftCode,
           status: input.walkIn ? "checked_in" : "scheduled",
           doctorId,
@@ -136,20 +141,26 @@ export async function POST(request: Request) {
             patientId: patient.id,
             appointmentId: created.id,
             paymentMode: patient.patientType,
-            status: patient.patientType === "hmo"
+            status: emergency
+              ? "awaiting_vitals"
+              : patient.patientType === "hmo"
               ? "awaiting_hmo_authorization"
               : typeConfig.bypassUpfrontPayment || typeConfig.defaultFee === 0
                 ? "awaiting_vitals"
                 : "awaiting_payment",
             doctorId,
             type: typeCode,
-            doctorReviewRequired: typeConfig.routingTarget === "doctor",
+            routingTarget: emergency ? "doctor" : typeConfig.routingTarget,
+            doctorReviewRequired: typeConfig.routingTarget === "doctor" || emergency,
             presentingComplaints: input.presentingComplaints,
             historyOfComplaints: input.historyOfComplaints,
             notes: input.notes,
           },
         });
-        if (patient.patientType === "cash" && !typeConfig.bypassUpfrontPayment && typeConfig.defaultFee > 0) {
+        if (typeConfig.routingTarget === "diagnostic_only") {
+          await createLabRequestInTransaction(tx, { patientNumber: patient.patientNumber, visitNumber: visit.visitNumber, testIds: input.labTestIds ?? [], notes: input.notes, actorId: actor.id });
+        }
+        if (patient.patientType === "cash" && !emergency && !typeConfig.bypassUpfrontPayment && typeConfig.defaultFee > 0) {
           await createConsultationBillForVisit(tx, visit.id, actor.id, typeConfig.defaultFee);
         }
       }

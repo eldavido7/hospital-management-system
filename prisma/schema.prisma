@@ -403,8 +403,8 @@ model Patient {
   gender                     PatientGender
   phone                      String
   normalizedPhone            String
-  email                      String                      @default("")
-  address                    String                      @default("")
+  email                      String?
+  address                    String?
   patientType                PatientType                 @default(cash)
   hmoProviderId              String?
   hmoProvider                HmoProvider?                @relation(fields: [hmoProviderId], references: [id], onDelete: SetNull)
@@ -421,17 +421,17 @@ model Patient {
   guardianPhone              String?
   guardianEmail              String?
   guardianAddress            String?
-  salutation                 String                      @default("")
-  maritalStatus              String                      @default("")
-  religion                   String                      @default("")
-  nationality                String                      @default("Nigerian")
-  stateOfOrigin              String                      @default("")
-  occupation                 String                      @default("")
-  bloodGroup                 String                      @default("")
+  salutation                 String?
+  maritalStatus              String?
+  religion                   String?
+  nationality                String?                     @default("Nigerian")
+  stateOfOrigin              String?
+  occupation                 String?
+  bloodGroup                 String?
   nextOfKinName              String
   nextOfKinPhone             String
-  nextOfKinAddress           String                      @default("")
-  nextOfKinRelationship      String                      @default("")
+  nextOfKinAddress           String?
+  nextOfKinRelationship      String?
   registeredById             String
   registeredBy               StaffUser                   @relation("PatientRegisteredBy", fields: [registeredById], references: [id], onDelete: Restrict)
   archivedAt                 DateTime?
@@ -480,6 +480,7 @@ model Appointment {
   scheduledAt           DateTime
   type                  String
   consultationType      String?
+  labTestIds            String[]          @default([])
   preferredShiftCode    String?
   status                AppointmentStatus @default(scheduled)
   doctorId              String?
@@ -534,6 +535,7 @@ model Visit {
   doctorId                       String?
   doctor                         StaffUser?              @relation("VisitDoctor", fields: [doctorId], references: [id], onDelete: SetNull)
   type                           String                  @default("consultation")
+  routingTarget                  String                  @default("doctor")
   presentingComplaints           String?
   historyOfComplaints            String?
   notes                          String?

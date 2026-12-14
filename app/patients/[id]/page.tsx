@@ -657,17 +657,7 @@ export default function PatientDetailsPage() {
                     </h3>
                     <p className="text-sm mb-1">
                       <span className="font-medium">Balance:</span>{" "}
-                      {billingHistory?.patientNumber === patientId ? (
-                        formatCurrency(billingHistory.balance)
-                      ) : (
-                        <Button
-                          variant="link"
-                          className="h-auto p-0"
-                          onClick={() => setActiveTab("payments")}
-                        >
-                          View account balance
-                        </Button>
-                      )}
+                      {formatCurrency(patient.accountBalance ?? patient.balance ?? 0)}
                     </p>
                   </div>
                 )}

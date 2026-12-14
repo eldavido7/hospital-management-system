@@ -80,6 +80,7 @@ export function toAppointmentDto(appointment: AppointmentRecord, timezone: strin
     doctor: appointment.doctor?.name,
     doctorId: appointment.doctor?.staffCode,
     consultationType: appointment.consultationType ?? undefined,
+    labTestIds: appointment.labTestIds,
     preferredShiftCode: appointment.preferredShiftCode ?? undefined,
     notes: appointment.notes ?? undefined,
     presentingComplaints: appointment.presentingComplaints ?? undefined,

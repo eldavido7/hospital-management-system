@@ -14,7 +14,7 @@ const rescheduleSchema = z.object({
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "vaccinations");
+    assertFeatureRole(actor, "vaccinationAdministration");
     const { orderNumber } = await context.params;
     const input = await readJson(request, rescheduleSchema);
     const vaccination = await rescheduleDeferredVaccination(actor, { orderNumber, ...input });

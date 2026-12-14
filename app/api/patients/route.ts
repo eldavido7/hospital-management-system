@@ -5,8 +5,13 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { lockPatientIdentity, normalizePhone, patientInclude, toPatientDto, toPatientSearchDto } from "@/lib/server/patients";
+import { createPatient, lockPatientIdentity, normalizePhone, phoneLookupValues, optionalPatientText, nextPatientNumber, patientInclude, toPatientDto, toPatientSearchDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
+
+const optionalTextSchema = (max: number) => z.preprocess(
+  (value) => typeof value === "string" ? value.trim() || null : value,
+  z.string().max(max).nullable().optional(),
+);
 
 const patientSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
@@ -14,35 +19,35 @@ const patientSchema = z.object({
   dob: z.iso.date(),
   gender: z.enum(["Male", "Female", "Other"]),
   phone: z.string().trim().min(1).max(40),
-  email: z.email().max(254).or(z.literal("")).optional(),
-  address: z.string().trim().max(500).optional(),
+  email: z.preprocess((value) => typeof value === "string" ? value.trim() || null : value, z.email().max(254).nullable().optional()),
+  address: optionalTextSchema(500),
   patientType: z.enum(["cash", "hmo"]),
-  hmoProvider: z.string().trim().optional(),
-  hmoPolicyNumber: z.string().trim().max(100).optional(),
+  hmoProvider: optionalTextSchema(160),
+  hmoPolicyNumber: optionalTextSchema(100),
   medicalHistory: z.array(z.string().trim().max(500)).max(100).optional(),
   allergies: z.array(z.string().trim().max(250)).max(100).optional(),
   isStaff: z.boolean().optional(),
   isMinor: z.boolean().optional(),
-  staffId: z.string().optional(),
+  staffId: optionalTextSchema(100),
   guardian: z.object({
     name: z.string().trim().max(160),
-    relationship: z.string().trim().max(80),
-    phone: z.string().trim().max(40),
-    email: z.email().max(254).or(z.literal("")).optional(),
-    address: z.string().trim().max(500).optional(),
+    relationship: optionalTextSchema(80),
+    phone: z.string().trim().min(1).max(40),
+    email: z.preprocess((value) => typeof value === "string" ? value.trim() || null : value, z.email().max(254).nullable().optional()),
+    address: optionalTextSchema(500),
   }).optional(),
-  salutation: z.string().trim().max(30).optional(),
-  maritalStatus: z.string().trim().max(50).optional(),
-  religion: z.string().trim().max(80).optional(),
-  nationality: z.string().trim().max(80).optional(),
-  stateOfOrigin: z.string().trim().max(80).optional(),
-  occupation: z.string().trim().max(100).optional(),
-  bloodGroup: z.string().trim().max(10).optional(),
+  salutation: optionalTextSchema(30),
+  maritalStatus: optionalTextSchema(50),
+  religion: optionalTextSchema(80),
+  nationality: optionalTextSchema(80),
+  stateOfOrigin: optionalTextSchema(80),
+  occupation: optionalTextSchema(100),
+  bloodGroup: optionalTextSchema(10),
   nextOfKin: z.object({
     fullName: z.string().trim().min(1).max(160),
     phone: z.string().trim().min(1).max(40),
-    address: z.string().trim().max(500).optional(),
-    relationship: z.string().trim().max(80).optional(),
+    address: optionalTextSchema(500),
+    relationship: optionalTextSchema(80),
   }),
 });
 
@@ -88,7 +93,11 @@ export async function GET(request: Request) {
     else if (by === "phone") {
       const normalized = normalizePhone(term);
       if (!normalized) return NextResponse.json({ patients: [], total: 0 });
-      where.normalizedPhone = { contains: normalized };
+      const values = phoneLookupValues(term);
+      where.OR = values.flatMap((value) => [
+        { normalizedPhone: { contains: value } },
+        { phone: { contains: value, mode: "insensitive" as const } },
+      ]);
     }
     else if (by === "name") {
       where.OR = [
@@ -130,10 +139,14 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  let attemptedPhone = "";
+  let attemptedPatientType: "cash" | "hmo" | undefined;
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "patientRegistration");
     const input = await readJson(request, patientSchema);
+    attemptedPhone = input.phone;
+    attemptedPatientType = input.patientType;
     const age = (() => {
       const date = new Date(`${input.dob}T00:00:00.000Z`);
       const now = new Date();
@@ -147,98 +160,132 @@ export async function POST(request: Request) {
     }
 
     const normalizedPhone = normalizePhone(input.phone);
+    if (!normalizedPhone) throw new ApiError(400, "Enter a valid phone number.", "INVALID_PHONE");
+    const hmoPolicyNumber = optionalPatientText(input.hmoPolicyNumber);
+    if (input.patientType === "hmo" && !hmoPolicyNumber) throw new ApiError(400, "Enter the HMO enrollee or policy ID.", "HMO_POLICY_REQUIRED");
+    const phoneValues = phoneLookupValues(input.phone);
     const duplicate = await prisma.patient.findFirst({
-      where: { normalizedPhone, patientType: input.patientType, archivedAt: null },
-      select: { patientNumber: true },
+      where: { normalizedPhone: { in: phoneValues }, patientType: input.patientType, archivedAt: null },
+      select: { patientNumber: true, firstName: true, lastName: true },
     });
     if (duplicate) {
-      throw new ApiError(409, `A ${input.patientType} patient with this phone number already exists (ID: ${duplicate.patientNumber}).`, "DUPLICATE_PATIENT");
+      throw new ApiError(409, `A ${input.patientType} patient with this phone number already exists (${duplicate.patientNumber} — ${duplicate.firstName} ${duplicate.lastName}).`, "DUPLICATE_PATIENT");
     }
     const differentTypeDuplicate = await prisma.patient.findFirst({
-      where: { normalizedPhone, patientType: { not: input.patientType }, archivedAt: null },
+      where: { normalizedPhone: { in: phoneValues }, patientType: { not: input.patientType }, archivedAt: null },
       select: { patientNumber: true, patientType: true },
     });
 
-    if (input.patientType === "hmo" && !input.hmoProvider) {
+    const hmoProviderName = optionalPatientText(input.hmoProvider);
+    if (input.patientType === "hmo" && !hmoProviderName) {
       throw new ApiError(400, "Select an HMO provider.", "HMO_PROVIDER_REQUIRED");
     }
     const hmoProvider = input.patientType === "hmo"
-      ? await prisma.hmoProvider.findFirst({ where: { name: { equals: input.hmoProvider, mode: "insensitive" }, isActive: true } })
+      ? await prisma.hmoProvider.findFirst({ where: { name: { equals: hmoProviderName!, mode: "insensitive" }, isActive: true } })
       : null;
     if (input.patientType === "hmo" && !hmoProvider) {
       throw new ApiError(400, "Select an active HMO provider.", "INVALID_HMO_PROVIDER");
     }
-    const staffUser = input.isStaff && input.staffId
-      ? await prisma.staffUser.findUnique({ where: { staffCode: input.staffId }, select: { id: true } })
+    const staffCode = optionalPatientText(input.staffId);
+    const staffUser = input.isStaff && staffCode
+      ? await prisma.staffUser.findUnique({ where: { staffCode }, select: { id: true } })
       : null;
     if (input.isStaff && input.staffId && !staffUser) {
       throw new ApiError(400, "Select a valid staff member.", "INVALID_STAFF_MEMBER");
     }
 
-    const patient = await prisma.$transaction(async (tx) => {
+    let patient: Prisma.PatientGetPayload<{ include: typeof patientInclude }> | null = null;
+    for (let attempt = 0; attempt < 5 && !patient; attempt += 1) {
+      try {
+        patient = await prisma.$transaction(async (tx) => {
       await lockPatientIdentity(tx, normalizedPhone, input.patientType);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('patient-number-sequence', 0))`;
       const concurrentDuplicate = await tx.patient.findFirst({
-        where: { normalizedPhone, patientType: input.patientType, archivedAt: null },
-        select: { patientNumber: true },
+        where: { normalizedPhone: { in: phoneValues }, patientType: input.patientType, archivedAt: null },
+        select: { patientNumber: true, firstName: true, lastName: true },
       });
       if (concurrentDuplicate) {
-        throw new ApiError(409, `A ${input.patientType} patient with this phone number already exists (ID: ${concurrentDuplicate.patientNumber}).`, "DUPLICATE_PATIENT");
+        throw new ApiError(409, `A ${input.patientType} patient with this phone number already exists (${concurrentDuplicate.patientNumber} — ${concurrentDuplicate.firstName} ${concurrentDuplicate.lastName}).`, "DUPLICATE_PATIENT");
       }
-      const counter = await tx.patientCounter.upsert({
+      const nextNumber = await nextPatientNumber(tx);
+      await tx.patientCounter.upsert({
         where: { id: "patient" },
-        create: { id: "patient", value: 1001 },
-        update: { value: { increment: 1 } },
+        create: { id: "patient", value: nextNumber },
+        update: { value: nextNumber },
       });
-      const created = await tx.patient.create({
-        data: {
-          patientNumber: `P-${counter.value}`,
+      const created = await createPatient(tx, {
+          patientNumber: `P-${nextNumber}`,
           firstName: input.firstName,
           lastName: input.lastName,
           dateOfBirth: new Date(`${input.dob}T00:00:00.000Z`),
           gender: input.gender,
           phone: input.phone,
           normalizedPhone,
-          email: input.email ?? "",
-          address: input.address ?? "",
+          email: optionalPatientText(input.email),
+          address: optionalPatientText(input.address),
           patientType: input.patientType,
           hmoProviderId: hmoProvider?.id,
-          hmoProviderLabel: input.patientType === "hmo" ? input.hmoProvider || null : null,
-          hmoPolicyNumber: input.hmoPolicyNumber || null,
+          hmoProviderLabel: input.patientType === "hmo" ? hmoProviderName : null,
+          hmoPolicyNumber: input.patientType === "hmo" ? hmoPolicyNumber : null,
           medicalHistory: (input.medicalHistory ?? []) as Prisma.InputJsonValue,
           allergies: (input.allergies ?? []) as Prisma.InputJsonValue,
           isStaff: input.isStaff ?? false,
           isMinor: age < 18,
           staffUserId: staffUser?.id,
-          guardianName: input.guardian?.name || null,
-          guardianRelationship: input.guardian?.relationship || null,
-          guardianPhone: input.guardian?.phone || null,
-          guardianEmail: input.guardian?.email || null,
-          guardianAddress: input.guardian?.address || null,
-          salutation: input.salutation ?? "",
-          maritalStatus: input.maritalStatus ?? "",
-          religion: input.religion ?? "",
-          nationality: input.nationality ?? "Nigerian",
-          stateOfOrigin: input.stateOfOrigin ?? "",
-          occupation: input.occupation ?? "",
-          bloodGroup: input.bloodGroup ?? "",
+          guardianName: optionalPatientText(input.guardian?.name),
+          guardianRelationship: optionalPatientText(input.guardian?.relationship),
+          guardianPhone: optionalPatientText(input.guardian?.phone),
+          guardianEmail: optionalPatientText(input.guardian?.email),
+          guardianAddress: optionalPatientText(input.guardian?.address),
+          salutation: optionalPatientText(input.salutation),
+          maritalStatus: optionalPatientText(input.maritalStatus),
+          religion: optionalPatientText(input.religion),
+          nationality: input.nationality === undefined ? "Nigerian" : optionalPatientText(input.nationality),
+          stateOfOrigin: optionalPatientText(input.stateOfOrigin),
+          occupation: optionalPatientText(input.occupation),
+          bloodGroup: optionalPatientText(input.bloodGroup),
           nextOfKinName: input.nextOfKin.fullName,
           nextOfKinPhone: input.nextOfKin.phone,
-          nextOfKinAddress: input.nextOfKin.address ?? "",
-          nextOfKinRelationship: input.nextOfKin.relationship ?? "",
+          nextOfKinAddress: optionalPatientText(input.nextOfKin.address),
+          nextOfKinRelationship: optionalPatientText(input.nextOfKin.relationship),
           registeredById: actor.id,
-        },
-        include: patientInclude,
       });
       await writeAudit({ actorId: actor.id, action: "patient.created", entityType: "patient", entityId: created.id, metadata: { patientNumber: created.patientNumber } }, tx);
       return created;
-    });
+        });
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          const target = error.meta?.target;
+          const targetText = Array.isArray(target) ? target.join(",") : String(target ?? "unknown");
+          if (targetText.toLowerCase().replaceAll("_", "").includes("patientnumber") && attempt < 4) {
+            console.warn("Patient number unique conflict; retrying using the latest patient sequence.", { target: targetText, attempt: attempt + 1 });
+            continue;
+          }
+        }
+        throw error;
+      }
+    }
+    if (!patient) throw new ApiError(409, "Unable to allocate a unique patient number. Please retry registration.", "PATIENT_NUMBER_CONFLICT");
     return NextResponse.json({
       patient: toPatientDto(patient),
       duplicateWarning: differentTypeDuplicate ? { patientId: differentTypeDuplicate.patientNumber, patientType: differentTypeDuplicate.patientType } : null,
     }, { status: 201 });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      return NextResponse.json({ error: "A patient with this phone number and patient type already exists.", code: "DUPLICATE_PATIENT" }, { status: 409 });
+      if (attemptedPhone && attemptedPatientType) {
+        const values = phoneLookupValues(attemptedPhone);
+        const duplicate = values.length ? await prisma.patient.findFirst({ where: { normalizedPhone: { in: values }, patientType: attemptedPatientType, archivedAt: null }, select: { patientNumber: true, firstName: true, lastName: true } }) : null;
+        if (duplicate) return NextResponse.json({ error: `A ${attemptedPatientType} patient with this phone number already exists (${duplicate.patientNumber} — ${duplicate.firstName} ${duplicate.lastName}).`, code: "DUPLICATE_PATIENT" }, { status: 409 });
+      }
+      const target = error.meta?.target;
+      const targetText = Array.isArray(target) ? target.join(",") : String(target ?? "");
+      const field = targetText.toLowerCase().includes("patientnumber") || targetText.toLowerCase().includes("patient_number")
+        ? "patientNumber"
+        : targetText.toLowerCase().includes("staffuserid") || targetText.toLowerCase().includes("staff_user_id")
+          ? "staffUserId"
+          : targetText || "unknown";
+      console.error("Patient registration P2002 unique constraint conflict", { target: targetText || "unknown", field });
+      return NextResponse.json({ error: `Patient registration conflicts with the unique field: ${field}.`, code: "PATIENT_UNIQUE_CONFLICT", field, target: targetText || "unknown" }, { status: 409 });
     }
     return handleApiError(error);
   }

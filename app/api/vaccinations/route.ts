@@ -22,7 +22,7 @@ export async function GET(request: Request) {
     else if (actor.role === "vitals") assertFeatureRole(actor, "vaccinationReview");
     else assertFeatureRole(actor, "vaccinations");
     const rawStatus = new URL(request.url).searchParams.get("status");
-    const status = rawStatus
+    const status = actor.role === "registration" ? "scheduled" as const : rawStatus
       ? z.enum(["scheduled", "awaiting_review", "awaiting_payment", "awaiting_authorization", "authorized", "in_progress", "deferred", "completed"]).parse(rawStatus)
       : undefined;
     return NextResponse.json({ vaccinations: await listVaccinationOrders(actor, status) });
@@ -34,7 +34,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "vaccinations");
+    assertFeatureRole(actor, "vaccinationScheduling");
     const input = await readJson(request, scheduleSchema);
     const vaccination = await scheduleVaccination(actor, input);
     return NextResponse.json({ vaccination }, { status: 201 });

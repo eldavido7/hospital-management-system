@@ -14,7 +14,7 @@ type Context = { params: Promise<{ orderNumber: string }> };
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "vaccinations");
+    assertFeatureRole(actor, "vaccinationAdministration");
     const { orderNumber } = await context.params;
     const input = await readJson(request, cancelSchema);
     const vaccination = await cancelVaccination(actor, { ...input, orderNumber });

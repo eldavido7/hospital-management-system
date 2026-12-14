@@ -182,6 +182,7 @@ export interface Patient {
   }>;
   bills?: unknown[];
   balance?: number;
+  accountBalance?: number;
   isStaff?: boolean;
   staffId?: string;
   isMinor?: boolean;
@@ -226,6 +227,7 @@ export interface Appointment {
   doctor?: string;
   doctorId?: string;
   consultationType?: string;
+  labTestIds?: string[];
   preferredShiftCode?: string;
   notes?: string;
   presentingComplaints?: string;
