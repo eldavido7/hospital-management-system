@@ -6,6 +6,7 @@ import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { billInclude, createDepositInTransaction, toBillDto } from "@/lib/server/billing";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const depositSchema = z.object({
   patientNumber: z.string().trim().min(1),
@@ -65,6 +66,7 @@ export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "billing");
+    scheduleStaleAppointmentAndVisitSweep();
     const url = new URL(request.url);
     const patientNumber = url.searchParams.get("patientNumber")?.trim();
     if (!patientNumber) throw new ApiError(400, "Patient number is required.", "PATIENT_REQUIRED");

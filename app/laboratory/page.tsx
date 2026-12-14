@@ -8,6 +8,7 @@ import {
   Loader2,
   Plus,
   Printer,
+  RefreshCw,
   Search,
 } from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
@@ -51,6 +52,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { getLabResultOptions } from "@/lib/lab-result-options";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
+import { printLabReport } from "@/lib/client/print-lab-report";
 import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
 import { usePatientStore } from "@/lib/client/stores/patient-store";
 import type { LabRequestDto } from "@/lib/client/types/laboratory";
@@ -62,16 +64,24 @@ type ResultDraft = {
   parameters: Record<string, string>;
 };
 
-const requestStatuses: { value: string; label: string }[] = [
-  { value: "all", label: "All requests" },
-  { value: "awaiting_payment", label: "Awaiting payment" },
-  { value: "awaiting_authorization", label: "Awaiting HMO authorization" },
-  { value: "authorization_denied", label: "Authorization denied" },
-  { value: "authorized", label: "Ready for work" },
-  { value: "in_progress", label: "In progress" },
-  { value: "completed", label: "Completed" },
-  { value: "cancelled", label: "Cancelled" },
-];
+type TodayStatusTab =
+  | "all"
+  | "paid_ready"
+  | "in_progress"
+  | "awaiting_payment"
+  | "completed";
+
+const todayStatusTabs = [
+  { value: "all", label: "All Today", count: "all" },
+  { value: "paid_ready", label: "Ready for Work", count: "paid_ready" },
+  { value: "in_progress", label: "In Progress", count: "in_progress" },
+  {
+    value: "awaiting_payment",
+    label: "Awaiting Payment / HMO",
+    count: "awaiting_payment",
+  },
+  { value: "completed", label: "Completed Today", count: "completed" },
+] as const;
 
 function requestStatusLabel(status: LabRequestDto["status"]) {
   return status === "authorized"
@@ -88,20 +98,28 @@ function requestStatusVariant(
   return "secondary";
 }
 
+function isDirectLabRequest(request: LabRequestDto) {
+  return !request.doctorId || request.routingTarget === "diagnostic_only";
+}
+
 export default function LaboratoryPage() {
   const router = useRouter();
   const { user } = useAuth();
   const { toast } = useToast();
   const tests = useLaboratoryStore((state) => state.tests);
   const testsLoaded = useLaboratoryStore((state) => state.testsLoaded);
-  const requests = useLaboratoryStore((state) => state.requests);
-  const requestsLoadedKey = useLaboratoryStore(
-    (state) => state.requestsLoadedKey,
+  const todayRequests = useLaboratoryStore((state) => state.todayRequests);
+  const hasLoadedToday = useLaboratoryStore((state) => state.hasLoadedToday);
+  const todayRequestsLoading = useLaboratoryStore(
+    (state) => state.todayRequestsLoading,
   );
-  const requestsLoading = useLaboratoryStore((state) => state.requestsLoading);
-  const error = useLaboratoryStore((state) => state.error);
+  const todayRequestsError = useLaboratoryStore(
+    (state) => state.todayRequestsError,
+  );
   const loadTests = useLaboratoryStore((state) => state.loadTests);
-  const loadAllRequests = useLaboratoryStore((state) => state.loadAllRequests);
+  const fetchTodayRequests = useLaboratoryStore(
+    (state) => state.fetchTodayRequests,
+  );
   const createRequest = useLaboratoryStore((state) => state.createRequest);
   const startWork = useLaboratoryStore((state) => state.startWork);
   const enterResults = useLaboratoryStore((state) => state.enterResults);
@@ -109,11 +127,12 @@ export default function LaboratoryPage() {
   const searchPatientsPage = usePatientStore(
     (state) => state.searchPatientsPage,
   );
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<TodayStatusTab>("all");
+  const [payerFilter, setPayerFilter] = useState<"all" | "cash" | "hmo">("all");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedSearch(search);
   const [currentPage, setCurrentPage] = useState(1);
-  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(
+  const [selectedRequest, setSelectedRequest] = useState<LabRequestDto | null>(
     null,
   );
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -140,22 +159,50 @@ export default function LaboratoryPage() {
   const isSubmitting = submittingAction !== null;
   const isManager = user?.role === "manager" || user?.role === "super_admin";
   const canCreateOrder = user?.role === "lab" || isManager;
+  const canPerformLabWork = user?.role === "lab" || isManager;
 
   useEffect(() => {
     let active = true;
-    void loadTests().catch((loadError) => { if (active) toast({ title: "Unable to load laboratory catalog", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" }); });
-    return () => { active = false; };
+    void loadTests().catch((loadError) => {
+      if (active)
+        toast({
+          title: "Unable to load laboratory catalog",
+          description:
+            loadError instanceof Error
+              ? loadError.message
+              : "Refresh and retry.",
+          variant: "destructive",
+        });
+    });
+    return () => {
+      active = false;
+    };
   }, [loadTests, toast]);
 
   useEffect(() => {
+    if (hasLoadedToday) return;
     let active = true;
-    void loadAllRequests().catch((loadError) => { if (active) toast({ title: "Unable to load laboratory requests", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" }); });
-    return () => { active = false; };
-  }, [loadAllRequests, toast]);
+    void fetchTodayRequests().catch((loadError) => {
+      if (active) {
+        toast({
+          title: "Unable to load laboratory requests",
+          description:
+            loadError instanceof Error
+              ? loadError.message
+              : "Refresh and retry.",
+          variant: "destructive",
+        });
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchTodayRequests, hasLoadedToday, toast]);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [debouncedSearch, statusFilter]);
+    setSelectedRequest(null);
+  }, [debouncedSearch, statusFilter, payerFilter]);
 
   useEffect(() => {
     if (debouncedPatientSearch.trim().length < 3 || selectedPatient) {
@@ -183,44 +230,96 @@ export default function LaboratoryPage() {
     () => tests.filter((test) => test.active),
     [tests],
   );
-  const normalizedSearch = debouncedSearch.trim().toLocaleLowerCase();
-  const filteredRequests = useMemo(
-    () =>
-      requests.filter((request) => {
-        if (statusFilter !== "all" && request.status !== statusFilter)
-          return false;
-        if (normalizedSearch.length < 3) return true;
-        return [
-          request.id,
-          request.patientId,
-          request.patientName,
-          request.doctorName,
-          ...request.tests.map((test) => test.name),
-        ].some((value) => value.toLocaleLowerCase().includes(normalizedSearch));
-      }),
-    [normalizedSearch, requests, statusFilter],
+  const todayCounts = useMemo(
+    () => ({
+      all: todayRequests.length,
+      paid_ready: todayRequests.filter(
+        (request) => request.status === "authorized",
+      ).length,
+      in_progress: todayRequests.filter(
+        (request) => request.status === "in_progress",
+      ).length,
+      awaiting_payment: todayRequests.filter(
+        (request) =>
+          request.status === "awaiting_payment" ||
+          request.status === "awaiting_authorization",
+      ).length,
+      completed: todayRequests.filter(
+        (request) => request.status === "completed",
+      ).length,
+    }),
+    [todayRequests],
   );
-  const pageCount = Math.max(1, Math.ceil(filteredRequests.length / 5));
-  const visibleRequests = filteredRequests.slice(
-    (currentPage - 1) * 5,
-    currentPage * 5,
+  const filteredRequests = useMemo(() => {
+    const query =
+      debouncedSearch.trim().length >= 3
+        ? debouncedSearch.trim().toLocaleLowerCase()
+        : "";
+    return todayRequests.filter((request) => {
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "paid_ready" && request.status === "authorized") ||
+        (statusFilter === "in_progress" && request.status === "in_progress") ||
+        (statusFilter === "awaiting_payment" &&
+          (request.status === "awaiting_payment" ||
+            request.status === "awaiting_authorization")) ||
+        (statusFilter === "completed" && request.status === "completed");
+      const matchesPayer =
+        payerFilter === "all" || request.patientType === payerFilter;
+      const searchableText = [
+        request.patientName,
+        request.patientId,
+        request.id,
+        ...request.tests.map((test) => test.name),
+      ]
+        .join(" ")
+        .toLocaleLowerCase();
+      return (
+        matchesStatus &&
+        matchesPayer &&
+        (!query || searchableText.includes(query))
+      );
+    });
+  }, [debouncedSearch, payerFilter, statusFilter, todayRequests]);
+  const totalRequests = filteredRequests.length;
+  const visibleRequests = useMemo(
+    () => filteredRequests.slice((currentPage - 1) * 5, currentPage * 5),
+    [currentPage, filteredRequests],
   );
-  const selectedRequest =
-    requests.find((request) => request.id === selectedRequestId) ?? null;
+  const hasLoadedRequests = hasLoadedToday;
+  const requestsLoading =
+    todayRequestsLoading || (!hasLoadedToday && !todayRequestsError);
+  const requestError = todayRequestsError;
+  const pageCount = Math.max(1, Math.ceil(totalRequests / 5));
   const approvedItems =
     selectedRequest?.tests.filter(
       (test) =>
         test.authorizationStatus === "approved" ||
         test.authorizationStatus === "not_required",
     ) ?? [];
-  const hasLoadedRequests = requestsLoadedKey === "all";
 
   useEffect(() => {
     if (currentPage > pageCount) setCurrentPage(pageCount);
   }, [currentPage, pageCount]);
 
+  async function refreshRequests() {
+    try {
+      await fetchTodayRequests(true);
+    } catch (refreshError) {
+      const message =
+        refreshError instanceof Error
+          ? refreshError.message
+          : "Today's laboratory queue could not be refreshed.";
+      toast({
+        title: "Unable to refresh laboratory requests",
+        description: message,
+        variant: "destructive",
+      });
+    }
+  }
+
   function chooseRequest(request: LabRequestDto) {
-    setSelectedRequestId(request.id);
+    setSelectedRequest(request);
     setResultDrafts(
       Object.fromEntries(
         request.tests.map((test) => [
@@ -257,6 +356,7 @@ export default function LaboratoryPage() {
       return;
     }
     setSubmittingAction("create-request");
+    const wasLoadedToday = useLaboratoryStore.getState().hasLoadedToday;
     try {
       const request = await createRequest({
         patientId: selectedPatient.id,
@@ -264,14 +364,14 @@ export default function LaboratoryPage() {
         notes: orderNotes,
       });
       setCreateDialogOpen(false);
-      setSelectedRequestId(request.id);
+      setSelectedRequest(request);
       setPatientSearch("");
       setPatientResults([]);
       setSelectedPatient(null);
       setSelectedTestIds([]);
       setOrderNotes("");
       setCurrentPage(1);
-      await loadAllRequests(true);
+      if (!wasLoadedToday) void refreshRequests();
       toast({
         title:
           request.patientType === "hmo"
@@ -338,8 +438,9 @@ export default function LaboratoryPage() {
       chooseRequest(updated);
       toast({
         title: "Results finalized",
-        description:
-          "Finalized results are append-only and have been returned to the ordering doctor.",
+        description: !isDirectLabRequest(selectedRequest)
+          ? "Finalized results are append-only and have been returned to the ordering doctor."
+          : "Finalized results are append-only and ready for patient collection.",
       });
     } catch (resultError) {
       toast({
@@ -403,9 +504,12 @@ export default function LaboratoryPage() {
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-3xl font-bold tracking-tight">Laboratory</h1>
+            <h1 className="text-3xl font-bold tracking-tight">
+              Today&apos;s Active Bench
+            </h1>
             <p className="text-muted-foreground">
-              Manage authorized test work and finalized results.
+              Review today&apos;s requests, process authorized samples, and
+              finalize results.
             </p>
           </div>
           <div className="flex gap-2">
@@ -417,6 +521,24 @@ export default function LaboratoryPage() {
                 Manage Test Catalog
               </Button>
             ) : null}
+            <Button
+              variant="outline"
+              onClick={() => void refreshRequests()}
+              disabled={requestsLoading}
+            >
+              {requestsLoading ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-2 h-4 w-4" />
+              )}
+              Refresh
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => router.push("/laboratory/history")}
+            >
+              Lab History
+            </Button>
             {canCreateOrder ? (
               <Button onClick={() => setCreateDialogOpen(true)}>
                 <Plus className="mr-2 h-4 w-4" />
@@ -426,34 +548,61 @@ export default function LaboratoryPage() {
           </div>
         </div>
 
+        <div
+          className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
+          role="group"
+          aria-label="Today's laboratory request status"
+        >
+          {todayStatusTabs.map((tab) => (
+            <Button
+              key={tab.value}
+              type="button"
+              aria-pressed={statusFilter === tab.value}
+              variant={statusFilter === tab.value ? "default" : "outline"}
+              className="shrink-0"
+              onClick={() => {
+                setStatusFilter(tab.value);
+                setCurrentPage(1);
+              }}
+            >
+              {tab.label}
+              <span className="ml-2 rounded-full bg-background/20 px-2 py-0.5 text-xs">
+                {todayCounts[tab.count]}
+              </span>
+            </Button>
+          ))}
+        </div>
+
         <div className="flex flex-wrap gap-3">
           <div className="relative min-w-64 flex-1">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               className="pl-8"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search patient or request (3+ characters)"
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Search patient, request, or test (3+ characters)"
             />
           </div>
-          <Select
-            value={statusFilter}
-            onValueChange={(value) => {
-              setStatusFilter(value);
-              setCurrentPage(1);
-            }}
-          >
-            <SelectTrigger className="w-64">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {requestStatuses.map((status) => (
-                <SelectItem key={status.value} value={status.value}>
-                  {status.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="flex items-center gap-1" aria-label="Payer filter">
+            {(["all", "cash", "hmo"] as const).map((payer) => (
+              <Button
+                key={payer}
+                type="button"
+                size="sm"
+                variant={payerFilter === payer ? "secondary" : "ghost"}
+                aria-pressed={payerFilter === payer}
+                onClick={() => {
+                  setPayerFilter(payer);
+                  setCurrentPage(1);
+                }}
+              >
+                {payer === "all" ? "All" : payer.toUpperCase()}
+              </Button>
+            ))}
+          </div>
         </div>
 
         <div className="grid gap-6 xl:grid-cols-3">
@@ -461,7 +610,7 @@ export default function LaboratoryPage() {
             <CardHeader>
               <CardTitle>Laboratory Requests</CardTitle>
               <CardDescription>
-                {filteredRequests.length} matching requests
+                {totalRequests} matching requests
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -472,25 +621,14 @@ export default function LaboratoryPage() {
                     : "Loading requests…"}
                 </p>
               ) : null}
-              {error ? (
+              {requestError ? (
                 <div className="space-y-2 text-sm text-destructive">
-                  <p>{error}</p>
+                  <p>{requestError}</p>
                   <Button
                     variant="outline"
                     size="sm"
                     disabled={requestsLoading}
-                    onClick={() =>
-                      void loadAllRequests(true).catch((retryError) =>
-                        toast({
-                          title: "Unable to refresh laboratory requests",
-                          description:
-                            retryError instanceof Error
-                              ? retryError.message
-                              : "Please retry.",
-                          variant: "destructive",
-                        }),
-                      )
-                    }
+                    onClick={() => void refreshRequests()}
                   >
                     {requestsLoading && (
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -499,10 +637,20 @@ export default function LaboratoryPage() {
                   </Button>
                 </div>
               ) : null}
-              {hasLoadedRequests && filteredRequests.length === 0 && !error ? (
+              {hasLoadedRequests && totalRequests === 0 && !requestError ? (
                 <div className="py-8 text-center text-muted-foreground">
                   <ClipboardList className="mx-auto mb-2 h-12 w-12 opacity-30" />
                   <p>No laboratory requests match this view.</p>
+                </div>
+              ) : null}
+              {!hasLoadedRequests && requestsLoading ? (
+                <div className="space-y-3 py-2" aria-label="Loading requests">
+                  {[0, 1, 2, 3, 4].map((item) => (
+                    <div
+                      key={item}
+                      className="h-24 animate-pulse rounded-md bg-muted"
+                    />
+                  ))}
                 </div>
               ) : null}
               {visibleRequests.map((request) => (
@@ -510,7 +658,7 @@ export default function LaboratoryPage() {
                   type="button"
                   key={request.id}
                   onClick={() => chooseRequest(request)}
-                  className={`w-full rounded-md border p-4 text-left ${selectedRequestId === request.id ? "border-primary bg-primary/5" : "hover:bg-muted"}`}
+                  className={`w-full rounded-md border p-4 text-left ${selectedRequest?.id === request.id ? "border-primary bg-primary/5" : "hover:bg-muted"}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="font-semibold">{request.patientName}</span>
@@ -522,7 +670,12 @@ export default function LaboratoryPage() {
                     {request.patientId} · {request.id} ·{" "}
                     {request.patientType.toUpperCase()}
                   </p>
-                  {request.admissionNumber ? <Badge variant="outline">INPATIENT · {request.admissionWard} / Bed {request.admissionBed}</Badge> : null}
+                  {request.admissionNumber ? (
+                    <Badge variant="outline">
+                      INPATIENT · {request.admissionWard} / Bed{" "}
+                      {request.admissionBed}
+                    </Badge>
+                  ) : null}
                   <p className="mt-1 text-sm">
                     {request.tests.map((test) => test.name).join(", ")}
                   </p>
@@ -533,12 +686,16 @@ export default function LaboratoryPage() {
                   ) : null}
                 </button>
               ))}
-              {pageCount > 1 ? (
-                <div className="flex items-center justify-between gap-2 pt-2">
+              <div className="space-y-2 pt-2">
+                <p className="text-xs text-muted-foreground">
+                  Showing {totalRequests === 0 ? 0 : (currentPage - 1) * 5 + 1}–
+                  {Math.min(currentPage * 5, totalRequests)} of {totalRequests}
+                </p>
+                <div className="flex items-center justify-between gap-2">
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={currentPage === 1}
+                    disabled={currentPage === 1 || requestsLoading}
                     onClick={() => setCurrentPage((page) => page - 1)}
                   >
                     Previous
@@ -549,13 +706,13 @@ export default function LaboratoryPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={currentPage === pageCount}
+                    disabled={currentPage === pageCount || requestsLoading}
                     onClick={() => setCurrentPage((page) => page + 1)}
                   >
                     Next
                   </Button>
                 </div>
-              ) : null}
+              </div>
             </CardContent>
           </Card>
 
@@ -575,7 +732,7 @@ export default function LaboratoryPage() {
               </CardTitle>
               <CardDescription>
                 {selectedRequest
-                  ? `${selectedRequest.patientName} · ${selectedRequest.doctorName} · ${selectedRequest.date}`
+                  ? `${selectedRequest.patientName} · ${isDirectLabRequest(selectedRequest) ? "Walk-In / Direct Lab" : selectedRequest.doctorName} · ${selectedRequest.date}`
                   : "Select a laboratory request to review."}
               </CardDescription>
             </CardHeader>
@@ -632,6 +789,7 @@ export default function LaboratoryPage() {
                               )
                             : undefined;
                       const canEnter =
+                        canPerformLabWork &&
                         selectedRequest.status === "in_progress" &&
                         (test.authorizationStatus === "approved" ||
                           test.authorizationStatus === "not_required");
@@ -662,7 +820,9 @@ export default function LaboratoryPage() {
                           </div>
                           {test.patientPayConsent ? (
                             <div className="rounded border border-amber-500/50 bg-amber-500/10 p-2 text-sm">
-                              <strong>Patient-pay conversion — consent recorded</strong>
+                              <strong>
+                                Patient-pay conversion — consent recorded
+                              </strong>
                               <p>Reason: {test.patientPayConsent.reason}</p>
                             </div>
                           ) : null}
@@ -1015,7 +1175,8 @@ export default function LaboratoryPage() {
                     })}
                   </div>
 
-                  {selectedRequest.status === "authorized" ? (
+                  {canPerformLabWork &&
+                  selectedRequest.status === "authorized" ? (
                     <Button
                       disabled={isSubmitting}
                       onClick={() => void beginWork()}
@@ -1031,7 +1192,8 @@ export default function LaboratoryPage() {
                         : "Start laboratory work"}
                     </Button>
                   ) : null}
-                  {selectedRequest.status === "in_progress" ? (
+                  {canPerformLabWork &&
+                  selectedRequest.status === "in_progress" ? (
                     <div className="space-y-3 border-t pt-4">
                       <div className="space-y-2">
                         <Label htmlFor="resultsNotes">
@@ -1058,37 +1220,77 @@ export default function LaboratoryPage() {
                         ) : null}
                         {submittingAction === "finalize-results"
                           ? "Finalizing results…"
-                          : "Finalize results and return to doctor"}
+                          : isDirectLabRequest(selectedRequest)
+                            ? "Finalize results"
+                            : "Finalize results and return to doctor"}
                       </Button>
                     </div>
                   ) : null}
-                  {selectedRequest.status === "awaiting_payment" ? (
-                    <p className="rounded-md bg-muted p-3 text-sm">
-                      Work cannot start until bill{" "}
-                      {selectedRequest.billId ?? ""} is fully paid at the cash
-                      point.
-                    </p>
-                  ) : null}
-                  {selectedRequest.status === "awaiting_authorization" ? (
-                    <p className="rounded-md bg-muted p-3 text-sm">
-                      Work cannot start until the HMO desk completes
-                      pre-authorization.
-                    </p>
+                  {selectedRequest.status === "awaiting_payment" ||
+                  selectedRequest.status === "awaiting_authorization" ? (
+                    <div
+                      role="status"
+                      className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm"
+                    >
+                      <strong>Sample processing is blocked.</strong>{" "}
+                      {selectedRequest.status === "awaiting_payment"
+                        ? `Cash Point payment is required${selectedRequest.billId ? ` for bill ${selectedRequest.billId}` : ""} before laboratory work can begin.`
+                        : "HMO authorization is required before laboratory work can begin."}
+                    </div>
                   ) : null}
                   {selectedRequest.status === "completed" ? (
                     <div className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted p-3 text-sm">
-                      <p>
-                        Results finalized{" "}
-                        {selectedRequest.completedAt
-                          ? new Date(selectedRequest.completedAt).toLocaleString()
-                          : ""}{" "}
-                        by {selectedRequest.completedBy || "laboratory staff"};
-                        returned to the ordering doctor.
-                      </p>
+                      <div>
+                        {isDirectLabRequest(selectedRequest) ? (
+                          <>
+                            <strong>
+                              Finalized results are append-only and ready for
+                              patient collection.
+                            </strong>
+                            <p>
+                              Results finalized{" "}
+                              {selectedRequest.completedAt
+                                ? new Date(
+                                    selectedRequest.completedAt,
+                                  ).toLocaleString()
+                                : ""}{" "}
+                              by{" "}
+                              {selectedRequest.completedBy ||
+                                "laboratory staff"}
+                              .
+                            </p>
+                          </>
+                        ) : (
+                          <p>
+                            Results finalized{" "}
+                            {selectedRequest.completedAt
+                              ? new Date(
+                                  selectedRequest.completedAt,
+                                ).toLocaleString()
+                              : ""}{" "}
+                            by{" "}
+                            {selectedRequest.completedBy || "laboratory staff"};
+                            returned to the ordering doctor.
+                          </p>
+                        )}
+                      </div>
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() => setPrintReportOpen(true)}
+                        onClick={() => {
+                          try {
+                            printLabReport(selectedRequest);
+                          } catch (printError) {
+                            toast({
+                              title: "Unable to print report",
+                              description:
+                                printError instanceof Error
+                                  ? printError.message
+                                  : "Please allow pop-ups and try again.",
+                              variant: "destructive",
+                            });
+                          }
+                        }}
                       >
                         <Printer className="mr-2 h-4 w-4" />
                         Print Report
@@ -1246,7 +1448,7 @@ export default function LaboratoryPage() {
         </Dialog>
 
         <Dialog open={printReportOpen} onOpenChange={setPrintReportOpen}>
-          <DialogContent className="lab-report-print-dialog printable-lab-report max-h-[90vh] overflow-y-auto sm:max-w-4xl">
+          <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
             <DialogHeader data-print-hidden="true">
               <DialogTitle>Laboratory Result Report</DialogTitle>
               <DialogDescription>
@@ -1256,7 +1458,7 @@ export default function LaboratoryPage() {
             {selectedRequest && (
               <div className="space-y-6">
                 <header className="border-b pb-4 text-center">
-                  <h1 className="text-2xl font-bold">Hospital Management System</h1>
+                  <h1 className="text-2xl font-bold">Hospital</h1>
                   <p className="text-sm text-muted-foreground">
                     Laboratory Result Report
                   </p>
@@ -1267,27 +1469,80 @@ export default function LaboratoryPage() {
 
                 <section className="grid gap-3 text-sm md:grid-cols-2">
                   <div>
-                    <p><strong>Patient:</strong> {selectedRequest.patientName}</p>
-                    <p><strong>Patient ID:</strong> {selectedRequest.patientId}</p>
-                    <p><strong>DOB:</strong> {selectedRequest.patientDob}</p>
-                    <p><strong>Gender:</strong> {selectedRequest.patientGender}</p>
-                    <p><strong>Phone:</strong> {selectedRequest.patientPhone}</p>
+                    <p>
+                      <strong>Patient:</strong> {selectedRequest.patientName}
+                    </p>
+                    <p>
+                      <strong>Patient ID:</strong> {selectedRequest.patientId}
+                    </p>
+                    <p>
+                      <strong>DOB:</strong> {selectedRequest.patientDob}
+                    </p>
+                    <p>
+                      <strong>Gender:</strong> {selectedRequest.patientGender}
+                    </p>
+                    <p>
+                      <strong>Phone:</strong> {selectedRequest.patientPhone}
+                    </p>
                   </div>
                   <div>
-                    <p><strong>Requesting doctor:</strong> {selectedRequest.doctorName}</p>
-                    <p><strong>Requested by:</strong> {selectedRequest.requestedBy}</p>
-                    <p><strong>Patient type:</strong> {selectedRequest.patientType.toUpperCase()}</p>
-                    {selectedRequest.hmoProvider && <p><strong>HMO:</strong> {selectedRequest.hmoProvider}</p>}
-                    {selectedRequest.admissionNumber && <p><strong>Admission:</strong> {selectedRequest.admissionNumber} · {selectedRequest.admissionWard} / Bed {selectedRequest.admissionBed}</p>}
+                    <p>
+                      <strong>Requesting doctor:</strong>{" "}
+                      {isDirectLabRequest(selectedRequest)
+                        ? "None (Walk-In / Direct Lab)"
+                        : selectedRequest.doctorName}
+                    </p>
+                    <p>
+                      <strong>Requested by:</strong>{" "}
+                      {selectedRequest.requestedBy}
+                    </p>
+                    <p>
+                      <strong>Patient type:</strong>{" "}
+                      {selectedRequest.patientType.toUpperCase()}
+                    </p>
+                    {selectedRequest.hmoProvider && (
+                      <p>
+                        <strong>HMO:</strong> {selectedRequest.hmoProvider}
+                      </p>
+                    )}
+                    {selectedRequest.admissionNumber && (
+                      <p>
+                        <strong>Admission:</strong>{" "}
+                        {selectedRequest.admissionNumber} ·{" "}
+                        {selectedRequest.admissionWard} / Bed{" "}
+                        {selectedRequest.admissionBed}
+                      </p>
+                    )}
                   </div>
                 </section>
 
                 <section className="grid gap-3 rounded border p-3 text-sm md:grid-cols-3">
-                  <p><strong>Requested:</strong><br />{new Date(selectedRequest.date).toLocaleString()}</p>
-                  <p><strong>Sample collection / work started:</strong><br />{selectedRequest.startedAt ? new Date(selectedRequest.startedAt).toLocaleString() : "—"}</p>
-                  <p><strong>Finalized:</strong><br />{selectedRequest.completedAt ? new Date(selectedRequest.completedAt).toLocaleString() : "—"}</p>
+                  <p>
+                    <strong>Requested:</strong>
+                    <br />
+                    {new Date(selectedRequest.createdAt).toLocaleString()}
+                  </p>
+                  <p>
+                    <strong>Sample collection / work started:</strong>
+                    <br />
+                    {selectedRequest.startedAt
+                      ? new Date(selectedRequest.startedAt).toLocaleString()
+                      : "—"}
+                  </p>
+                  <p>
+                    <strong>Finalized:</strong>
+                    <br />
+                    {selectedRequest.completedAt
+                      ? new Date(selectedRequest.completedAt).toLocaleString()
+                      : "—"}
+                  </p>
                 </section>
 
+                {selectedRequest.notes ? (
+                  <p className="text-sm">
+                    <strong>Request notes:</strong> {selectedRequest.notes}
+                  </p>
+                ) : null}
                 <section className="space-y-5">
                   {selectedRequest.tests.map((test) => (
                     <div key={test.id} className="space-y-2">
@@ -1306,36 +1561,92 @@ export default function LaboratoryPage() {
                             {test.parameterResults.map((parameter) => (
                               <TableRow key={parameter.id}>
                                 <TableCell>{parameter.name}</TableCell>
-                                <TableCell>{parameter.result}{parameter.unit ? ` ${parameter.unit}` : ""}</TableCell>
-                                <TableCell>{parameter.normalRange}{parameter.unit ? ` ${parameter.unit}` : ""}</TableCell>
-                                <TableCell>{parameter.isAbnormal ? "Abnormal" : "Normal"}</TableCell>
+                                <TableCell>
+                                  {parameter.result}
+                                  {parameter.unit ? ` ${parameter.unit}` : ""}
+                                </TableCell>
+                                <TableCell>
+                                  {parameter.normalRange}
+                                  {parameter.unit ? ` ${parameter.unit}` : ""}
+                                </TableCell>
+                                <TableCell>
+                                  {parameter.isAbnormal ? "Abnormal" : "Normal"}
+                                </TableCell>
                               </TableRow>
                             ))}
                           </TableBody>
                         </Table>
                       ) : (
-                        <p className="rounded border p-3 text-sm"><strong>Overall result:</strong> {test.result ?? "—"}</p>
+                        <p className="rounded border p-3 text-sm">
+                          <strong>Overall result:</strong> {test.result ?? "—"}
+                        </p>
                       )}
-                      {test.resultNotes && <p className="text-sm"><strong>Notes:</strong> {test.resultNotes}</p>}
+                      {test.resultNotes && (
+                        <p className="text-sm">
+                          <strong>Notes:</strong> {test.resultNotes}
+                        </p>
+                      )}
                     </div>
                   ))}
                 </section>
+                {selectedRequest.results ? (
+                  <p className="text-sm">
+                    <strong>Final report notes:</strong>{" "}
+                    {selectedRequest.results}
+                  </p>
+                ) : null}
 
                 <section className="grid gap-4 border-t pt-4 text-sm md:grid-cols-2">
                   <div>
-                    <p><strong>Technician / pathologist sign-off</strong></p>
+                    <p>
+                      <strong>Technician / pathologist sign-off</strong>
+                    </p>
                     <p>{selectedRequest.completedBy ?? "Laboratory staff"}</p>
                   </div>
                   <div>
-                    <p><strong>Result entered by</strong></p>
-                    <p>{selectedRequest.tests.map((test) => test.resultEnteredBy).filter(Boolean).join(", ") || "—"}</p>
+                    <p>
+                      <strong>Result entered by</strong>
+                    </p>
+                    <p>
+                      {Array.from(
+                        new Set(
+                          selectedRequest.tests
+                            .map((test) => test.resultEnteredBy)
+                            .filter((name): name is string => Boolean(name)),
+                        ),
+                      ).join(", ") || "—"}
+                    </p>
                   </div>
                 </section>
               </div>
             )}
             <DialogFooter data-print-hidden="true">
-              <Button variant="outline" onClick={() => setPrintReportOpen(false)}>Close</Button>
-              <Button onClick={() => window.print()}><Printer className="mr-2 h-4 w-4" />Print Report</Button>
+              <Button
+                variant="outline"
+                onClick={() => setPrintReportOpen(false)}
+              >
+                Close
+              </Button>
+              <Button
+                onClick={() => {
+                  if (!selectedRequest) return;
+                  try {
+                    printLabReport(selectedRequest);
+                  } catch (printError) {
+                    toast({
+                      title: "Unable to print report",
+                      description:
+                        printError instanceof Error
+                          ? printError.message
+                          : "Please allow pop-ups and try again.",
+                      variant: "destructive",
+                    });
+                  }
+                }}
+              >
+                <Printer className="mr-2 h-4 w-4" />
+                Print Report
+              </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

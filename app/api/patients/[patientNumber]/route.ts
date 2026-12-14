@@ -5,7 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { lockPatientIdentity, normalizePhone, phoneLookupValues, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto } from "@/lib/server/patients";
+import { lockPatientIdentity, normalizePhone, phoneLookupValues, patientClinicalInclude, patientInclude, toPatientClinicalDto, toPatientDto, toPatientDtoForUser } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
 import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
@@ -51,21 +51,21 @@ export async function GET(_request: Request, context: Context) {
     const user = await requireUser();
     assertFeatureRole(user, "patientSearch");
     scheduleStaleAppointmentAndVisitSweep();
-    const { patientNumber } = await context.params;
-    if (["super_admin", "manager", "doctor", "vitals", "lab"].includes(user.role)) {
+    const { patientNumber: patientKey } = await context.params;
+    if (["super_admin", "manager", "doctor", "vitals", "lab", "pharmacist", "injection_room", "hmo_desk", "hmo_admin", "records_officer"].includes(user.role)) {
       const clinicalPatient = await prisma.patient.findFirst({
-        where: { patientNumber, archivedAt: null },
+        where: { OR: [{ id: patientKey }, { patientNumber: patientKey }], archivedAt: null },
         include: patientClinicalInclude,
       });
       if (!clinicalPatient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
       return NextResponse.json({ patient: toPatientClinicalDto(clinicalPatient, user) });
     }
     const patient = await prisma.patient.findFirst({
-      where: { patientNumber, archivedAt: null },
+      where: { OR: [{ id: patientKey }, { patientNumber: patientKey }], archivedAt: null },
       include: patientInclude,
     });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
-    return NextResponse.json({ patient: toPatientDto(patient) });
+    return NextResponse.json({ patient: toPatientDtoForUser(patient, user) });
   } catch (error) {
     return handleApiError(error);
   }

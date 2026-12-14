@@ -8,6 +8,7 @@ import {
 } from "@/lib/server/pharmacy";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { prisma } from "@/lib/server/prisma";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 async function assertCatalogMutationRole(actor: Awaited<ReturnType<typeof requireUser>>, input: { code?: string; type: "medicine" | "consumable" | "vaccine" }) {
   const existing = input.code ? await prisma.inventoryProduct.findUnique({ where: { code: input.code }, select: { type: true } }) : null;
@@ -38,6 +39,7 @@ export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "inventoryCatalog");
+    scheduleStaleAppointmentAndVisitSweep();
     const rawType = new URL(request.url).searchParams.get("type");
     const query = new URL(request.url).searchParams.get("q")?.trim();
     const type = rawType ? z.enum(["medicine", "consumable", "vaccine"]).parse(rawType) : undefined;

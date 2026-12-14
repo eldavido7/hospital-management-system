@@ -4,6 +4,7 @@ import { handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { createMedicationOrder, listMedicationOrders } from "@/lib/server/pharmacy";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const orderSchema = z.object({
   visitNumber: z.string().trim().min(1).max(100),
@@ -28,6 +29,7 @@ export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "pharmacyOrders");
+    scheduleStaleAppointmentAndVisitSweep();
     const rawStatus = new URL(request.url).searchParams.get("status");
     const status = rawStatus
       ? z.enum(["awaiting_payment", "awaiting_authorization", "authorization_denied", "authorized", "in_progress", "partially_fulfilled", "completed"]).parse(rawStatus)

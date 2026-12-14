@@ -99,7 +99,7 @@ export function toClinicalVisitDto(visit: ClinicalVisitRecord) {
     date: visit.checkedInAt.toISOString().slice(0, 10),
     type: visit.type,
     doctor: visit.doctor?.name ?? "",
-    doctorId: visit.doctor?.staffCode,
+    doctorId: visit.doctor?.id,
     diagnosis: visit.diagnosis ?? firstNote?.diagnosis ?? "",
     physicalExamination: visit.physicalExamination ?? firstNote?.physicalExamination ?? "",
     presentingComplaints: visit.presentingComplaints ?? visit.appointment?.presentingComplaints ?? "",
@@ -221,15 +221,43 @@ function bmiInterpretation(bmi: number) {
 
 export async function listClinicalQueue(actor: AuthenticatedUser, queue: "vitals" | "doctor") {
   const historySince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  const activeDuty = queue === "doctor" && actor.role === "doctor"
+    ? await prisma.doctorDutyShift.findFirst({
+        where: {
+          doctorId: actor.id,
+          checkedOutAt: null,
+          status: "on_duty",
+          OR: [{ expectedEndAt: null }, { expectedEndAt: { gt: new Date() } }],
+        },
+        select: { id: true },
+      })
+    : null;
   const where: PrismaTypes.VisitWhereInput = queue === "vitals"
     ? { status: "awaiting_vitals" }
     : {
-        ...(actor.role === "doctor" ? { doctorId: actor.id } : {}),
-        OR: [
-          { status: { in: ["in_progress", "authorization_denied", "ongoing_treatment"] }, doctorReviewRequired: true },
-          { status: { in: ["completed", "admission_pending", "admitted"] }, checkedInAt: { gte: historySince } },
-          { autoClosedReason: { not: null }, checkedInAt: { gte: historySince } },
-        ],
+        ...(actor.role === "doctor"
+          ? {
+              OR: [
+                {
+                  doctorId: actor.id,
+                  OR: [
+                    { status: { in: ["in_progress", "authorization_denied", "ongoing_treatment"] }, doctorReviewRequired: true },
+                    { status: { in: ["completed", "admission_pending", "admitted"] }, checkedInAt: { gte: historySince } },
+                    { autoClosedReason: { not: null }, checkedInAt: { gte: historySince } },
+                  ],
+                },
+                ...(activeDuty
+                  ? [{ doctorId: null, type: "emergency", status: "in_progress" as const, doctorReviewRequired: true }]
+                  : []),
+              ],
+            }
+          : {
+              OR: [
+                { status: { in: ["in_progress", "authorization_denied", "ongoing_treatment"] }, doctorReviewRequired: true },
+                { status: { in: ["completed", "admission_pending", "admitted"] }, checkedInAt: { gte: historySince } },
+                { autoClosedReason: { not: null }, checkedInAt: { gte: historySince } },
+              ],
+            }),
       };
   const visits = await prisma.visit.findMany({
     where,

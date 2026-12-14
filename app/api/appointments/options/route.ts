@@ -5,11 +5,13 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { getDoctorDutyDtos } from "@/lib/server/doctor-duty";
 import { normalizeAppointmentTypes, normalizeShifts } from "@/lib/shared/hospital-config";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 export async function GET() {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "appointments");
+    scheduleStaleAppointmentAndVisitSweep();
     const [doctorRows, departments, settings] = await Promise.all([
       prisma.staffUser.findMany({ where: { role: "doctor", status: "active" }, select: { id: true, staffCode: true, name: true, username: true, email: true, phone: true, status: true, joinDate: true, departmentId: true, department: { select: { id: true, name: true } } }, orderBy: { name: "asc" } }),
       prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }),

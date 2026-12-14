@@ -4,6 +4,7 @@ import { ApiError, handleApiError } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { billInclude, toBillDto } from "@/lib/server/billing";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 type Context = { params: Promise<{ patientNumber: string }> };
 
@@ -11,9 +12,10 @@ export async function GET(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "patientBillingHistory");
-    const { patientNumber } = await context.params;
+    scheduleStaleAppointmentAndVisitSweep();
+    const { patientNumber: patientKey } = await context.params;
     const patient = await prisma.patient.findFirst({
-      where: { patientNumber, archivedAt: null },
+      where: { OR: [{ id: patientKey }, { patientNumber: patientKey }], archivedAt: null },
       select: { id: true, patientNumber: true, firstName: true, lastName: true, patientType: true },
     });
     if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");

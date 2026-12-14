@@ -37,11 +37,11 @@ async function hospitalTimezone() {
 export async function GET(request: Request) {
   try {
     const user = await requireUser();
-    assertFeatureRole(user, "appointments");
-    scheduleStaleAppointmentAndVisitSweep();
-    const timezone = await hospitalTimezone();
     const url = new URL(request.url);
     const patientId = url.searchParams.get("patientId");
+    assertFeatureRole(user, patientId ? "patientSearch" : "appointments");
+    scheduleStaleAppointmentAndVisitSweep();
+    const timezone = await hospitalTimezone();
     const fromValue = url.searchParams.get("from");
     const toValue = url.searchParams.get("to");
     const now = new Date();
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     if (!patientId && to <= from) throw new ApiError(400, "The appointment date range is invalid.", "INVALID_DATE_RANGE");
     const appointments = await prisma.appointment.findMany({
       where: patientId
-        ? { patient: { patientNumber: patientId } }
+        ? { patient: { is: { OR: [{ id: patientId }, { patientNumber: patientId }] } } }
         : { scheduledAt: { gte: from, lt: to } },
       include: appointmentInclude,
       orderBy: [{ scheduledAt: "asc" }, { createdAt: "asc" }],

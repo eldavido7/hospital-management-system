@@ -5,7 +5,7 @@ import { prisma } from "@/lib/server/prisma";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
-import { createPatient, lockPatientIdentity, normalizePhone, phoneLookupValues, optionalPatientText, nextPatientNumber, patientInclude, toPatientDto, toPatientSearchDto } from "@/lib/server/patients";
+import { createPatient, lockPatientIdentity, normalizePhone, phoneLookupValues, optionalPatientText, nextPatientNumber, patientInclude, toPatientDto, toPatientDtoForUser, toPatientSearchDto } from "@/lib/server/patients";
 import { writeAudit } from "@/lib/server/audit";
 
 const optionalTextSchema = (max: number) => z.preprocess(
@@ -132,7 +132,7 @@ export async function GET(request: Request) {
       orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { patientNumber: "asc" }],
       take: limit,
     });
-    return NextResponse.json({ patients: patients.map(toPatientDto), total: patients.length });
+    return NextResponse.json({     patients: patients.map((patient) => toPatientDtoForUser(patient, user)), total: patients.length });
   } catch (error) {
     return handleApiError(error);
   }

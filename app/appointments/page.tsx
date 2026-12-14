@@ -359,10 +359,26 @@ export default function AppointmentsPage() {
     if (!selectedDepartmentId && scheduledTypeConfig?.defaultDepartmentCode) setSelectedDepartmentId(defaultDepartmentId(scheduledTypeConfig.defaultDepartmentCode));
   }, [appointmentType, scheduledTypeConfig?.defaultDepartmentCode]);
   useEffect(() => {
+    const doctorAssignmentRequired =
+      activeTab === "immediate"
+        ? immediateTypeConfig?.routingTarget === "doctor" || consultationType === "emergency"
+        : scheduledTypeConfig?.routingTarget === "doctor" || appointmentType === "emergency";
+    if (!doctorAssignmentRequired) {
+      setSelectedDoctor("");
+      return;
+    }
     const choices = activeTab === "immediate" ? immediateDoctors : scheduledDoctors;
     const eligible = choices.length === 1 ? choices[0] : undefined;
     if (eligible) setSelectedDoctor(eligible.id);
-  }, [selectedDepartmentId, activeTab, consultationType, appointmentType, includeStandbyOverride]);
+  }, [
+    selectedDepartmentId,
+    activeTab,
+    consultationType,
+    appointmentType,
+    includeStandbyOverride,
+    immediateTypeConfig?.routingTarget,
+    scheduledTypeConfig?.routingTarget,
+  ]);
 
   const lastCompletedVisitDate = (patientId: string | null) => {
     const patient = patientId ? getPatientById(patientId) : undefined;
@@ -1121,7 +1137,7 @@ export default function AppointmentsPage() {
                       setSelectedDepartmentId(departmentId);
                       setSelectedDoctor("");
                       const choices = activeDoctors.filter(doctor => !departmentId || doctor.departmentId === departmentId).filter(doctor => includeStandbyOverride || (doctor.isOnDuty && doctor.acceptingNewPatients) || (["emergency", "specialist"].includes(consultationType) && doctor.isStandbyOnCall));
-                      if (choices.length === 1) setSelectedDoctor(choices[0].id);
+                      if ((immediateTypeConfig?.routingTarget === "doctor" || consultationType === "emergency") && choices.length === 1) setSelectedDoctor(choices[0].id);
                     }}>
                       <SelectTrigger id="immediateDepartment"><SelectValue placeholder="All departments" /></SelectTrigger>
                       <SelectContent><SelectItem value="all">All departments</SelectItem>{departments.map(department => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent>

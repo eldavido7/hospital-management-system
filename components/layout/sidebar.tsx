@@ -88,7 +88,7 @@ export function Sidebar({ open, setOpen, collapsed }: SidebarProps) {
       title: "Patient Registration",
       href: "/patients/register",
       icon: <Users className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "registration", "hmo_desk"],
+      roles: ["super_admin", "manager", "registration"],
     },
     {
       title: "Appointments",
@@ -124,7 +124,7 @@ export function Sidebar({ open, setOpen, collapsed }: SidebarProps) {
       title: "Laboratory",
       href: "/laboratory",
       icon: <Flask className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "lab"],
+      roles: ["super_admin", "manager", "doctor", "lab", "records_officer"],
     },
     {
       title: "Pharmacy",
@@ -170,7 +170,6 @@ export function Sidebar({ open, setOpen, collapsed }: SidebarProps) {
         "super_admin",
         "manager",
         "registration",
-        "cash_point",
         "injection_room",
       ],
     },

@@ -141,6 +141,15 @@ export default function DepositForm() {
         idempotencyKey: requestKey,
       });
       toast({ title: "Deposit Successful", description: `NGN ${depositBill.total.toLocaleString()} has been added to ${selectedPatient.name}'s account.` });
+      try {
+        await loadAccount(depositBill.patientId, true);
+      } catch (error) {
+        toast({
+          title: "Deposit recorded, but balance could not refresh",
+          description: error instanceof Error ? error.message : "Reload the patient's account before the next payment.",
+          variant: "destructive",
+        });
+      }
       setSelectedPatient(null);
       setSearchTerm("");
       setAmount("");

@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/server/auth";
 import { clinicalVisitInclude, toClinicalVisitDto } from "@/lib/server/clinical";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { prisma } from "@/lib/server/prisma";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 type Context = { params: Promise<{ visitNumber: string }> };
 
@@ -11,6 +12,7 @@ export async function GET(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "doctorQueue");
+    scheduleStaleAppointmentAndVisitSweep();
     const { visitNumber } = await context.params;
     const visit = await prisma.visit.findUnique({
       where: { visitNumber },

@@ -136,7 +136,7 @@ type BillingStore = {
   paymentHistory: BillingBill[];
   paymentHistoryLoadedKey: string | null;
   paymentHistoryTotal: number;
-  account: { patientNumber: string; patientName: string; balance: number; transactions: PatientAccountTransaction[] } | null;
+  account: { patientId: string; patientNumber: string; patientName: string; balance: number; transactions: PatientAccountTransaction[]; bills: BillingBill[] } | null;
   accountLoadingPatient: string | null;
   patientHistory: { patientNumber: string; patientName: string; patientType: "cash" | "hmo"; balance: number; bills: BillingBill[] } | null;
   consultationContext: ConsultationContext | null;
@@ -144,7 +144,7 @@ type BillingStore = {
   loadBills: (bucket: BillBucket, filters?: PaymentHistoryFilters, refresh?: boolean) => Promise<{ bills: BillingBill[]; total: number }>;
   loadBill: (billNumber: string) => Promise<BillingBill>;
   loadPaymentHistory: (filters?: PaymentHistoryFilters, refresh?: boolean) => Promise<void>;
-  loadAccount: (patientNumber: string, refresh?: boolean) => Promise<void>;
+  loadAccount: (patientIdOrNumber: string, refresh?: boolean) => Promise<void>;
   loadPatientHistory: (patientNumber: string, refresh?: boolean) => Promise<void>;
   loadConsultationContext: (billNumber: string, refresh?: boolean) => Promise<ConsultationContext>;
   changeConsultation: (billNumber: string, doctorId: string, consultationType: string) => Promise<ConsultationContext>;
@@ -178,6 +178,18 @@ const consultationContextRequests = new Map<string, Promise<ConsultationContext>
 type IdempotencyRequest = { signature: string; key: string };
 const consultationChangeKeys = new Map<string, IdempotencyRequest>();
 const billPaymentKeys = new Map<string, IdempotencyRequest>();
+
+function invalidateAccountCache(patientIdOrNumber: string) {
+  for (const [key, account] of accountCache) {
+    if (
+      key === patientIdOrNumber ||
+      account?.patientId === patientIdOrNumber ||
+      account?.patientNumber === patientIdOrNumber
+    ) {
+      accountCache.delete(key);
+    }
+  }
+}
 const billCancellationKeys = new Map<string, IdempotencyRequest>();
 const visitExitKeys = new Map<string, IdempotencyRequest>();
 
@@ -361,20 +373,22 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     await request;
   },
 
-  loadAccount: async (patientNumber, refresh = false) => {
-    if (!refresh && accountCache.has(patientNumber)) {
-      set({ account: accountCache.get(patientNumber) ?? null });
+  loadAccount: async (patientIdOrNumber, refresh = false) => {
+    if (!refresh && accountCache.has(patientIdOrNumber)) {
+      set({ account: accountCache.get(patientIdOrNumber) ?? null });
       return;
     }
-    const pending = accountRequests.get(patientNumber);
+    const pending = accountRequests.get(patientIdOrNumber);
     if (pending) return pending;
     const generation = cacheGeneration;
-    set({ accountLoadingPatient: patientNumber });
+    set({ accountLoadingPatient: patientIdOrNumber });
     set({ isLoading: true, error: null });
-    const request = apiRequest<{ account: NonNullable<BillingStore["account"]> }>(`/api/billing/accounts/${encodeURIComponent(patientNumber)}`)
+    const request = apiRequest<{ account: NonNullable<BillingStore["account"]> }>(`/api/billing/accounts/${encodeURIComponent(patientIdOrNumber)}`)
       .then(({ account }) => {
         if (generation === cacheGeneration) {
-          accountCache.set(patientNumber, account);
+          accountCache.set(patientIdOrNumber, account);
+          accountCache.set(account.patientId, account);
+          accountCache.set(account.patientNumber, account);
           set({ account });
         }
       })
@@ -383,10 +397,10 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
         throw error;
       })
       .finally(() => {
-        if (accountRequests.get(patientNumber) === request) accountRequests.delete(patientNumber);
+        if (accountRequests.get(patientIdOrNumber) === request) accountRequests.delete(patientIdOrNumber);
         if (generation === cacheGeneration) set({ isLoading: false, accountLoadingPatient: null });
       });
-    accountRequests.set(patientNumber, request);
+    accountRequests.set(patientIdOrNumber, request);
     return request;
   },
 
@@ -483,7 +497,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       useAppointmentStore.getState().applyServerAppointment(context.appointment);
       billCache.clear();
       paymentHistoryCache.clear();
-      accountCache.delete(context.bill.patientId);
+      invalidateAccountCache(context.bill.patientId);
       invalidatePatientHistory(context.bill.patientId);
       await get().loadDashboard(true);
       return context;
@@ -523,7 +537,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       }));
       billCache.clear();
       paymentHistoryCache.clear();
-      accountCache.delete(result.bill.patientId);
+      invalidateAccountCache(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
       invalidateDownstreamCaches(result.bill);
@@ -531,6 +545,15 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
         usePatientStore.getState().invalidatePatient(result.bill.patientId);
         useAppointmentStore.getState().invalidateWorkflowStatus(result.bill.patientId);
       }
+      void get().loadAccount(result.bill.patientId, true).catch((refreshError) => {
+        if (generation === cacheGeneration) {
+          set({
+            error: `Payment recorded, but balance could not refresh: ${
+              refreshError instanceof Error ? refreshError.message : "Reload the patient's account before the next payment."
+            }`,
+          });
+        }
+      });
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to record payment." });
@@ -564,7 +587,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       }));
       billCache.clear();
       paymentHistoryCache.clear();
-      accountCache.delete(result.bill.patientId);
+      invalidateAccountCache(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
       invalidateLaboratoryRequests(result.bill);
       invalidateDownstreamCaches(result.bill);
@@ -594,7 +617,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       if (generation !== cacheGeneration) return result;
       billCache.clear();
       paymentHistoryCache.clear();
-      accountCache.delete(result.patientNumber);
+      invalidateAccountCache(result.patientNumber);
       invalidatePatientHistory(result.patientNumber);
       invalidateDownstreamCaches();
       set((state) => ({
@@ -635,10 +658,19 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       }));
       billCache.clear();
       paymentHistoryCache.clear();
-      accountCache.delete(result.bill.patientId);
+      invalidateAccountCache(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
       if (get().account?.patientNumber === result.bill.patientId) set({ account: null });
       if (get().patientHistory?.patientNumber === result.bill.patientId) set({ patientHistory: null });
+      void get().loadAccount(result.bill.patientId, true).catch((refreshError) => {
+        if (generation === cacheGeneration) {
+          set({
+            error: `Deposit recorded, but balance could not refresh: ${
+              refreshError instanceof Error ? refreshError.message : "Reload the patient's account before the next payment."
+            }`,
+          });
+        }
+      });
       return result.bill;
     } catch (error) {
       if (generation === cacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to record deposit." });

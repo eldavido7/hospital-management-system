@@ -4,10 +4,13 @@ import { create } from "zustand";
 import { apiRequest } from "@/lib/client/api/request";
 import type { ClinicalVisit } from "@/lib/client/types/clinical";
 import type { LabRequestDto } from "@/lib/client/types/laboratory";
+import type { BillingBill } from "@/lib/client/stores/billing-store";
 
 type HmoStore = {
   visits: ClinicalVisit[];
   labRequests: LabRequestDto[];
+  pendingBills: BillingBill[];
+  admissionRequests: Array<{ id: string; patientId: string; patientName: string; provisionalDiagnosis: string; recommendedWard: string; createdAt: string }>;
   isLoaded: boolean;
   hasLoaded: boolean;
   lastQueryKey: string | null;
@@ -78,6 +81,8 @@ function requestKey(subject: string, signature: string) {
 export const useHmoStore = create<HmoStore>((set, get) => ({
   visits: [],
   labRequests: [],
+  pendingBills: [],
+  admissionRequests: [],
   claims: [],
   claimsLoaded: false,
   isLoaded: false,
@@ -92,7 +97,12 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     const generation = cacheGeneration;
     set({ isLoading: true, error: null });
     let request!: Promise<void>;
-    request = apiRequest<{ visits: ClinicalVisit[]; labRequests: LabRequestDto[] }>("/api/hmo/authorizations")
+    request = apiRequest<{
+      visits: ClinicalVisit[];
+      labRequests: LabRequestDto[];
+      admissionRequests: HmoStore["admissionRequests"];
+      pendingBills: BillingBill[];
+    }>("/api/hmo/authorizations")
       .then((result) => {
         if (generation === cacheGeneration) set({ ...result, isLoaded: true, hasLoaded: true, lastQueryKey: "authorizations" });
       })
@@ -158,7 +168,19 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     queueRequest = null;
     claimsRequest = null;
     decisionKeys.clear();
-    set({ visits: [], labRequests: [], claims: [], claimsLoaded: false, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
+    set({
+      visits: [],
+      labRequests: [],
+      admissionRequests: [],
+      pendingBills: [],
+      claims: [],
+      claimsLoaded: false,
+      isLoaded: false,
+      hasLoaded: false,
+      lastQueryKey: null,
+      isLoading: false,
+      error: null,
+    });
   },
   loadClaims: async (refresh = false) => {
     if (get().claimsLoaded && !refresh) return get().claims;

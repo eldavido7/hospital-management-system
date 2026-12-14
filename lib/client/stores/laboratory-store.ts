@@ -2,9 +2,12 @@
 
 import { create } from "zustand";
 import { apiRequest } from "@/lib/client/api/request";
-import type { LabCatalogTest, LabRequestDto, LabRequestPage } from "@/lib/client/types/laboratory";
-
-type LabFilters = { status?: LabRequestDto["status"]; search?: string; page?: number; pageSize?: number };
+import type {
+  LabCatalogTest,
+  LabRequestDto,
+  LabRequestFilters,
+  LabRequestPage,
+} from "@/lib/client/types/laboratory";
 type ResultInput = {
   itemId: string;
   value: string;
@@ -14,6 +17,10 @@ type ResultInput = {
 type LaboratoryStore = {
   tests: LabCatalogTest[];
   testsLoaded: boolean;
+  todayRequests: LabRequestDto[];
+  hasLoadedToday: boolean;
+  todayRequestsLoading: boolean;
+  todayRequestsError: string | null;
   requests: LabRequestDto[];
   requestsLoadedKey: string | null;
   requestTotal: number;
@@ -23,7 +30,8 @@ type LaboratoryStore = {
   isLoading: boolean;
   error: string | null;
   loadTests: (refresh?: boolean) => Promise<LabCatalogTest[]>;
-  loadRequests: (filters?: LabFilters, refresh?: boolean) => Promise<LabRequestPage>;
+  fetchTodayRequests: (refresh?: boolean) => Promise<LabRequestDto[]>;
+  loadRequests: (filters?: LabRequestFilters, refresh?: boolean) => Promise<LabRequestPage>;
   loadAllRequests: (refresh?: boolean) => Promise<LabRequestDto[]>;
   saveTest: (input: Omit<LabCatalogTest, "id" | "normalRange" | "unit">, testCode?: string) => Promise<LabCatalogTest>;
   createRequest: (input: { patientId: string; visitId?: string; admissionNumber?: string; testIds: string[]; notes?: string }) => Promise<LabRequestDto>;
@@ -38,7 +46,9 @@ type LaboratoryStore = {
 
 let cacheGeneration = 0;
 let requestGeneration = 0;
+let todayRequestGeneration = 0;
 let testsRequest: Promise<LabCatalogTest[]> | null = null;
+let todayRequestsRequest: Promise<LabRequestDto[]> | null = null;
 let allRequestsRequest: Promise<LabRequestDto[]> | null = null;
 const allRequestsKey = "all";
 const requestPageSize = 100;
@@ -48,7 +58,7 @@ const creationKeys = new Map<string, { signature: string; key: string }>();
 const resultKeys = new Map<string, { signature: string; key: string }>();
 const resolutionKeys = new Map<string, { signature: string; key: string }>();
 
-function filterKey(filters: LabFilters = {}) {
+function filterKey(filters: LabRequestFilters = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
     if (value !== undefined && value !== "") params.set(key, String(value));
@@ -68,20 +78,35 @@ function idempotencyKey(
   return key;
 }
 
-function updateCachedRequests(set: (updater: (state: LaboratoryStore) => Partial<LaboratoryStore>) => void, request: LabRequestDto) {
+function updateCachedRequests(
+  set: (updater: (state: LaboratoryStore) => Partial<LaboratoryStore>) => void,
+  request: LabRequestDto,
+  addToToday = false,
+) {
+  requestGeneration += 1;
+  todayRequestGeneration += 1;
+  todayRequestsRequest = null;
+  allRequestsRequest = null;
+  pageCache.clear();
+  pageRequests.clear();
   set((state) => ({
+    todayRequests:
+      addToToday || state.todayRequests.some((item) => item.id === request.id)
+        ? [request, ...state.todayRequests.filter((item) => item.id !== request.id)]
+            .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
+        : state.todayRequests,
+    todayRequestsLoading: false,
+    todayRequestsError: null,
     requests: state.requestsLoadedKey
       ? [request, ...state.requests.filter((item) => item.id !== request.id)]
       : state.requests,
     requestTotal: state.requestsLoadedKey === allRequestsKey && !state.requests.some((item) => item.id === request.id)
       ? state.requestTotal + 1
       : state.requestTotal,
+    isLoading: false,
+    requestsLoading: false,
+    error: null,
   }));
-  for (const [key, page] of pageCache) {
-    if (page.requests.some((item) => item.id === request.id)) {
-      pageCache.set(key, { ...page, requests: [request, ...page.requests.filter((item) => item.id !== request.id)] });
-    }
-  }
 }
 
 function invalidateClinicalHistory(request: LabRequestDto) {
@@ -98,6 +123,10 @@ function invalidateClinicalHistory(request: LabRequestDto) {
 export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
   tests: [],
   testsLoaded: false,
+  todayRequests: [],
+  hasLoadedToday: false,
+  todayRequestsLoading: false,
+  todayRequestsError: null,
   requests: [],
   requestsLoadedKey: null,
   requestTotal: 0,
@@ -130,6 +159,44 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
     return request;
   },
 
+  fetchTodayRequests: async (refresh = false) => {
+    if (!refresh && get().hasLoadedToday) return get().todayRequests;
+    if (todayRequestsRequest && !refresh) return todayRequestsRequest;
+    if (refresh && todayRequestsRequest) {
+      todayRequestGeneration += 1;
+      todayRequestsRequest = null;
+    }
+    const generation = cacheGeneration;
+    const requestVersion = todayRequestGeneration;
+    set({ todayRequestsLoading: true, todayRequestsError: null });
+    let request!: Promise<LabRequestDto[]>;
+    request = apiRequest<{ requests: LabRequestDto[] }>("/api/laboratory/requests?scope=today")
+      .then(({ requests }) => {
+        if (generation === cacheGeneration && requestVersion === todayRequestGeneration) {
+          set({ todayRequests: requests, hasLoadedToday: true });
+        }
+        return requests;
+      })
+      .catch((error) => {
+        if (generation === cacheGeneration && requestVersion === todayRequestGeneration) {
+          set({
+            todayRequestsError: error instanceof Error ? error.message : "Unable to load today's laboratory requests.",
+          });
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (todayRequestsRequest === request) {
+          if (generation === cacheGeneration && requestVersion === todayRequestGeneration) {
+            set({ todayRequestsLoading: false });
+          }
+          todayRequestsRequest = null;
+        }
+      });
+    todayRequestsRequest = request;
+    return request;
+  },
+
   loadRequests: async (filters = {}, refresh = false) => {
     const key = filterKey(filters);
     if (!refresh && pageCache.has(key)) {
@@ -152,7 +219,7 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
     set({ isLoading: true, requestsLoading: true, error: null });
     const query = key ? `?${key}` : "";
     let request!: Promise<LabRequestPage>;
-    request = apiRequest<LabRequestPage>(`/api/laboratory${query}`)
+    request = apiRequest<LabRequestPage>(`/api/laboratory/requests${query}`)
       .then((result) => {
         if (generation === cacheGeneration && requestVersion === requestGeneration) {
           pageCache.set(key, result);
@@ -182,7 +249,7 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
     const requestVersion = requestGeneration;
     set({ isLoading: true, requestsLoading: true, error: null });
     const loadPage = (page: number) =>
-      apiRequest<LabRequestPage>(`/api/laboratory?page=${page}&pageSize=${requestPageSize}`);
+      apiRequest<LabRequestPage>(`/api/laboratory/requests?page=${page}&pageSize=${requestPageSize}`);
     let request!: Promise<LabRequestDto[]>;
     request = (async () => {
       try {
@@ -242,7 +309,7 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
       body: JSON.stringify({ ...input, idempotencyKey: key }),
     });
     creationKeys.delete(input.patientId);
-    updateCachedRequests(set, labRequest);
+    updateCachedRequests(set, labRequest, true);
     return labRequest;
   },
 
@@ -304,22 +371,54 @@ export const useLaboratoryStore = create<LaboratoryStore>((set, get) => ({
 
   invalidateRequests: () => {
     requestGeneration += 1;
+    todayRequestGeneration += 1;
+    todayRequestsRequest = null;
     allRequestsRequest = null;
     pageCache.clear();
     pageRequests.clear();
-    set({ requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, hasLoaded: false, lastQueryKey: null, error: null });
+    set({
+      todayRequests: [],
+      hasLoadedToday: false,
+      todayRequestsLoading: false,
+      todayRequestsError: null,
+      requests: [],
+      requestsLoadedKey: null,
+      requestTotal: 0,
+      isLoading: false,
+      requestsLoading: false,
+      hasLoaded: false,
+      lastQueryKey: null,
+      error: null,
+    });
   },
 
   clearCache: () => {
     cacheGeneration += 1;
     requestGeneration += 1;
+    todayRequestGeneration += 1;
     testsRequest = null;
+    todayRequestsRequest = null;
     allRequestsRequest = null;
     pageCache.clear();
     pageRequests.clear();
     creationKeys.clear();
     resultKeys.clear();
     resolutionKeys.clear();
-    set({ tests: [], testsLoaded: false, requests: [], requestsLoadedKey: null, requestTotal: 0, requestsLoading: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
+    set({
+      tests: [],
+      testsLoaded: false,
+      todayRequests: [],
+      hasLoadedToday: false,
+      todayRequestsLoading: false,
+      todayRequestsError: null,
+      requests: [],
+      requestsLoadedKey: null,
+      requestTotal: 0,
+      requestsLoading: false,
+      hasLoaded: false,
+      lastQueryKey: null,
+      isLoading: false,
+      error: null,
+    });
   },
 }));

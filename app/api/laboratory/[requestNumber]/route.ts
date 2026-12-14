@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/server/auth";
 import { labRequestInclude, toLabRequestDto } from "@/lib/server/laboratory";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { prisma } from "@/lib/server/prisma";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 type Context = { params: Promise<{ requestNumber: string }> };
 
@@ -11,6 +12,7 @@ export async function GET(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "labWorkflow");
+    scheduleStaleAppointmentAndVisitSweep();
     const { requestNumber } = await context.params;
     const request = await prisma.labRequest.findUnique({
       where: { requestNumber },

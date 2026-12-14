@@ -14,6 +14,7 @@ import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
 import { useReportStore } from "@/lib/client/stores/report-store";
 import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
 import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
+import { useDashboardStore } from "@/lib/client/stores/dashboard-store";
 
 export const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
@@ -61,6 +62,7 @@ function clearUserScopedCaches() {
   useReportStore.getState().invalidate();
   usePharmacyStore.getState().invalidate();
   useVaccinationStore.getState().invalidate();
+  useDashboardStore.getState().clearCache();
 }
 
 export const useAuthStore = create<AuthStore>((set, get) => ({

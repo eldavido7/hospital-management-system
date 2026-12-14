@@ -4,7 +4,9 @@ import { randomBytes } from "node:crypto";
 import { Prisma } from "@/lib/generated/prisma/client";
 import type { LabRequestStatus } from "@/lib/generated/prisma/client";
 import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
+import { z } from "zod";
 import { ApiError } from "@/lib/server/api";
+import { hospitalLocalDate, parseHospitalDateTime } from "@/lib/server/appointments";
 import { nextBillNumber, money } from "@/lib/server/billing";
 import { writeAudit } from "@/lib/server/audit";
 import type { AuthenticatedUser } from "@/lib/server/auth";
@@ -36,6 +38,7 @@ export const labRequestInclude = {
   visit: {
     select: {
       visitNumber: true,
+      routingTarget: true,
       doctor: { select: { staffCode: true, name: true } },
     },
   },
@@ -74,6 +77,44 @@ export const labRequestInclude = {
     },
   },
 } satisfies PrismaTypes.LabRequestInclude;
+
+const listLabRequestsQuerySchema = z.object({
+  scope: z.enum(["today", "history"]).default("history"),
+  status: z.enum([
+    "all",
+    "paid_ready",
+    "awaiting_payment",
+    "hmo_pending",
+    "awaiting_authorization",
+    "authorization_denied",
+    "authorized",
+    "in_progress",
+    "completed",
+    "cancelled",
+  ]).default("all"),
+  payer: z.enum(["all", "cash", "hmo"]).default("all"),
+  search: z.string().trim().max(120).optional().transform((value) =>
+    value && value.length >= 3 ? value : undefined,
+  ),
+  dateFrom: z.iso.date().optional(),
+  dateTo: z.iso.date().optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(5),
+}).superRefine((query, context) => {
+  if (query.dateFrom && query.dateTo && query.dateFrom > query.dateTo) {
+    context.addIssue({
+      code: "custom",
+      path: ["dateTo"],
+      message: "To Date must be on or after From Date.",
+    });
+  }
+});
+
+export type LabRequestsQuery = z.infer<typeof listLabRequestsQuerySchema>;
+
+export function parseLabRequestsQuery(params: URLSearchParams) {
+  return listLabRequestsQuerySchema.parse(Object.fromEntries(params.entries()));
+}
 
 type LabTestRecord = PrismaTypes.LabTestGetPayload<{ include: typeof labTestInclude }>;
 type LabRequestRecord = PrismaTypes.LabRequestGetPayload<{ include: typeof labRequestInclude }>;
@@ -177,14 +218,16 @@ export function toLabRequestDto(request: LabRequestRecord) {
     patientType: request.patient.patientType,
     hmoProvider: request.patient.hmoProvider?.name ?? request.patient.hmoProviderLabel ?? undefined,
     visitId: request.visit?.visitNumber,
+    routingTarget: request.visit?.routingTarget,
     admissionNumber: request.admission?.admissionNumber,
     admissionWard: request.admission?.bed.ward.name,
     admissionBed: request.admission?.bed.bedNumber,
     originalHmoRequestId: request.originalHmoRequest?.requestNumber,
-    doctorId: request.visit?.doctor?.staffCode,
-    doctorName: request.visit?.doctor?.name ?? request.requestedBy.name,
+    doctorId: request.visit?.doctor?.staffCode ?? null,
+    doctorName: request.visit?.doctor?.name ?? "",
     requestedBy: request.requestedBy.name,
     date: request.createdAt.toISOString().slice(0, 10),
+    createdAt: request.createdAt.toISOString(),
     status: request.status,
     patientPayConsent: request.patientPayConsentAt
       ? {
@@ -361,34 +404,107 @@ export async function saveLabCatalogTest(
 
 export async function listLabRequests(
   actor: AuthenticatedUser,
-  input: { status?: string; search?: string; page: number; pageSize: number },
+  input: LabRequestsQuery,
 ) {
-  const where: PrismaTypes.LabRequestWhereInput = {
-    ...(input.status ? { status: input.status as LabRequestStatus } : {}),
-    ...(actor.role === "doctor" ? { visit: { doctorId: actor.id } } : {}),
-    ...(actor.role === "hmo_desk" ? { status: "awaiting_authorization" } : {}),
-    ...(input.search
+  const conditions: PrismaTypes.LabRequestWhereInput[] = [];
+  let dateFrom: Date | undefined;
+  let dateTo: Date | undefined;
+  const settings = await prisma.hospitalSettings.findUnique({
+    where: { id: "default" },
+    select: { timezone: true },
+  });
+  const timezone = settings?.timezone || "Africa/Lagos";
+  if (input.scope === "today") {
+    const today = hospitalLocalDate(new Date(), timezone);
+    const nextDay = new Date(`${today}T12:00:00.000Z`);
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    dateFrom = parseHospitalDateTime(today, "12:00 AM", timezone);
+    dateTo = parseHospitalDateTime(nextDay.toISOString().slice(0, 10), "12:00 AM", timezone);
+  } else {
+    dateFrom = input.dateFrom
+      ? parseHospitalDateTime(input.dateFrom, "12:00 AM", timezone)
+      : undefined;
+    if (input.dateTo) {
+      const nextDay = new Date(`${input.dateTo}T12:00:00.000Z`);
+      nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+      dateTo = parseHospitalDateTime(nextDay.toISOString().slice(0, 10), "12:00 AM", timezone);
+    }
+  }
+  if (dateFrom || dateTo) {
+    const dateRange = {
+      ...(dateFrom ? { gte: dateFrom } : {}),
+      ...(dateTo ? { lt: dateTo } : {}),
+    };
+    conditions.push(input.scope === "today"
       ? {
           OR: [
-            { requestNumber: { contains: input.search, mode: "insensitive" } },
-            { patient: { patientNumber: { contains: input.search, mode: "insensitive" } } },
-            { patient: { firstName: { contains: input.search, mode: "insensitive" } } },
-            { patient: { lastName: { contains: input.search, mode: "insensitive" } } },
+            { createdAt: dateRange },
+            { completedAt: dateRange },
           ],
         }
-      : {}),
-  };
-  const [total, requests] = await Promise.all([
-    prisma.labRequest.count({ where }),
-    prisma.labRequest.findMany({
-      where,
-      include: labRequestInclude,
-      orderBy: [{ createdAt: "desc" }, { requestNumber: "desc" }],
-      skip: (input.page - 1) * input.pageSize,
-      take: input.pageSize,
+      : { createdAt: dateRange });
+  }
+  if (actor.role === "doctor") conditions.push({ visit: { doctorId: actor.id } });
+  if (actor.role === "hmo_desk") conditions.push({ status: "awaiting_authorization" });
+  if (input.payer !== "all") conditions.push({ patient: { patientType: input.payer } });
+  if (input.search) {
+    conditions.push({
+      OR: [
+        { requestNumber: { contains: input.search, mode: "insensitive" } },
+        { patient: { patientNumber: { contains: input.search, mode: "insensitive" } } },
+        { patient: { firstName: { contains: input.search, mode: "insensitive" } } },
+        { patient: { lastName: { contains: input.search, mode: "insensitive" } } },
+        { items: { some: { nameSnapshot: { contains: input.search, mode: "insensitive" } } } },
+      ],
+    });
+  }
+  const baseWhere: PrismaTypes.LabRequestWhereInput = { AND: conditions };
+  const statuses: LabRequestStatus[] = input.status === "all"
+    ? []
+    : input.status === "paid_ready" || input.status === "authorized"
+      ? ["authorized"]
+      : input.status === "awaiting_payment" || input.status === "hmo_pending"
+        ? ["awaiting_payment", "awaiting_authorization"]
+        : [input.status as LabRequestStatus];
+  const where: PrismaTypes.LabRequestWhereInput = statuses.length
+    ? { AND: [baseWhere, { status: { in: statuses } }] }
+    : baseWhere;
+  const [groupedCounts, total] = await Promise.all([
+    prisma.labRequest.groupBy({
+      by: ["status"],
+      where: baseWhere,
+      _count: { _all: true },
     }),
+    prisma.labRequest.count({ where }),
   ]);
-  return { requests: requests.map(toLabRequestDto), page: input.page, pageSize: input.pageSize, total };
+  const requests = await prisma.labRequest.findMany({
+    where,
+    include: labRequestInclude,
+    orderBy: [{ createdAt: "desc" }, { requestNumber: "desc" }],
+    ...(input.scope === "history"
+      ? { skip: (input.page - 1) * input.pageSize, take: input.pageSize }
+      : {}),
+  });
+  const countsByStatus = new Map(
+    groupedCounts.map((group) => [group.status, group._count._all]),
+  );
+  const counts = {
+    all: groupedCounts.reduce((sum, group) => sum + group._count._all, 0),
+    paid_ready: countsByStatus.get("authorized") ?? 0,
+    in_progress: countsByStatus.get("in_progress") ?? 0,
+    awaiting_payment:
+      (countsByStatus.get("awaiting_payment") ?? 0) +
+      (countsByStatus.get("awaiting_authorization") ?? 0),
+    completed: countsByStatus.get("completed") ?? 0,
+    cancelled: countsByStatus.get("cancelled") ?? 0,
+  };
+  return {
+    requests: requests.map(toLabRequestDto),
+    page: input.scope === "today" ? 1 : input.page,
+    pageSize: input.scope === "today" ? total : input.pageSize,
+    total,
+    counts,
+  };
 }
 
 export async function createLabRequest(

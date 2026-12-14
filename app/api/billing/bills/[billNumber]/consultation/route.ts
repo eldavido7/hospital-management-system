@@ -6,6 +6,7 @@ import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { changeConsultationInTransaction, getConsultationChangeContext } from "@/lib/server/billing";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const changeSchema = z.object({
   doctorId: z.string().trim().min(1),
@@ -18,6 +19,7 @@ export async function GET(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "appointments");
+    scheduleStaleAppointmentAndVisitSweep();
     const { billNumber } = await context.params;
     const contextData = await getConsultationChangeContext(billNumber);
     return NextResponse.json(contextData);

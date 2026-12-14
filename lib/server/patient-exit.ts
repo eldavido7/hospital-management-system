@@ -16,6 +16,7 @@ const patientExitInclude = {
   patient: { select: { id: true, patientNumber: true, patientType: true } },
   appointment: { select: { id: true, status: true } },
   clinicalNotes: { select: { id: true } },
+  admissions: { select: { status: true } },
   bills: {
     orderBy: { createdAt: "asc" as const },
     include: {
@@ -28,12 +29,14 @@ const patientExitInclude = {
     },
   },
   labRequests: {
-    select: {
-      id: true,
-      requestNumber: true,
-      status: true,
-      billId: true,
-      patientPayConsentAt: true,
+    include: {
+      items: {
+        select: {
+          id: true,
+          authorizationStatus: true,
+          result: { select: { id: true } },
+        },
+      },
     },
   },
   medicationOrders: {
@@ -59,6 +62,8 @@ const patientExitInclude = {
   vaccinationOrders: {
     include: {
       administration: { select: { id: true } },
+      appointment: { select: { scheduledAt: true } },
+      vaccine: { select: { totalRequiredDoses: true } },
     },
   },
   prescriptions: { select: { id: true, status: true } },
@@ -116,27 +121,28 @@ function injectionCredits(
   bill: PatientExitBill,
   order: PatientExitVisit["medicationOrders"][number],
   fullyPaid: boolean,
+  preservedItemIds: Set<string>,
 ) {
   const credits = new Map<string, Prisma.Decimal>();
   const lineBySourceId = new Map(bill.items.filter((item) => item.sourceId).map((item) => [item.sourceId!, item]));
 
-  for (const medication of order.items.filter((item) =>
-    item.form.toLowerCase() === "injection" && item.dosesOrdered > 0,
-  )) {
+  for (const medication of order.items.filter((item) => item.form.toLowerCase() === "injection")) {
+    if (preservedItemIds.has(medication.id)) continue;
     const rootLine = lineBySourceId.get(medication.id);
     if (!rootLine) continue;
 
+    const totalDoses = medication.dosesOrdered || Math.max(1, Math.ceil(Number(medication.quantity)));
     const paidDoseAllocations = medication.dosePaymentAllocations.reduce((sum, allocation) => sum + allocation.doses, 0);
     const paidDoses = Math.min(
-      medication.dosesOrdered,
-      medication.dosesPaid || paidDoseAllocations || (fullyPaid ? medication.dosesOrdered : 0),
+      totalDoses,
+      medication.dosesPaid || paidDoseAllocations || (fullyPaid ? totalDoses : 0),
     );
     const unusedPaidDoses = Math.max(0, paidDoses - medication.dosesAdministered);
     if (unusedPaidDoses === 0) continue;
 
     const rootAmount = adjustedLineTotal(bill, rootLine)
       .mul(unusedPaidDoses)
-      .div(medication.dosesOrdered);
+      .div(totalDoses);
     const shares: Array<{ item: PatientExitBillItem; amount: Prisma.Decimal }> = [
       { item: rootLine, amount: rootAmount },
     ];
@@ -153,7 +159,7 @@ function injectionCredits(
       }
 
       if (accessory.quantity.lte(0)) continue;
-      const paidQuantity = accessory.quantity.mul(paidDoses).div(medication.dosesOrdered);
+      const paidQuantity = accessory.quantity.mul(paidDoses).div(totalDoses);
       const remainingPaidQuantity = paidQuantity.sub(accessory.dispensedQuantity);
       const remainingOrderQuantity = accessory.quantity.sub(accessory.dispensedQuantity);
       const unusedQuantity = remainingPaidQuantity.lte(0)
@@ -181,6 +187,41 @@ function injectionCredits(
   return credits;
 }
 
+function isMultiDayInjection(item: PatientExitVisit["medicationOrders"][number]["items"][number]) {
+  if (item.dosesOrdered > 1 || Math.ceil(Number(item.quantity)) > 1) return true;
+  const duration = item.duration.match(/(\d+(?:\.\d+)?)\s*(day|week|month)s?/i);
+  if (duration) {
+    const count = Number(duration[1]);
+    const unit = duration[2].toLowerCase();
+    return unit !== "day" || count > 1;
+  }
+  const numericDuration = Number.parseFloat(item.duration);
+  return numericDuration > 1 && /\b(daily|every\s*day|per\s*day)\b/i.test(item.frequency);
+}
+
+function isActiveMultiDayInjection(
+  order: PatientExitVisit["medicationOrders"][number],
+  item: PatientExitVisit["medicationOrders"][number]["items"][number],
+) {
+  const totalDoses = item.dosesOrdered || Math.max(1, Math.ceil(Number(item.quantity)));
+  return order.status !== "completed" &&
+    order.status !== "cancelled" &&
+    item.form.toLowerCase() === "injection" &&
+    isMultiDayInjection(item) &&
+    item.dosesAdministered < totalDoses;
+}
+
+function unfulfilledMedicationAmount(
+  bill: PatientExitBill,
+  billItem: PatientExitBillItem,
+  medicationItem: PatientExitVisit["medicationOrders"][number]["items"][number],
+) {
+  if (medicationItem.quantity.lte(0)) return new Prisma.Decimal(0);
+  const remaining = medicationItem.quantity.sub(medicationItem.dispensedQuantity);
+  if (remaining.lte(0)) return new Prisma.Decimal(0);
+  return money(paidLineAmount(bill, billItem).mul(remaining).div(medicationItem.quantity));
+}
+
 async function creditUnusedBillItem(
   tx: DbWriter,
   input: {
@@ -188,7 +229,7 @@ async function creditUnusedBillItem(
     bill: PatientExitBill;
     item: PatientExitBillItem;
     amount: Prisma.Decimal;
-    actorId: string;
+    actorId: string | null;
     reason: string;
     exitedAt: Date;
     idempotencyKey: string;
@@ -243,15 +284,25 @@ async function cancelUnusedBillItem(
 }
 
 export async function closeVisitForPatientExit(
-  actor: AuthenticatedUser,
-  input: { visitNumber: string; reason: string; idempotencyKey: string },
+  actor: AuthenticatedUser | null,
+  input: { visitNumber: string; reason: string; idempotencyKey: string; systemExpiry?: boolean; expiryCutoff?: Date },
 ) {
-  if (!["super_admin", "manager", "cash_point", "registration"].includes(actor.role)) {
+  if (!input.systemExpiry && (!actor || !["super_admin", "manager", "cash_point", "registration"].includes(actor.role))) {
     throw new ApiError(403, "You do not have permission to close a visit after patient exit.", "FORBIDDEN");
+  }
+  if (input.systemExpiry && actor) {
+    throw new ApiError(400, "System expiry closeout must use a system actor.", "INVALID_EXPIRY_ACTOR");
   }
   const reason = input.reason.trim();
   if (!reason) throw new ApiError(400, "A patient-exit reason is required.", "EXIT_REASON_REQUIRED");
-  const signature = JSON.stringify({ visitNumber: input.visitNumber, reason });
+  const signature = input.systemExpiry
+    ? JSON.stringify({
+        visitNumber: input.visitNumber,
+        reason,
+        systemExpiry: true,
+        expiryCutoff: input.expiryCutoff?.toISOString() ?? null,
+      })
+    : JSON.stringify({ visitNumber: input.visitNumber, reason });
 
   return prisma.$transaction(async (tx) => {
     const initial = await tx.visit.findUnique({
@@ -291,20 +342,56 @@ export async function closeVisitForPatientExit(
     if (["completed", "cancelled"].includes(visit.status)) {
       throw new ApiError(409, "Only an active visit can be closed after patient exit.", "INVALID_VISIT_STATE");
     }
+    if (visit.admissions.some((admission) => ["admitted", "discharge_initiated"].includes(admission.status))) {
+      throw new ApiError(409, "An active inpatient visit cannot be closed by outpatient expiry.", "ACTIVE_INPATIENT_VISIT");
+    }
 
     const exitAt = new Date();
     const labByBillId = new Map(visit.labRequests.filter((request) => request.billId).map((request) => [request.billId!, request]));
     const medicationByBillId = new Map(visit.medicationOrders.filter((order) => order.billId).map((order) => [order.billId!, order]));
+    const preservedInjectionItems = new Set(
+      visit.medicationOrders.flatMap((order) => {
+        const preserved = order.items.filter((item) => isActiveMultiDayInjection(order, item));
+        return preserved.flatMap((item) => [
+          item.id,
+          ...order.items.filter((candidate) => candidate.bundleForItemId === item.id).map((candidate) => candidate.id),
+        ]);
+      }),
+    );
+    const preservedPrescriptionIds = new Set(
+      visit.medicationOrders
+        .filter((order) => order.visitPrescriptionId && order.items.some((item) => preservedInjectionItems.has(item.id)))
+        .map((order) => order.visitPrescriptionId!),
+    );
+    const preservedVaccinationOrderIds = new Set(
+      input.systemExpiry
+        ? visit.vaccinationOrders
+            .filter((order) =>
+              !order.administration &&
+              order.vaccine.totalRequiredDoses !== null &&
+              order.vaccine.totalRequiredDoses > 1 &&
+              order.doseType !== "one_off" &&
+              order.appointment.scheduledAt >= (input.expiryCutoff ?? exitAt),
+            )
+            .map((order) => order.id)
+        : [],
+    );
     const creditByBillItem = new Map<string, Prisma.Decimal>();
     const affectedBillItemIds: string[] = [];
     let renderedService = visit.clinicalNotes.length > 0;
 
     for (const lab of visit.labRequests) {
-      if (["in_progress", "completed"].includes(lab.status)) renderedService = true;
-      if (!["in_progress", "completed", "cancelled"].includes(lab.status)) {
+      const finalizedResults = lab.items.filter((item) => item.result);
+      if (finalizedResults.length > 0 || lab.status === "completed") renderedService = true;
+      if (lab.status !== "completed" && lab.status !== "cancelled") {
         await tx.labRequest.update({
           where: { id: lab.id },
-          data: { status: "cancelled" },
+          data: {
+            status: finalizedResults.length === lab.items.length && lab.items.length > 0 ? "completed" : "cancelled",
+            ...(finalizedResults.length === lab.items.length && lab.items.length > 0
+              ? { completedAt: exitAt, completedById: actor?.id ?? null }
+              : {}),
+          },
         });
       }
     }
@@ -312,7 +399,27 @@ export async function closeVisitForPatientExit(
     for (const order of visit.medicationOrders) {
       const orderHasFulfillment = order.items.some((item) => item.dispensedQuantity.gt(0) || item.dosesAdministered > 0);
       if (orderHasFulfillment || order.status === "completed") renderedService = true;
-      if (order.status !== "completed" && order.status !== "cancelled") {
+      const preservedCourseItems = order.items.filter((item) => preservedInjectionItems.has(item.id));
+      if (preservedCourseItems.length > 0) {
+        const cancelledItems = order.items.filter((item) =>
+          !preservedInjectionItems.has(item.id) &&
+          (item.dispensedQuantity.lt(item.quantity) || item.dosesAdministered < item.dosesOrdered),
+        );
+        if (cancelledItems.length > 0) {
+          const cancelledIds = cancelledItems.map((item) => item.id);
+          await releaseReservations(tx, { medicationOrderItemIds: cancelledIds });
+          await tx.medicationOrderItem.updateMany({
+            where: { id: { in: cancelledIds } },
+            data: {
+              authorizationStatus: "rejected",
+              rejectionResolution: "cancelled",
+              resolutionReason: reason,
+              resolvedAt: exitAt,
+              resolvedById: actor?.id ?? null,
+            },
+          });
+        }
+      } else if (order.status !== "completed" && order.status !== "cancelled") {
         await releaseReservations(tx, { medicationOrderId: order.id });
         await tx.medicationOrder.update({
           where: { id: order.id },
@@ -323,7 +430,7 @@ export async function closeVisitForPatientExit(
 
     for (const order of visit.vaccinationOrders) {
       if (order.administration || order.status === "completed") renderedService = true;
-      if (!order.administration && order.status !== "completed" && order.status !== "cancelled") {
+      if (!order.administration && !preservedVaccinationOrderIds.has(order.id) && order.status !== "completed" && order.status !== "cancelled") {
         await releaseReservations(tx, { vaccinationOrderId: order.id });
         await tx.vaccinationOrder.update({
           where: { id: order.id },
@@ -333,7 +440,7 @@ export async function closeVisitForPatientExit(
     }
 
     for (const prescription of visit.prescriptions) {
-      if (prescription.status === "active" || prescription.status === "ongoing_treatment") {
+      if (!preservedPrescriptionIds.has(prescription.id) && (prescription.status === "active" || prescription.status === "ongoing_treatment")) {
         await tx.visitPrescription.update({
           where: { id: prescription.id },
           data: { status: "cancelled" },
@@ -348,13 +455,21 @@ export async function closeVisitForPatientExit(
       const cash = visitBillIsCash(visit, bill, lab, medication);
       const fullyPaid = isFullyPaid(bill);
       const lineCredits = bill.type === "pharmacy" && medication && cash
-        ? injectionCredits(bill, medication, fullyPaid)
+        ? injectionCredits(bill, medication, fullyPaid, preservedInjectionItems)
         : new Map<string, Prisma.Decimal>();
       let billHasPendingLines = false;
 
       for (const item of bill.items) {
         if (item.status !== "active") continue;
         const medicationItem = medication?.items.find((candidate) => candidate.id === item.sourceId);
+        if (
+          (bill.type === "pharmacy" && medicationItem && preservedInjectionItems.has(medicationItem.id)) ||
+          (bill.type === "vaccination" && visit.vaccinationOrders.some((order) =>
+            order.billId === bill.id && preservedVaccinationOrderIds.has(order.id),
+          ))
+        ) {
+          continue;
+        }
         const injectionRoot = medicationItem?.form.toLowerCase() === "injection";
         const injectionAccessory = medicationItem?.bundleForItemId
           ? medication?.items.find((candidate) => candidate.id === medicationItem.bundleForItemId && candidate.form.toLowerCase() === "injection")
@@ -364,11 +479,12 @@ export async function closeVisitForPatientExit(
         let eligibleForCredit = false;
 
         if (bill.type === "consultation") {
-          rendered = visit.status === "completed";
+          rendered = visit.status === "completed" || visit.clinicalNotes.length > 0;
           eligibleForCredit = !rendered;
         } else if (bill.type === "laboratory") {
-          rendered = Boolean(lab && ["in_progress", "completed"].includes(lab.status));
-          eligibleForCredit = Boolean(lab && lab.status === "authorized");
+          const labItem = lab?.items.find((candidate) => candidate.id === item.sourceId);
+          rendered = Boolean(labItem?.result || lab?.status === "completed");
+          eligibleForCredit = cash && !rendered;
         } else if (bill.type === "pharmacy" && medication && medicationItem) {
           const itemFulfilled = medicationItem.dispensedQuantity.gt(0);
           rendered = itemFulfilled || medicationItem.dosesAdministered > 0;
@@ -379,9 +495,8 @@ export async function closeVisitForPatientExit(
             eligibleForCredit = cash && lineCredits.has(item.id);
             canCreditDespiteRendered = eligibleForCredit;
           } else {
-            eligibleForCredit = cash &&
-              medicationItem.dispensedQuantity.isZero() &&
-              medication.status === "authorized";
+            eligibleForCredit = cash && medicationItem.dispensedQuantity.lt(medicationItem.quantity);
+            canCreditDespiteRendered = eligibleForCredit && rendered;
           }
         } else if (bill.type === "vaccination") {
           const vaccination = visit.vaccinationOrders.find((order) => order.billId === bill.id);
@@ -401,7 +516,9 @@ export async function closeVisitForPatientExit(
         }
 
         const credit = eligibleForCredit
-          ? lineCredits.get(item.id) ?? paidLineAmount(bill, item)
+          ? lineCredits.get(item.id) ?? (bill.type === "pharmacy" && medicationItem && !injectionRoot && !injectionAccessory
+            ? unfulfilledMedicationAmount(bill, item, medicationItem)
+            : paidLineAmount(bill, item))
           : new Prisma.Decimal(0);
         if (cash && credit.gt(0)) {
           creditByBillItem.set(item.id, money(credit));
@@ -411,7 +528,7 @@ export async function closeVisitForPatientExit(
             bill,
             item,
             amount: money(credit),
-            actorId: actor.id,
+            actorId: actor?.id ?? null,
             reason,
             exitedAt: exitAt,
             idempotencyKey: `patient-exit:${visit.id}:${item.id}`,
@@ -433,7 +550,7 @@ export async function closeVisitForPatientExit(
           data: {
             status: "cancelled",
             cancelledAt: exitAt,
-            cancelledById: actor.id,
+            cancelledById: actor?.id ?? null,
             cancellationReason: reason,
             cancellationKey: `${input.idempotencyKey}:${bill.id}`,
           },
@@ -449,6 +566,13 @@ export async function closeVisitForPatientExit(
         completedAt: renderedService ? exitAt : null,
         doctorReviewRequired: false,
         cancellationReason: renderedService ? null : reason,
+        ...(input.systemExpiry ? {
+          autoClosedReason: "prior-day outpatient auto-expiry",
+          autoClosedCreditedAmount: money([...creditByBillItem.values()].reduce(
+            (sum, amount) => sum.add(amount),
+            new Prisma.Decimal(0),
+          )),
+        } : {}),
         patientExitAt: exitAt,
         patientExitReason: reason,
         patientExitKey: input.idempotencyKey,
@@ -467,8 +591,8 @@ export async function closeVisitForPatientExit(
       new Prisma.Decimal(0),
     ));
     await writeAudit({
-      actorId: actor.id,
-      action: "clinical.patient_exit_closeout",
+      actorId: actor?.id ?? null,
+      action: input.systemExpiry ? "visit.auto_expired" : "clinical.patient_exit_closeout",
       entityType: "visit",
       entityId: visit.id,
       metadata: {
@@ -479,6 +603,8 @@ export async function closeVisitForPatientExit(
         creditedAmount: creditedAmount.toString(),
         creditedBillItemIds: [...creditByBillItem.keys()],
         itemsAffected: affectedBillItemIds,
+        autoExpiry: input.systemExpiry === true,
+        expiryCutoff: input.expiryCutoff?.toISOString() ?? null,
       },
     }, tx);
 

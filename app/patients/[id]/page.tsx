@@ -61,19 +61,22 @@ export default function PatientDetailsPage() {
   const patientId = params.id as string;
   const { toast } = useToast();
 
-  const patient = usePatientStore((state) =>
+  const [resolvedPatient, setResolvedPatient] = useState<Patient | null>(null);
+  const cachedPatient = usePatientStore((state) =>
     state.patients.find((item) => item.id === patientId),
   );
+  const patient = cachedPatient ?? resolvedPatient;
   const loadPatient = usePatientStore((state) => state.loadPatient);
+  const canonicalPatientId = patient?.id;
   const cachedPatientAppointments = useAppointmentStore(
-    (state) => state.patientAppointments[patientId],
+    (state) => state.patientAppointments[canonicalPatientId ?? patientId],
   );
   const formatCurrency = (amount: number) =>
     `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
   const allAppointments = useAppointmentStore((state) => state.appointments);
   const appointments =
     cachedPatientAppointments ??
-    allAppointments.filter((item) => item.patientId === patientId);
+    allAppointments.filter((item) => item.patientId === (canonicalPatientId ?? patientId));
   const loadAppointments = useAppointmentStore(
     (state) => state.loadPatientAppointments,
   );
@@ -112,6 +115,8 @@ export default function PatientDetailsPage() {
     "appointments",
   );
   const canCreateInvoice = hasFeatureRole(user?.role, "billing");
+  const canViewMedicalRecords = hasFeatureRole(user?.role, "patientMedicalRecords");
+  const canViewPayments = hasFeatureRole(user?.role, "patientBillingHistory");
 
   const updatePatient = usePatientStore((state) => state.updatePatient);
   const archivePatient = usePatientStore((state) => state.archivePatient);
@@ -119,50 +124,54 @@ export default function PatientDetailsPage() {
   useEffect(() => {
     let active = true;
     setLoadedPatientId(null);
+    setResolvedPatient(null);
     setInitialLoadError(null);
     setSelectedVisit(null);
     setVisitPage(1);
     setUpcomingAppointmentPage(1);
     setPastAppointmentPage(1);
     setBillingPage(1);
-    void Promise.allSettled([
-      loadPatient(patientId),
-      loadAppointments(patientId),
-    ]).then((results) => {
-      const failed = results.find((result) => result.status === "rejected");
-      const currentPatient = usePatientStore
-        .getState()
-        .patients.some((item) => item.id === patientId);
-      const currentAppointments = Object.prototype.hasOwnProperty.call(
-        useAppointmentStore.getState().patientAppointments,
-        patientId,
-      );
-      if (active) {
-        setInitialLoadError(
-          failed?.status === "rejected"
-            ? failed.reason instanceof Error
-              ? failed.reason.message
-              : "Unable to load patient records."
-            : !currentPatient || !currentAppointments
+    void loadPatient(patientId)
+      .then(async (loaded) => {
+        if (active) setResolvedPatient(loaded);
+        await loadAppointments(loaded.id);
+        if (active) {
+          const currentPatient = usePatientStore
+            .getState()
+            .patients.some((item) => item.id === loaded.id);
+          const currentAppointments = Object.prototype.hasOwnProperty.call(
+            useAppointmentStore.getState().patientAppointments,
+            loaded.id,
+          );
+          setInitialLoadError(
+            !currentPatient || !currentAppointments
               ? "Patient records did not finish loading. Please retry."
               : null,
-        );
-        setLoadedPatientId(patientId);
-      }
-    });
+          );
+          setLoadedPatientId(patientId);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setInitialLoadError(
+            error instanceof Error ? error.message : "Unable to load patient records.",
+          );
+          setLoadedPatientId(patientId);
+        }
+      });
     return () => {
       active = false;
     };
   }, [patientId, loadPatient, loadAppointments]);
 
   useEffect(() => {
-    if (activeTab === "payments") {
+    if (activeTab === "payments" && patient) {
       void Promise.all([
-        loadPatientBillingHistory(patientId),
-        loadAccount(patientId),
+        loadPatientBillingHistory(patient.id),
+        loadAccount(patient.id),
       ]).catch(() => undefined);
     }
-  }, [activeTab, patientId, loadPatientBillingHistory, loadAccount]);
+  }, [activeTab, patient, loadPatientBillingHistory, loadAccount]);
 
   const handleUpdatePatient = async (updatedPatient: Patient) => {
     try {
@@ -224,33 +233,31 @@ export default function PatientDetailsPage() {
             onClick={() => {
               setLoadedPatientId(null);
               setInitialLoadError(null);
-              void Promise.allSettled([
-                loadPatient(patientId, true),
-                loadAppointments(patientId, true),
-              ])
-                .then((results) => {
-                  const failed = results.find(
-                    (result) => result.status === "rejected",
-                  );
-                  if (failed?.status === "rejected")
-                    setInitialLoadError(
-                      failed.reason instanceof Error
-                        ? failed.reason.message
-                        : "Unable to load patient records.",
-                    );
-                  else if (
-                    !usePatientStore
-                      .getState()
-                      .patients.some((item) => item.id === patientId) ||
+              void loadPatient(patientId, true)
+                .then(async (loaded) => {
+                  setResolvedPatient(loaded);
+                  await loadAppointments(loaded.id, true);
+                  if (
+                    !usePatientStore.getState().patients.some(
+                      (item) => item.id === loaded.id,
+                    ) ||
                     !Object.prototype.hasOwnProperty.call(
                       useAppointmentStore.getState().patientAppointments,
-                      patientId,
+                      loaded.id,
                     )
-                  )
+                  ) {
                     setInitialLoadError(
                       "Patient records did not finish loading. Please retry.",
                     );
+                  }
                 })
+                .catch((error) =>
+                  setInitialLoadError(
+                    error instanceof Error
+                      ? error.message
+                      : "Unable to load patient records.",
+                  ),
+                )
                 .finally(() => setLoadedPatientId(patientId));
             }}
           >
@@ -324,7 +331,7 @@ export default function PatientDetailsPage() {
       billingPage * historyPageSize,
     ) ?? [];
   const accountTransactions =
-    account?.patientNumber === patientId ? account.transactions : [];
+    account?.patientNumber === patient?.id ? account.transactions : [];
 
   // Helper function to determine patient status from diagnosis
   const getPatientStatus = (visit: (typeof sortedVisits)[number]) => {
@@ -597,31 +604,35 @@ export default function PatientDetailsPage() {
                     <span className="font-medium">Last Visit:</span>{" "}
                     {patient.lastVisit}
                   </p>
-                  {patient.bloodGroup && (
-                    <p className="text-sm mb-1">
-                      <span className="font-medium">Blood Group:</span>{" "}
-                      {patient.bloodGroup}
-                    </p>
+                  {canViewMedicalRecords && (
+                    <>
+                      {patient.bloodGroup && (
+                        <p className="text-sm mb-1">
+                          <span className="font-medium">Blood Group:</span>{" "}
+                          {patient.bloodGroup}
+                        </p>
+                      )}
+                      <div className="text-sm mb-1">
+                        <span className="font-medium">Allergies:</span>{" "}
+                        {patient.allergies && patient.allergies.length > 0
+                          ? patient.allergies.join(", ")
+                          : "None recorded"}
+                      </div>
+                      <div className="text-sm">
+                        <span className="font-medium">Medical History:</span>
+                        {patient.medicalHistory &&
+                        patient.medicalHistory.length > 0 ? (
+                          <ul className="list-disc list-inside mt-1 ml-1">
+                            {patient.medicalHistory.map((item, index) => (
+                              <li key={index}>{item}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          " None recorded"
+                        )}
+                      </div>
+                    </>
                   )}
-                  <div className="text-sm mb-1">
-                    <span className="font-medium">Allergies:</span>{" "}
-                    {patient.allergies && patient.allergies.length > 0
-                      ? patient.allergies.join(", ")
-                      : "None recorded"}
-                  </div>
-                  <div className="text-sm">
-                    <span className="font-medium">Medical History:</span>
-                    {patient.medicalHistory &&
-                    patient.medicalHistory.length > 0 ? (
-                      <ul className="list-disc list-inside mt-1 ml-1">
-                        {patient.medicalHistory.map((item, index) => (
-                          <li key={index}>{item}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      " None recorded"
-                    )}
-                  </div>
 
                   {/* Next of Kin Information */}
                   {patient.nextOfKin && (
@@ -650,7 +661,7 @@ export default function PatientDetailsPage() {
                     </div>
                   )}
                 </div>
-                {patient.patientType === "cash" && (
+                {patient.patientType === "cash" && canViewPayments && (
                   <div>
                     <h3 className="text-sm font-medium text-muted-foreground mb-1">
                       Account Information
@@ -692,22 +703,26 @@ export default function PatientDetailsPage() {
                   Create Invoice
                 </Button>
               )}
-              <Button
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() => setActiveTab("visits")}
-              >
-                <FileText className="mr-2 h-4 w-4" />
-                View Medical Records
-              </Button>
-              <Button
-                variant="outline"
-                className="w-full justify-start"
-                onClick={() => setActiveTab("payments")}
-              >
-                <History className="mr-2 h-4 w-4" />
-                Payment History
-              </Button>
+              {canViewMedicalRecords && (
+                <Button
+                  variant="outline"
+                  className="w-full justify-start"
+                  onClick={() => setActiveTab("visits")}
+                >
+                  <FileText className="mr-2 h-4 w-4" />
+                  View Medical Records
+                </Button>
+              )}
+              {canViewPayments && (
+                <Button
+                  variant="outline"
+                  className="w-full justify-start"
+                  onClick={() => setActiveTab("payments")}
+                >
+                  <History className="mr-2 h-4 w-4" />
+                  Payment History
+                </Button>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -719,9 +734,11 @@ export default function PatientDetailsPage() {
         >
           <TabsList>
             <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="visits">Medical Records</TabsTrigger>
+            {canViewMedicalRecords && (
+              <TabsTrigger value="visits">Medical Records</TabsTrigger>
+            )}
             <TabsTrigger value="appointments">Appointments</TabsTrigger>
-            <TabsTrigger value="payments">Payments</TabsTrigger>
+            {canViewPayments && <TabsTrigger value="payments">Payments</TabsTrigger>}
           </TabsList>
 
           <TabsContent value="overview" className="space-y-4">
@@ -827,24 +844,26 @@ export default function PatientDetailsPage() {
                     )}
                   </div>
 
-                  <div>
-                    <h3 className="text-lg font-medium mb-2">
-                      Recent Payments
-                    </h3>
-                    <Button
-                      variant="link"
-                      className="h-auto p-0"
-                      onClick={() => setActiveTab("payments")}
-                    >
-                      View billing history
-                    </Button>
-                  </div>
+                  {canViewPayments && (
+                    <div>
+                      <h3 className="text-lg font-medium mb-2">
+                        Recent Payments
+                      </h3>
+                      <Button
+                        variant="link"
+                        className="h-auto p-0"
+                        onClick={() => setActiveTab("payments")}
+                      >
+                        View billing history
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </CardContent>
             </Card>
           </TabsContent>
 
-          <TabsContent value="visits" className="space-y-4">
+          {canViewMedicalRecords && <TabsContent value="visits" className="space-y-4">
             <Card>
               <CardHeader>
                 <CardTitle>Medical Records</CardTitle>
@@ -1330,7 +1349,7 @@ export default function PatientDetailsPage() {
                 )}
               </CardContent>
             </Card>
-          </TabsContent>
+          </TabsContent>}
 
           <TabsContent value="appointments" className="space-y-4">
             <Card>
@@ -1535,22 +1554,24 @@ export default function PatientDetailsPage() {
                     <p className="text-muted-foreground">
                       No appointments found for this patient
                     </p>
-                    <Button
-                      className="mt-4"
-                      onClick={() =>
-                        router.push(`/appointments?patientId=${patient.id}`)
-                      }
-                    >
-                      <Calendar className="mr-2 h-4 w-4" />
-                      Schedule Appointment
-                    </Button>
+                    {canScheduleAppointment && (
+                      <Button
+                        className="mt-4"
+                        onClick={() =>
+                          router.push(`/appointments?patientId=${patient.id}`)
+                        }
+                      >
+                        <Calendar className="mr-2 h-4 w-4" />
+                        Schedule Appointment
+                      </Button>
+                    )}
                   </div>
                 )}
               </CardContent>
             </Card>
           </TabsContent>
 
-          <TabsContent value="payments" className="space-y-4">
+          {canViewPayments && <TabsContent value="payments" className="space-y-4">
             <Card>
               <CardHeader>
                 <CardTitle>Payment History</CardTitle>
@@ -1559,14 +1580,17 @@ export default function PatientDetailsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {billingError && billingHistory?.patientNumber !== patientId ? (
+                {billingError && billingHistory?.patientNumber !== patient.id ? (
                   <div className="space-y-3 text-center">
                     <p className="text-destructive">
                       Unable to load billing history: {billingError}
                     </p>
                     <Button
                       onClick={() =>
-                        loadPatientBillingHistory(patientId, true).catch(
+                        Promise.all([
+                          loadPatientBillingHistory(patient.id, true),
+                          loadAccount(patient.id, true),
+                        ]).catch(
                           () => undefined,
                         )
                       }
@@ -1574,10 +1598,10 @@ export default function PatientDetailsPage() {
                       Retry
                     </Button>
                   </div>
-                ) : billingHistory?.patientNumber !== patientId &&
+                ) : billingHistory?.patientNumber !== patient.id &&
                   billingLoading ? (
                   <PageLoading label="Loading patient billing history..." />
-                ) : billingHistory?.patientNumber !== patientId ? (
+                ) : billingHistory?.patientNumber !== patient.id ? (
                   <div className="space-y-3 text-center text-muted-foreground">
                     <p>Billing history has not loaded.</p>
                   </div>
@@ -1683,7 +1707,7 @@ export default function PatientDetailsPage() {
                 )}
               </CardContent>
             </Card>
-          </TabsContent>
+          </TabsContent>}
         </Tabs>
       </div>
       {/* Patient Edit Modal */}

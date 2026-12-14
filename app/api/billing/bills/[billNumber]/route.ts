@@ -5,6 +5,7 @@ import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { billInclude, cancelBillInTransaction, toBillDto } from "@/lib/server/billing";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const commandSchema = z.object({
   action: z.literal("cancel"),
@@ -18,6 +19,7 @@ export async function GET(_request: Request, context: Context) {
   try {
     const user = await requireUser();
     assertFeatureRole(user, "billing");
+    scheduleStaleAppointmentAndVisitSweep();
     const { billNumber } = await context.params;
     const bill = await prisma.bill.findUnique({ where: { billNumber }, include: billInclude });
     if (!bill) throw new ApiError(404, "Bill not found.", "BILL_NOT_FOUND");

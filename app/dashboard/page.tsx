@@ -22,20 +22,19 @@ import {
   CreditCard,
   History,
   Loader2,
+  BedDouble as Bed,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/auth-context";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PageLoading } from "@/components/ui/page-loading";
-import CashPointDashboard from "../billing/CashPointDashboard";
 import { Toaster } from "@/components/ui/toaster";
 import { useAppointmentStore } from "@/lib/client/stores/appointment-store";
 import { useReportStore } from "@/lib/client/stores/report-store";
-import { DoctorDutyBanner } from "@/components/doctor-duty-banner";
 import { useToast } from "@/components/ui/use-toast";
-
-// Cash Point Dashboard Component
+import { useDashboardStore } from "@/lib/client/stores/dashboard-store";
+import { RoleDashboard } from "./RoleDashboard";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -53,23 +52,40 @@ export default function DashboardPage() {
   );
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
   const [isRetryingQueue, setIsRetryingQueue] = useState(false);
+  const [executiveMetrics, setExecutiveMetrics] = useState<
+    Array<{ label: string; value: string | number }>
+  >([]);
+  const [executiveMetricsLoading, setExecutiveMetricsLoading] = useState(false);
   const overview = useReportStore((state) => state.overview);
   const loadOverview = useReportStore((state) => state.loadOverview);
 
   useEffect(() => {
-    if (!user || !["super_admin", "manager", "records_officer", "hmo_admin"].includes(user.role)) return;
+    if (!user || !["super_admin", "manager"].includes(user.role)) return;
     let active = true;
+    setExecutiveMetricsLoading(true);
     const now = new Date();
     const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
       .toISOString()
       .slice(0, 10);
     const to = now.toISOString().slice(0, 10);
-    void loadOverview({ from, to }).catch((error) => { if (active) toast({ title: "Unable to load dashboard reports", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }); });
+    void Promise.all([
+      loadOverview({ from, to }),
+      useDashboardStore.getState().loadOperational(user.role),
+    ])
+      .then(([, data]) => {
+        if (active) setExecutiveMetrics(data.metrics);
+      })
+      .catch((error) => {
+        if (active) toast({ title: "Unable to load dashboard data", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" });
+      })
+      .finally(() => {
+        if (active) setExecutiveMetricsLoading(false);
+      });
     return () => { active = false; };
   }, [loadOverview, toast, user?.role]);
 
   useEffect(() => {
-    if (user?.role === "cash_point") return;
+    if (user?.role !== "manager" && user?.role !== "super_admin") return;
     let active = true;
     void loadAppointments()
       .then(() => {
@@ -98,32 +114,31 @@ export default function DashboardPage() {
     };
   }, [loadAppointments, toast, user?.role]);
 
-  const stats = [
-    {
-      title: "Total Patients",
-      value: overview?.operational.patients.toLocaleString() ?? "—",
-      icon: <Users className="h-4 w-4 text-muted-foreground" />,
-      color: "bg-blue-500",
-    },
-    {
-      title: "Appointments Today",
-      value: overview?.operational.appointments.toLocaleString() ?? "—",
-      icon: <Calendar className="h-4 w-4 text-muted-foreground" />,
-      color: "bg-green-500",
-    },
-    {
-      title: "Revenue (Monthly)",
-      value: overview ? `₦${overview.revenue.paid.toLocaleString()}` : "—",
-      icon: <DollarSign className="h-4 w-4 text-muted-foreground" />,
-      color: "bg-purple-500",
-    },
-    {
-      title: "Active Staff",
-      value: overview?.operational.staff.toLocaleString() ?? "—",
-      icon: <Activity className="h-4 w-4 text-muted-foreground" />,
-      color: "bg-orange-500",
-    },
+  const statIcons = [
+    <DollarSign key="revenue" className="h-4 w-4 text-muted-foreground" />,
+    <Users key="patients" className="h-4 w-4 text-muted-foreground" />,
+    <Bed key="beds" className="h-4 w-4 text-muted-foreground" />,
+    <Activity key="duty" className="h-4 w-4 text-muted-foreground" />,
+    <FileText key="hmo" className="h-4 w-4 text-muted-foreground" />,
   ];
+  const metricLabels = [
+    "Today's Revenue",
+    "Active Patients on Floor",
+    "Bed Occupancy",
+    "Doctors On Duty",
+    "Pending HMO Claims",
+  ];
+  const stats = (executiveMetrics.length
+    ? executiveMetrics
+    : metricLabels.map((label) => ({ label, value: "—" }))
+  ).map((metric, index) => ({
+    title: metric.label,
+    value: typeof metric.value === "number" && metric.label.includes("Revenue")
+      ? `₦${metric.value.toLocaleString("en-NG")}`
+      : metric.value,
+    icon: statIcons[index],
+    color: ["bg-green-500", "bg-blue-500", "bg-purple-500", "bg-orange-500", "bg-red-500"][index],
+  }));
 
   const triageWaiting = appointments.filter((appointment) =>
     appointment.visitStatus === "awaiting_vitals",
@@ -479,11 +494,10 @@ export default function DashboardPage() {
     }
   };
 
-  // If user is a cashier, show the specialized dashboard
-  if (user?.role === "cash_point") {
+  if (user?.role !== "manager" && user?.role !== "super_admin") {
     return (
       <MainLayout>
-        <CashPointDashboard />
+        <RoleDashboard />
       </MainLayout>
     );
   }
@@ -491,12 +505,10 @@ export default function DashboardPage() {
   return (
     <MainLayout>
       <div className="flex-1 space-y-4 p-4 md:p-8 pt-6">
-        {user?.role === "doctor" && <DoctorDutyBanner />}
         <div className="flex items-center justify-between">
           <h2 className="text-3xl font-bold tracking-tight">Dashboard</h2>
           <div className="flex items-center space-x-2">
-            {(user?.role === "registration" ||
-              user?.role === "super_admin" ||
+            {(user?.role === "super_admin" ||
               user?.role === "manager") && (
               <Button onClick={() => router.push("/patients/register")}>
                 Register New Patient
@@ -530,7 +542,11 @@ export default function DashboardPage() {
                       </div>
                     </CardHeader>
                     <CardContent>
-                      <div className="text-2xl font-bold">{stat.value}</div>
+                      {executiveMetricsLoading ? (
+                        <div className="h-8 w-28 animate-pulse rounded bg-muted" />
+                      ) : (
+                        <div className="text-2xl font-bold">{stat.value}</div>
+                      )}
                     </CardContent>
                   </Card>
                 ))}
@@ -556,7 +572,7 @@ export default function DashboardPage() {
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-7">
               <Card className="col-span-4">
                 <CardHeader>
-                  <CardTitle>Today's Patient Queue</CardTitle>
+                  <CardTitle>Hospital-Wide Live Queue</CardTitle>
                   <CardDescription>
                     Patients currently in the system
                   </CardDescription>

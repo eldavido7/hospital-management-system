@@ -1052,15 +1052,25 @@ export async function createDepositInTransaction(
 }
 
 export async function getPatientAccount(patientNumber: string) {
-  const account = await prisma.patientAccount.findFirst({
-    where: { patient: { patientNumber, archivedAt: null } },
-    include: { patient: { select: { patientNumber: true, firstName: true, lastName: true } } },
+  const patient = await prisma.patient.findFirst({
+    where: { OR: [{ id: patientNumber }, { patientNumber }] },
+    select: { id: true, patientNumber: true, firstName: true, lastName: true },
   });
-  return account ? {
-    patientNumber: account.patient.patientNumber,
-    patientName: `${account.patient.firstName} ${account.patient.lastName}`.trim(),
-    balance: Number(account.balance),
-    transactions: await prisma.patientAccountTransaction.findMany({
+  if (!patient) throw new ApiError(404, "Patient not found.", "PATIENT_NOT_FOUND");
+  const [account, bills] = await Promise.all([
+    prisma.patientAccount.findUnique({
+      where: { patientId: patient.id },
+      select: { id: true, balance: true },
+    }),
+    prisma.bill.findMany({
+      where: { patientId: patient.id },
+      include: billInclude,
+      orderBy: { createdAt: "desc" },
+      take: 100,
+    }),
+  ]);
+  const transactions = account
+    ? await prisma.patientAccountTransaction.findMany({
       where: { accountId: account.id },
       orderBy: { createdAt: "desc" },
       take: 100,
@@ -1074,6 +1084,14 @@ export async function getPatientAccount(patientNumber: string) {
       reason: row.reason,
       actor: row.actor?.name,
       createdAt: row.createdAt.toISOString(),
-    }))),
-  } : { patientNumber, patientName: "", balance: 0, transactions: [] };
+    })))
+    : [];
+  return {
+    patientId: patient.id,
+    patientNumber: patient.patientNumber,
+    patientName: `${patient.firstName} ${patient.lastName}`.trim(),
+    balance: Number(account?.balance ?? 0),
+    transactions,
+    bills: bills.map((bill) => toBillDto(bill)),
+  };
 }

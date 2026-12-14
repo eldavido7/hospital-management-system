@@ -1,6 +1,7 @@
 import "server-only";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
+import { hasFeatureRole } from "@/lib/client/permissions";
 import { clinicalVisitInclude, toClinicalVisitDto } from "@/lib/server/clinical";
 import { getPatientCareStatus } from "@/lib/server/patient-care-status";
 
@@ -168,6 +169,25 @@ export function toPatientDto(patient: Prisma.PatientGetPayload<{ include: typeof
   };
 }
 
+export function toPatientDtoForUser(
+  patient: Prisma.PatientGetPayload<{ include: typeof patientInclude }>,
+  actor: AuthenticatedUser,
+) {
+  const dto = toPatientDto(patient);
+  const visible = hasFeatureRole(actor.role, "patientMedicalRecords")
+    ? dto
+    : {
+        ...dto,
+        medicalHistory: undefined,
+        allergies: undefined,
+        bloodGroup: undefined,
+        visits: undefined,
+      };
+  if (hasFeatureRole(actor.role, "patientBillingHistory")) return visible;
+  const { balance: _balance, accountBalance: _accountBalance, ...withoutBilling } = visible;
+  return withoutBilling;
+}
+
 export function toPatientClinicalDto(
   patient: Prisma.PatientGetPayload<{ include: typeof patientClinicalInclude }>,
   actor: AuthenticatedUser,
@@ -249,7 +269,7 @@ export function toPatientClinicalDto(
         prescriptionWaitingForPharmacy,
       };
     });
-  return { ...toPatientDto(patient), visits };
+  return { ...toPatientDtoForUser(patient, actor), visits };
 }
 
 export const patientInclude = {

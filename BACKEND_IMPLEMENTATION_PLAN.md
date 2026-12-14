@@ -10,6 +10,13 @@
 - **Legacy cutover:** Legacy `lib/data` store, fixture, dummy inpatient, medicine, consumable, vaccine, lab, patient, and staff modules have been removed.
 - **Demo seed:** Demo accounts, records, inventory, and catalogs exist only in explicit seed scripts. They are not runtime fallbacks or UI state.
 
+## Frontend State & Caching Standard
+
+1. **Fetch Once on Mount:** Every daily department workbench (`/laboratory`, `/pharmacy`, `/injection-room`, `/doctor/queue`, `/vitals`, `/hmo`, `/appointments`, `/dashboard`) fetches its active daily dataset once on initial mount using a Zustand `hasLoaded` guard. UI tab, status, payer, search, and page changes must not trigger API requests.
+2. **Derive Tabs, Counts, Filters & Pagination From State:** Compute tab counts, status/payer filters, local search, and five-item pagination client-side with `useMemo` from the cached Zustand dataset. Switching views must be instantaneous with no network latency, and badge counts must match the displayed dataset.
+3. **Targeted Mutation Sync:** Re-fetch or invalidate `hasLoaded` only after a create/update mutation or an explicit Refresh action. Invalidate receiving department stores when a workflow handoff changes their data.
+4. **Why This Matters:** Avoid 2–5 second Neon PostgreSQL cold/warm round-trip stalls on every UI click, reduce redundant database load, keep badge counts consistent with list contents, and preserve responsive behavior across hospital roles. Large historical archives may remain server-paginated.
+
 ## Architecture completion
 
 ### Phase 0 - Workflow contract
@@ -145,7 +152,7 @@ The following items track corrections raised during end-to-end use. They do not 
 - Fixed the pagination-controls effect so callback identity changes from parent renders cannot retrigger corrective state updates indefinitely.
 - Hardened pagination against non-finite page, page-size, or item-count values; the rendered page is clamped immediately and corrective state updates settle at a finite valid page. The Doctor Queue refresh issue was then traced to session restoration invalidating in-flight store loads (see below); live browser verification remains outstanding.
 - Fixed a refresh-time cache race: initial session restoration no longer clears user-scoped stores on the normal `null` to authenticated-user transition. This had invalidated page requests started during hydration, allowing API calls to return 200 while their results were discarded. Existing caches are still cleared when an already authenticated identity changes.
-- The Laboratory page now loads all requests visible to the signed-in role in server-sized batches when opened, then applies status/search filtering and 5-item pagination locally. Returning to “All requests” uses the existing in-memory request set; cache hits in the laboratory store also publish cached results into visible state.
+- The Laboratory Active Bench fetches the complete role-visible set of today's requests once into Zustand, then derives status tabs, counts, payer/search filters, and five-item pagination locally. The Laboratory History archive remains server-paginated for larger date ranges.
 - Clarified Laboratory badges: the request-level badge shows workflow progress (for example, “In progress”). Per-test authorization badges are shown only for HMO requests; cash requests do not show HMO authorization details.
 - Laboratory mutation buttons now show an action-specific spinner while disabled during submission. Finalized-result corrections offer an overall-result target only when a value exists; parameter results remain correctable with a required reason.
 - Categorical results use constrained choices on both initial entry and audited corrections: HIV/hepatitis screening uses “Non-reactive” or “Reactive,” and malaria parasite/pregnancy tests use “Negative” or “Positive.” Supported categorical reference ranges use their corresponding finite options. The API validates and stores the canonical choice; notes remain separate, with malaria microscopy notes prompting for species/density when identified. Variable-result tests such as Widal titres and cultures remain free text.

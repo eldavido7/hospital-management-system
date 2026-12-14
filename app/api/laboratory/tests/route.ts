@@ -4,6 +4,7 @@ import { handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { listLabCatalog, saveLabCatalogTest } from "@/lib/server/laboratory";
 import { assertFeatureRole } from "@/lib/server/permissions";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const testSchema = z.object({
   name: z.string().trim().min(1).max(200),
@@ -23,6 +24,7 @@ export async function GET() {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "labWorkflow");
+    scheduleStaleAppointmentAndVisitSweep();
     return NextResponse.json({ tests: await listLabCatalog() });
   } catch (error) {
     return handleApiError(error);

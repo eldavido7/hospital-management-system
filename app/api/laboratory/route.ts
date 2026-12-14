@@ -2,8 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
-import { createLabRequest, listLabRequests } from "@/lib/server/laboratory";
+import {
+  createLabRequest,
+  listLabRequests,
+  parseLabRequestsQuery,
+} from "@/lib/server/laboratory";
 import { assertFeatureRole } from "@/lib/server/permissions";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const requestSchema = z.object({
   patientId: z.string().trim().min(1),
@@ -14,30 +19,13 @@ const requestSchema = z.object({
   idempotencyKey: z.uuid(),
 });
 
-const labStatusSchema = z.enum([
-  "awaiting_payment",
-  "awaiting_authorization",
-  "authorization_denied",
-  "authorized",
-  "in_progress",
-  "completed",
-  "cancelled",
-]);
-
 export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     assertFeatureRole(actor, "labWorkflow");
-    const url = new URL(request.url);
-    const statusValue = url.searchParams.get("status");
-    const search = url.searchParams.get("search")?.trim() ?? "";
-    const page = Number(url.searchParams.get("page") ?? 1);
-    const pageSize = Number(url.searchParams.get("pageSize") ?? 50);
-    const status = statusValue ? labStatusSchema.parse(statusValue) : undefined;
-    if (!Number.isInteger(page) || page < 1 || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
-      return NextResponse.json({ error: "Invalid page parameters.", code: "INVALID_PAGINATION" }, { status: 400 });
-    }
-    return NextResponse.json(await listLabRequests(actor, { status, search, page, pageSize }));
+    scheduleStaleAppointmentAndVisitSweep();
+    const query = parseLabRequestsQuery(new URL(request.url).searchParams);
+    return NextResponse.json(await listLabRequests(actor, query));
   } catch (error) {
     return handleApiError(error);
   }

@@ -27,13 +27,15 @@ export type LabRequestDto = {
   patientType: "cash" | "hmo";
   hmoProvider?: string;
   visitId?: string;
+  routingTarget?: string;
   admissionNumber?: string;
   admissionWard?: string;
   admissionBed?: string;
-  doctorId?: string;
+  doctorId?: string | null;
   doctorName: string;
   requestedBy: string;
   date: string;
+  createdAt: string;
   status:
     | "awaiting_payment"
     | "awaiting_authorization"
@@ -108,9 +110,38 @@ export type LabRequestDto = {
   }[];
 };
 
+export type LabRequestFilters = {
+  scope?: "today" | "history";
+  status?:
+    | "all"
+    | "paid_ready"
+    | "awaiting_payment"
+    | "hmo_pending"
+    | "awaiting_authorization"
+    | "authorization_denied"
+    | "authorized"
+    | "in_progress"
+    | "completed"
+    | "cancelled";
+  payer?: "all" | "cash" | "hmo";
+  search?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  page?: number;
+  pageSize?: number;
+};
+
 export type LabRequestPage = {
   requests: LabRequestDto[];
   page: number;
   pageSize: number;
   total: number;
+  counts: {
+    all: number;
+    paid_ready: number;
+    in_progress: number;
+    awaiting_payment: number;
+    completed: number;
+    cancelled: number;
+  };
 };

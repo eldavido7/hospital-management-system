@@ -4,6 +4,7 @@ import { handleApiError, readJson } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { listVaccinationOrders, scheduleVaccination } from "@/lib/server/vaccinations";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const scheduleSchema = z.object({
   patientNumber: z.string().trim().min(1).max(100),
@@ -21,6 +22,7 @@ export async function GET(request: Request) {
     if (actor.role === "hmo_desk") assertFeatureRole(actor, "hmoDesk");
     else if (actor.role === "vitals") assertFeatureRole(actor, "vaccinationReview");
     else assertFeatureRole(actor, "vaccinations");
+    scheduleStaleAppointmentAndVisitSweep();
     const rawStatus = new URL(request.url).searchParams.get("status");
     const status = actor.role === "registration" ? "scheduled" as const : rawStatus
       ? z.enum(["scheduled", "awaiting_review", "awaiting_payment", "awaiting_authorization", "authorized", "in_progress", "deferred", "completed"]).parse(rawStatus)

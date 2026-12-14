@@ -5,11 +5,13 @@ import { requireUser } from "@/lib/server/auth";
 import { assertFeatureRole } from "@/lib/server/permissions";
 import { ApiError, handleApiError, readJson } from "@/lib/server/api";
 import { writeAudit } from "@/lib/server/audit";
+import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 const completionSchema = z.object({ visitNumber: z.string().min(1), notes: z.string().trim().min(1).max(3000), consumables: z.string().trim().max(2000).optional() });
 export async function GET() {
   try {
     const actor = await requireUser(); assertFeatureRole(actor, "injectionRoom");
+    scheduleStaleAppointmentAndVisitSweep();
     const visits = await prisma.visit.findMany({ where: { routingTarget: "nursing", type: "post_op_dressing", status: { in: ["awaiting_vitals", "in_progress"] } }, include: { patient: { select: { patientNumber: true, firstName: true, lastName: true } }, appointment: { select: { appointmentNumber: true } } }, orderBy: { checkedInAt: "asc" } });
     return NextResponse.json({ visits: visits.map(visit => ({ visitNumber: visit.visitNumber, patientNumber: visit.patient.patientNumber, patientName: `${visit.patient.firstName} ${visit.patient.lastName}`.trim(), notes: visit.notes ?? "", appointmentNumber: visit.appointment?.appointmentNumber })) });
   } catch (error) { return handleApiError(error); }

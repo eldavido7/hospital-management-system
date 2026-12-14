@@ -2,14 +2,18 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/server/prisma";
 import { handleApiError } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
-import { assertFeatureRole } from "@/lib/server/permissions";
 import { appointmentInclude, hospitalLocalDate, parseHospitalDateTime, toAppointmentDto } from "@/lib/server/appointments";
 import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expiry";
 
 export async function GET() {
   try {
     const user = await requireUser();
-    assertFeatureRole(user, "dashboard");
+    if (user.role !== "manager" && user.role !== "super_admin") {
+      return NextResponse.json(
+        { error: "The hospital-wide queue is restricted to managers and super admins.", code: "FORBIDDEN" },
+        { status: 403 },
+      );
+    }
     scheduleStaleAppointmentAndVisitSweep();
     const settings = await prisma.hospitalSettings.findUnique({ where: { id: "default" }, select: { timezone: true } });
     const timezone = settings?.timezone || "Africa/Lagos";
