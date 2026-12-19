@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
 import { useHmoStore } from "@/lib/client/stores/hmo-store";
+import type { LabRequestDto } from "@/lib/client/types/laboratory";
 
 export default function HMOPage() {
   const { toast } = useToast();
@@ -29,7 +30,13 @@ export default function HMOPage() {
   const debouncedSearch = useDebouncedSearch(search);
   const [visitReasons, setVisitReasons] = useState<Record<string, string>>({});
   const [labReasons, setLabReasons] = useState<Record<string, string>>({});
+  const [labAuthorizationCodes, setLabAuthorizationCodes] = useState<Record<string, string>>({});
   const [selectedItems, setSelectedItems] = useState<Record<string, string[]>>({});
+  const [coverageModes, setCoverageModes] = useState<Record<string, "full" | "percentage" | "fixed" | "itemized">>({});
+  const [coveragePercentages, setCoveragePercentages] = useState<Record<string, string>>({});
+  const [coverageFixedAmounts, setCoverageFixedAmounts] = useState<Record<string, string>>({});
+  const [itemCoverageModes, setItemCoverageModes] = useState<Record<string, "full" | "percentage" | "fixed" | "excluded">>({});
+  const [itemCoverageValues, setItemCoverageValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [visitPage, setVisitPage] = useState(1);
   const [labPage, setLabPage] = useState(1);
@@ -79,13 +86,43 @@ export default function HMOPage() {
       .filter((test) => test.authorizationStatus === "pending")
       .map((test) => test.id) ?? []);
     const reason = labReasons[requestNumber]?.trim() ?? "";
+    const authorizationCode = labAuthorizationCodes[requestNumber]?.trim() ?? "";
+    const coverageMode = coverageModes[requestNumber] ?? "full";
+    const itemCoverage = coverageMode === "itemized"
+      ? request?.tests.filter((test) => itemIds.includes(test.id)).map((test) => {
+          const itemKey = `${requestNumber}:${test.id}`;
+          const mode = itemCoverageModes[itemKey] ?? "full";
+          const value = Number(itemCoverageValues[itemKey] ?? "");
+          return {
+            itemId: test.id,
+            mode,
+            ...(mode === "percentage" ? { percentage: value } : {}),
+            ...(mode === "fixed" ? { fixedAmount: value } : {}),
+            note: reason,
+          };
+        })
+      : undefined;
     if (!itemIds.length || !reason) {
       toast({ title: "Tests and reason required", description: "Select at least one pending test and enter an authorization note.", variant: "destructive" });
       return;
     }
+    if (decision === "approve" && labSplitPreview(requestNumber, request?.tests ?? []).covered > 0 && !authorizationCode) {
+      toast({ title: "Authorization code required", description: "Enter the HMO authorization code for covered tests.", variant: "destructive" });
+      return;
+    }
     setSubmitting(requestNumber);
     try {
-      await decideLabItems({ requestNumber, decision, reason, itemIds });
+      await decideLabItems({
+        requestNumber,
+        decision,
+        reason,
+        itemIds,
+        coverageMode,
+        percentage: coverageMode === "percentage" ? Number(coveragePercentages[requestNumber] ?? "100") : undefined,
+        fixedAmount: coverageMode === "fixed" ? Number(coverageFixedAmounts[requestNumber] ?? "0") : undefined,
+        authorizationCode,
+        itemCoverage,
+      });
       toast({ title: decision === "approve" ? "Tests authorized" : "Tests denied", description: "The laboratory and doctor queues were updated." });
       setLabReasons((current) => ({ ...current, [requestNumber]: "" }));
       setSelectedItems((current) => ({ ...current, [requestNumber]: [] }));
@@ -94,6 +131,38 @@ export default function HMOPage() {
     } finally {
       setSubmitting(null);
     }
+  }
+
+  function labSplitPreview(requestNumber: string, tests: LabRequestDto["tests"]) {
+    const selected = new Set(selectedItems[requestNumber] ?? tests.filter((test) => test.authorizationStatus === "pending").map((test) => test.id));
+    const gross = tests.filter((test) => selected.has(test.id)).reduce((sum, test) => sum + test.price, 0);
+    const mode = coverageModes[requestNumber] ?? "full";
+    if (mode === "full") return { covered: gross, patient: 0 };
+    if (mode === "percentage") {
+      const covered = Math.round(gross * Math.max(0, Math.min(100, Number(coveragePercentages[requestNumber] ?? "100")))) / 100;
+      return { covered, patient: gross - covered };
+    }
+    if (mode === "fixed") {
+      const covered = Math.max(0, Math.min(gross, Number(coverageFixedAmounts[requestNumber] ?? 0)));
+      return { covered, patient: gross - covered };
+    }
+    const splits = tests.filter((test) => selected.has(test.id)).map((test) => {
+      const key = `${requestNumber}:${test.id}`;
+      const itemMode = itemCoverageModes[key] ?? "full";
+      const value = Number(itemCoverageValues[key] ?? 0);
+      const covered = itemMode === "full"
+        ? test.price
+        : itemMode === "excluded"
+          ? 0
+          : itemMode === "percentage"
+            ? Math.round(test.price * Math.max(0, Math.min(100, value))) / 100
+            : Math.max(0, Math.min(test.price, value));
+      return { covered, patient: test.price - covered };
+    });
+    return {
+      covered: splits.reduce((sum, line) => sum + line.covered, 0),
+      patient: splits.reduce((sum, line) => sum + line.patient, 0),
+    };
   }
 
   return (
@@ -181,7 +250,7 @@ export default function HMOPage() {
                     </div>
                     <div className="space-y-2">
                       {pendingTests.map((test) => (
-                        <label key={test.id} className="flex items-start gap-2 rounded border p-2 text-sm">
+                            <label key={test.id} className="flex items-start gap-2 rounded border p-2 text-sm">
                           <Checkbox disabled={submitting === request.id} checked={chosen.includes(test.id)} onCheckedChange={(checked) => setSelectedItems((current) => {
                             const currentIds = current[request.id] ?? pendingTests.map((item) => item.id);
                             return {
@@ -191,11 +260,27 @@ export default function HMOPage() {
                                 : currentIds.filter((id) => id !== test.id),
                             };
                           })} />
-                          <span>{test.name} · ₦{test.price.toLocaleString()}</span>
+                          <span className="flex-1">{test.name} · ₦{test.price.toLocaleString()}</span>
+                          {coverageModes[request.id] === "itemized" && <span className="flex gap-2">
+                            <select className="rounded border bg-background p-1" disabled={submitting === request.id} value={itemCoverageModes[`${request.id}:${test.id}`] ?? "full"} onChange={(event) => setItemCoverageModes((current) => ({ ...current, [`${request.id}:${test.id}`]: event.target.value as "full" | "percentage" | "fixed" | "excluded" }))}>
+                              <option value="full">Approve 100%</option><option value="percentage">Partial %</option><option value="fixed">Partial ₦</option><option value="excluded">Uncovered</option>
+                            </select>
+                            {["percentage", "fixed"].includes(itemCoverageModes[`${request.id}:${test.id}`] ?? "") && <Input className="w-24" type="number" min="0" step="0.01" max={itemCoverageModes[`${request.id}:${test.id}`] === "percentage" ? 100 : test.price} value={itemCoverageValues[`${request.id}:${test.id}`] ?? ""} onChange={(event) => setItemCoverageValues((current) => ({ ...current, [`${request.id}:${test.id}`]: event.target.value }))} />}
+                          </span>}
                         </label>
                       ))}
                     </div>
+                    <div className="grid gap-3 md:grid-cols-3">
+                      <Label>Coverage mode<select className="mt-1 w-full rounded border bg-background p-2" disabled={submitting === request.id} value={coverageModes[request.id] ?? "full"} onChange={(event) => setCoverageModes((current) => ({ ...current, [request.id]: event.target.value as "full" | "percentage" | "fixed" | "itemized" }))}>
+                        <option value="full">Full 100%</option><option value="percentage">Percentage split</option><option value="fixed">Fixed amount cap</option><option value="itemized">Item-by-item</option>
+                      </select></Label>
+                      {coverageModes[request.id] === "percentage" && <Label>HMO coverage %<Input type="number" min="0" max="100" step="0.01" value={coveragePercentages[request.id] ?? "100"} onChange={(event) => setCoveragePercentages((current) => ({ ...current, [request.id]: event.target.value }))} /></Label>}
+                      {coverageModes[request.id] === "fixed" && <Label>Coverage cap (₦)<Input type="number" min="0" max={pendingTests.filter((test) => chosen.includes(test.id)).reduce((sum, test) => sum + test.price, 0)} step="0.01" value={coverageFixedAmounts[request.id] ?? ""} onChange={(event) => setCoverageFixedAmounts((current) => ({ ...current, [request.id]: event.target.value }))} /></Label>}
+                      <p className="self-end text-sm">HMO covered ₦{labSplitPreview(request.id, pendingTests).covered.toLocaleString()} · Patient pays ₦{labSplitPreview(request.id, pendingTests).patient.toLocaleString()} · Already paid ₦0</p>
+                    </div>
                     <div className="space-y-2">
+                      <Label htmlFor={`lab-auth-code-${request.id}`}>HMO authorization code {labSplitPreview(request.id, pendingTests).covered > 0 ? "*" : ""}</Label>
+                      <Input id={`lab-auth-code-${request.id}`} disabled={submitting === request.id} value={labAuthorizationCodes[request.id] ?? ""} onChange={(event) => setLabAuthorizationCodes((current) => ({ ...current, [request.id]: event.target.value }))} />
                       <Label htmlFor={`lab-reason-${request.id}`}>Decision notes *</Label>
                       <Textarea id={`lab-reason-${request.id}`} disabled={submitting === request.id} value={labReasons[request.id] ?? ""} onChange={(event) => setLabReasons((current) => ({ ...current, [request.id]: event.target.value }))} />
                     </div>

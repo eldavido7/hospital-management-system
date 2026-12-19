@@ -33,7 +33,7 @@ type SeedStaff = {
   id: string;
   name: string;
   username: string;
-  role: "super_admin" | "manager" | "registration" | "cash_point" | "vitals" | "doctor" | "injection_room" | "lab" | "pharmacist" | "hmo_desk" | "hmo_admin" | "records_officer";
+  role: "super_admin" | "manager" | "registration" | "cash_point" | "nurse" | "doctor" | "lab" | "pharmacist" | "hmo_desk" | "hmo_admin" | "records_officer";
   email: string;
   phone?: string;
   department: string;
@@ -48,10 +48,9 @@ const seedStaff: SeedStaff[] = [
   { id: "STAFF-004", name: "Dr. Johnson", username: "drjohnson", role: "doctor", email: "johnson@hospital.com", phone: "08023456789", department: "Pediatrics", status: "active", joinDate: "2020-03-15" },
   { id: "STAFF-005", name: "Dr. Adeyemi", username: "dradeyemi", role: "doctor", email: "adeyemi@hospital.com", phone: "08034567890", department: "Cardiology", status: "inactive", joinDate: "2020-04-10" },
   { id: "STAFF-006", name: "Dr. Okonkwo", username: "drokonkwo", role: "doctor", email: "okonkwo@hospital.com", phone: "08045678901", department: "Obstetrics & Gynecology", status: "on_leave", joinDate: "2020-05-20" },
-  { id: "STAFF-007", name: "Nurse Johnson", username: "nurse", role: "vitals", email: "nurse@hospital.com", phone: "08056789012", department: "Nursing", status: "active", joinDate: "2020-06-15" },
+  { id: "STAFF-007", name: "Nurse Johnson", username: "nurse", role: "nurse", email: "nurse@hospital.com", phone: "08056789012", department: "Nursing", status: "active", joinDate: "2020-06-15" },
   { id: "STAFF-008", name: "Jane Doe", username: "reception", role: "registration", email: "reception@hospital.com", phone: "08067890123", department: "Front Desk", status: "active", joinDate: "2020-07-01" },
   { id: "STAFF-009", name: "Cash Point User", username: "cashier", role: "cash_point", email: "cashier@hospital.com", phone: "08078901234", department: "Finance", status: "active", joinDate: "2020-08-10" },
-  { id: "STAFF-010", name: "Injection Room User", username: "injection", role: "injection_room", email: "injection@hospital.com", phone: "08089012345", department: "Nursing", status: "active", joinDate: "2020-09-15" },
   { id: "STAFF-011", name: "Lab Technician", username: "lab", role: "lab", email: "lab@hospital.com", phone: "08090123456", department: "Laboratory", status: "active", joinDate: "2020-10-01" },
   { id: "STAFF-012", name: "Pharmacist User", username: "pharmacy", role: "pharmacist", email: "pharmacy@hospital.com", phone: "08001234567", department: "Pharmacy", status: "active", joinDate: "2020-11-15" },
   { id: "STAFF-013", name: "HMO Desk User", username: "hmodesk", role: "hmo_desk", email: "hmodesk@hospital.com", phone: "08012345678", department: "HMO", status: "active", joinDate: "2020-12-01" },
@@ -65,9 +64,8 @@ const requiredDemoRoles = [
   "manager",
   "registration",
   "cash_point",
-  "vitals",
+  "nurse",
   "doctor",
-  "injection_room",
   "lab",
   "pharmacist",
   "hmo_desk",
@@ -1756,7 +1754,7 @@ async function seedInpatientRecords(staffByUsername: Map<string, { id: string; u
   await prisma.bed.update({ where: { id: privateBed.id }, data: { status: "occupied" } });
   await prisma.admission.update({ where: { id: hmoActive.admission.id }, data: { bedId: privateBed.id } });
   await prisma.wardNote.create({
-    data: { admissionId: hmoActive.admission.id, category: "NURSING_NIGHT", note: "SpO2 stable; nebulisation completed.", authorId: nurse.id, authorRole: "vitals" },
+    data: { admissionId: hmoActive.admission.id, category: "NURSING_NIGHT", note: "SpO2 stable; nebulisation completed.", authorId: nurse.id, authorRole: "nurse" },
   });
   await createTreatment({
     admissionId: hmoActive.admission.id,
@@ -1865,7 +1863,7 @@ async function seed() {
   await seedInventoryAndWards();
   await seedInpatientRecords(staffByUsername);
   console.info(`Demo login: ${DEMO_ADMIN_USERNAME} / ${DEMO_PASSWORD}`);
-  console.info("Role test accounts: super_admin=admin, manager=manager, registration=reception, cash_point=cashier, vitals=nurse, doctor=doctor, injection_room=injection, lab=lab, pharmacist=pharmacy, hmo_desk=hmodesk, hmo_admin=hmoadmin, records_officer=records.");
+  console.info("Role test accounts: super_admin=admin, manager=manager, registration=reception, cash_point=cashier, nurse=nurse, doctor=doctor, lab=lab, pharmacist=pharmacy, hmo_desk=hmodesk, hmo_admin=hmoadmin, records_officer=records.");
   console.info("All seeded staff usernames use the same demo password.");
 }
 

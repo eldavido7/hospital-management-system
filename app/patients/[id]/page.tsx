@@ -1684,6 +1684,12 @@ export default function PatientDetailsPage() {
                                   Cancellation: {bill.cancellationReason}
                                 </p>
                               )}
+                              {bill.hmoCoverageMode && (
+                                <div className="mt-1 text-sm text-muted-foreground">
+                                  <p>HMO covered: {formatCurrency(bill.hmoCoveredAmount)}{bill.hmoAuthorizationCode ? ` · Auth #${bill.hmoAuthorizationCode}` : ""}</p>
+                                  <p>Patient share: {formatCurrency(bill.patientShareAmount)} · Paid: {formatCurrency(bill.paidAmount)} · Balance due: {formatCurrency(bill.balanceDue)}</p>
+                                </div>
+                              )}
                             </div>
                             <div className="text-right">
                               <Badge variant="outline" className="capitalize">

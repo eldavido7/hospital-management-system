@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { Prisma } from "@/lib/generated/prisma/client";
 import { handleApiError } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
 import { prisma } from "@/lib/server/prisma";
@@ -32,6 +33,167 @@ export async function GET() {
     const tomorrow = nextLocalDate(today);
     const from = parseHospitalDateTime(today, "12:00 AM", timezone);
     const to = parseHospitalDateTime(tomorrow, "12:00 AM", timezone);
+
+    if (actor.role === "nurse") {
+      const medicationWhere: Prisma.MedicationOrderWhereInput = {
+        status: { in: ["authorized", "in_progress", "partially_fulfilled"] },
+        OR: [
+          { admission: { is: { status: { in: ["admitted", "discharge_initiated"] } } } },
+          {
+            admissionId: null,
+            items: { some: { form: { contains: "injection", mode: "insensitive" } } },
+          },
+        ],
+      };
+      const [vitalsVisits, medicationOrders, dressings, admissions, vaccinations] = await Promise.all([
+        prisma.visit.findMany({
+          where: { status: "awaiting_vitals" },
+          include: { patient: { select: { patientNumber: true, firstName: true, lastName: true } } },
+          orderBy: { checkedInAt: "asc" },
+          take: 20,
+        }),
+        prisma.medicationOrder.findMany({
+          where: medicationWhere,
+          include: {
+            patient: { select: { patientNumber: true, firstName: true, lastName: true } },
+            admission: { select: { id: true, admissionNumber: true, status: true } },
+            items: {
+              select: {
+                id: true,
+                nameSnapshot: true,
+                form: true,
+                quantity: true,
+                dispensedQuantity: true,
+                dosesOrdered: true,
+                dosesPaid: true,
+                dosesAuthorized: true,
+                dosesAdministered: true,
+              },
+            },
+          },
+          orderBy: { createdAt: "asc" },
+          take: 50,
+        }),
+        prisma.visit.findMany({
+          where: {
+            routingTarget: "nursing",
+            type: "post_op_dressing",
+            status: { in: ["awaiting_vitals", "in_progress"] },
+          },
+          include: { patient: { select: { patientNumber: true, firstName: true, lastName: true } } },
+          orderBy: { checkedInAt: "asc" },
+          take: 20,
+        }),
+        prisma.admission.findMany({
+          where: { status: { in: ["admitted", "discharge_initiated"] } },
+          include: {
+            patient: { select: { patientNumber: true, firstName: true, lastName: true } },
+            bed: { select: { bedNumber: true, ward: { select: { name: true } } } },
+            treatmentOrders: {
+              where: { status: "ordered" },
+              select: { id: true, orderNumber: true, description: true },
+              orderBy: { orderedAt: "asc" },
+            },
+          },
+          orderBy: { admittedAt: "asc" },
+          take: 50,
+        }),
+        prisma.vaccinationOrder.findMany({
+          where: {
+            status: { in: ["scheduled", "awaiting_review", "awaiting_payment", "awaiting_authorization", "authorized", "in_progress"] },
+            appointment: { scheduledAt: { gte: from, lt: to } },
+          },
+          include: {
+            patient: { select: { patientNumber: true, firstName: true, lastName: true } },
+            vaccine: { select: { name: true } },
+            appointment: { select: { scheduledAt: true } },
+          },
+          orderBy: { appointment: { scheduledAt: "asc" } },
+          take: 20,
+        }),
+      ]);
+
+      const activeAdmissionIds = new Set(admissions.map((admission) => admission.id));
+      const dueMedicationItems = medicationOrders.flatMap((order) => {
+        if (order.admissionId && !activeAdmissionIds.has(order.admissionId)) return [];
+        return order.items
+          .filter((item) => {
+            const isInjection = /injection/i.test(item.form);
+            if (order.admissionId) {
+              return Number(item.dispensedQuantity) < Number(item.quantity) ||
+                item.dosesAdministered < item.dosesPaid + item.dosesAuthorized;
+            }
+            return isInjection && item.dosesAdministered < item.dosesPaid + item.dosesAuthorized;
+          })
+          .map((item) => ({
+            id: `${order.orderNumber}:${item.id}`,
+            title: `${order.patient.firstName} ${order.patient.lastName}`.trim(),
+            detail: `${order.patient.patientNumber} · ${item.nameSnapshot}${order.admission?.admissionNumber ? ` · ${order.admission.admissionNumber}` : ""}`,
+            status: order.admissionId ? "Ward medication due" : "Injection due",
+            href: order.admission?.admissionNumber
+              ? `/inpatient/room/${encodeURIComponent(order.admission.id)}`
+              : "/injection-room",
+          }));
+      });
+      const dressingItems = dressings.map((visit) => ({
+        id: visit.visitNumber,
+        title: `${visit.patient.firstName} ${visit.patient.lastName}`.trim(),
+        detail: `${visit.patient.patientNumber} · ${visit.visitNumber}`,
+        status: "Post-op dressing due",
+        href: "/injection-room",
+      }));
+      const vaccinationItems = vaccinations.map((order) => ({
+        id: order.orderNumber,
+        title: `${order.patient.firstName} ${order.patient.lastName}`.trim(),
+        detail: `${order.patient.patientNumber} · ${order.vaccine.name} · ${order.appointment.scheduledAt.toLocaleTimeString("en-NG", { timeZone: timezone, hour: "2-digit", minute: "2-digit" })}`,
+        status: order.status === "scheduled" ? "Vaccination scheduled" : "Vaccination due",
+        href: "/vaccinations",
+      }));
+      const vitalsItems = vitalsVisits.map((visit) => ({
+        id: visit.visitNumber,
+        title: `${visit.patient.firstName} ${visit.patient.lastName}`.trim(),
+        detail: `${visit.patient.patientNumber} · ${visit.type}`,
+        status: "Vitals awaiting triage",
+        href: "/vitals",
+      }));
+      const inpatientItems = admissions.map((admission) => ({
+        id: admission.admissionNumber,
+        title: `${admission.patient.firstName} ${admission.patient.lastName}`.trim(),
+        detail: `${admission.patient.patientNumber} · ${admission.bed.ward.name} · Bed ${admission.bed.bedNumber}`,
+        status: admission.status === "discharge_initiated" ? "Discharge pending" : "Active inpatient",
+        href: `/inpatient/room/${encodeURIComponent(admission.id)}`,
+      }));
+      const postOpItems = admissions.flatMap((admission) =>
+        admission.treatmentOrders
+          .filter((order) => /post[\s_-]?op dressing/i.test(order.description))
+          .map((order) => ({
+            id: order.orderNumber,
+            title: `${admission.patient.firstName} ${admission.patient.lastName}`.trim(),
+            detail: `${admission.patient.patientNumber} · ${admission.admissionNumber} · ${order.description}`,
+            status: "Post-op dressing",
+            href: `/inpatient/room/${encodeURIComponent(admission.id)}`,
+          })),
+      );
+      const items = [...vitalsItems, ...dueMedicationItems, ...dressingItems, ...postOpItems, ...inpatientItems, ...vaccinationItems];
+
+      return NextResponse.json({
+        title: "Nursing Overview",
+        metrics: [
+          { label: "Vitals Awaiting Triage", value: vitalsVisits.length },
+          { label: "Injections & Dressings Due", value: dueMedicationItems.length + dressingItems.length + postOpItems.length },
+          { label: "Active Inpatients", value: admissions.length },
+          { label: "Vaccinations Scheduled Today", value: vaccinations.length },
+        ],
+        worklistTitle: "Nursing Priority Worklist",
+        items: items.slice(0, 20),
+        actions: [
+          { label: "Vitals & Triage", href: "/vitals" },
+          { label: "Injections & Dressings", href: "/injection-room" },
+          { label: "Vaccinations", href: "/vaccinations" },
+          { label: "Inpatient Wards", href: "/inpatient" },
+        ],
+      });
+    }
 
     if (actor.role === "manager" || actor.role === "super_admin") {
       const [revenue, visits, admissions, beds, doctorsOnDuty, pendingClaims] = await Promise.all([

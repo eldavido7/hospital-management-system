@@ -15,10 +15,23 @@ type Context = { params: Promise<{ admissionNumber: string }> };
 export async function POST(request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatientBilling");
+    assertFeatureRole(actor, "inpatientCheckout");
     const input = await readJson(request, schema);
     const { admissionNumber } = await context.params;
-    return NextResponse.json({ admission: await finalizeInpatientDischarge(actor, { ...input, admissionNumber }) });
+    const result = await finalizeInpatientDischarge(actor, { ...input, admissionNumber });
+    if (result.blocked) {
+      const amount = result.balanceDue.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const message = result.blockReason === "hmo_clearance"
+        ? `Complete HMO final-discharge authorization and settle any patient co-pay of ₦${amount} at Cash Point before checkout.`
+        : `Final bill updated. Please settle ₦${amount} at Cash Point before checkout.`;
+      return NextResponse.json({
+        error: message,
+        code: result.blockReason === "hmo_clearance" ? "HMO_DISCHARGE_CLEARANCE_REQUIRED" : "INPATIENT_BALANCE_DUE",
+        balanceDue: result.balanceDue,
+        billNumber: result.billNumber,
+      }, { status: 409 });
+    }
+    return NextResponse.json({ admission: result.dto });
   } catch (error) {
     return handleApiError(error);
   }

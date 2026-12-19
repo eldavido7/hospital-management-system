@@ -9,7 +9,7 @@ type Context = { params: Promise<{ bedId: string }> };
 export async function POST(_request: Request, context: Context) {
   try {
     const actor = await requireUser();
-    assertFeatureRole(actor, "inpatientNursing");
+    assertFeatureRole(actor, "inpatientBedOperations");
     const { bedId } = await context.params;
     return NextResponse.json({ bed: await updateInpatientBed(actor, { bedId, status: "available" }) });
   } catch (error) {

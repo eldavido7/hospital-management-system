@@ -541,8 +541,15 @@ export default function BillingPage() {
                               >
                                 {bill.type}
                               </Badge>
+                              {bill.patientType === "hmo" && bill.hmoCoverageMode && bill.balanceDue > 0 && <Badge variant="outline" className="bg-amber-50 text-amber-800">{bill.hmoCoveredAmount > 0 ? "HMO Co-Pay" : "Uncovered Balance"}</Badge>}
                             </div>
                             <p className="text-sm mb-1">Date: {bill.date}</p>
+                            {bill.patientType === "hmo" && bill.hmoCoverageMode && <div className="mb-2 rounded bg-blue-50 p-2 text-sm text-blue-950">
+                              <p>Gross bill: ₦{bill.total.toLocaleString()}</p>
+                              <p>HMO covered: ₦{bill.hmoCoveredAmount.toLocaleString()}{bill.hmoAuthorizationCode ? ` · Auth #${bill.hmoAuthorizationCode}` : ""}</p>
+                              <p>Patient payable: ₦{bill.patientShareAmount.toLocaleString()}</p>
+                              {bill.paidAmount > 0 && <p>Already paid: ₦{bill.paidAmount.toLocaleString()}</p>}
+                            </div>}
                             <p className="text-sm mb-1">Balance due: ₦{bill.balanceDue.toLocaleString()}</p>
                             {bill.paidAmount > 0 && <p className="text-sm mb-3">Paid so far: ₦{bill.paidAmount.toLocaleString()}</p>}
                             <Button
@@ -770,16 +777,13 @@ export default function BillingPage() {
                                   Total (₦)
                                 </TableHead>
                               </TableRow>
-                              {bill.paidAmount > 0 && <>
-                                <TableRow><TableCell colSpan={3} className="text-right">Paid to date</TableCell><TableCell className="text-right">₦{bill.paidAmount.toLocaleString()}</TableCell></TableRow>
-                                {bill.balanceDue > 0 && <TableRow><TableCell colSpan={3} className="text-right font-semibold">Balance due</TableCell><TableCell className="text-right font-semibold">₦{bill.balanceDue.toLocaleString()}</TableCell></TableRow>}
-                              </>}
                             </TableHeader>
                             <TableBody>
                               {bill.items.map((item) => (
                                 <TableRow key={item.id}>
                                   <TableCell className="font-medium">
                                     {item.description}
+                                    {bill.patientType === "hmo" && bill.hmoCoverageMode && <span className="ml-2 text-xs text-muted-foreground">HMO {item.hmoDecision ?? "pending"}</span>}
                                   </TableCell>
                                   <TableCell className="text-right">
                                     {item.quantity}
@@ -826,12 +830,21 @@ export default function BillingPage() {
                                   colSpan={3}
                                   className="text-right font-semibold"
                                 >
-                                  Total
+                                  {bill.patientType === "hmo" && bill.hmoCoverageMode ? "Gross Total" : "Total"}
                                 </TableCell>
                                 <TableCell className="text-right font-semibold">
                                   ₦{bill.total.toLocaleString()}
                                 </TableCell>
                               </TableRow>
+                              {bill.patientType === "hmo" && bill.hmoCoverageMode && <>
+                                <TableRow>
+                                  <TableCell colSpan={3} className="text-right">HMO Covered{bill.hmoProviderName ? ` · ${bill.hmoProviderName}` : ""}{bill.hmoAuthorizationCode ? ` · Auth #${bill.hmoAuthorizationCode}` : ""}</TableCell>
+                                  <TableCell className="text-right">₦{bill.hmoCoveredAmount.toLocaleString()}</TableCell>
+                                </TableRow>
+                                <TableRow><TableCell colSpan={3} className="text-right">Patient Share</TableCell><TableCell className="text-right">₦{bill.patientShareAmount.toLocaleString()}</TableCell></TableRow>
+                                <TableRow><TableCell colSpan={3} className="text-right">Amount Paid</TableCell><TableCell className="text-right">₦{bill.paidAmount.toLocaleString()}</TableCell></TableRow>
+                                <TableRow><TableCell colSpan={3} className="text-right font-semibold">Balance Due</TableCell><TableCell className="text-right font-semibold">₦{bill.balanceDue.toLocaleString()}</TableCell></TableRow>
+                              </>}
                             </TableBody>
                           </Table>
                         </div>

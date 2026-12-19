@@ -52,7 +52,7 @@ export async function GET(_request: Request, context: Context) {
     assertFeatureRole(user, "patientSearch");
     scheduleStaleAppointmentAndVisitSweep();
     const { patientNumber: patientKey } = await context.params;
-    if (["super_admin", "manager", "doctor", "vitals", "lab", "pharmacist", "injection_room", "hmo_desk", "hmo_admin", "records_officer"].includes(user.role)) {
+    if (["super_admin", "manager", "doctor", "nurse", "lab", "pharmacist", "hmo_desk", "hmo_admin", "records_officer"].includes(user.role)) {
       const clinicalPatient = await prisma.patient.findFirst({
         where: { OR: [{ id: patientKey }, { patientNumber: patientKey }], archivedAt: null },
         include: patientClinicalInclude,

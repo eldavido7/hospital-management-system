@@ -66,6 +66,9 @@ export type MedicationOrder = {
   billNumber?: string;
   billStatus?: string;
   total?: number;
+  hmoCoveredAmount?: number;
+  patientShareAmount?: number;
+  alreadyPaidAmount?: number;
   authorizationReason?: string;
   rejectionReason?: string;
   patientPayConsent?: { recordedAt: string; recordedBy: string; reason: string };
@@ -138,7 +141,19 @@ type PharmacyStore = {
   createOrder: (input: { visitNumber: string; admissionNumber?: string; visitPrescriptionId: string; items: Array<{ productId: string; quantity: number; dosesOrdered?: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string; bundleForProductId?: string; consumableRole?: "syringe" | "water_for_injection" | "cannula" }> }) => Promise<MedicationOrder>;
   startOrder: (orderNumber: string) => Promise<MedicationOrder>;
   fulfillItem: (input: { orderNumber: string; itemId: string; quantity: number; doses?: number; dose?: string; route?: string; site?: string; notes?: string }) => Promise<MedicationOrder>;
-  authorizeOrder: (orderNumber: string, decision: "approve" | "reject", reason: string, itemIds: string[]) => Promise<MedicationOrder>;
+  authorizeOrder: (
+    orderNumber: string,
+    decision: "approve" | "reject",
+    reason: string,
+    itemIds: string[],
+    coverage?: {
+      coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+      percentage?: number;
+      fixedAmount?: number;
+      authorizationCode?: string;
+      itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+    },
+  ) => Promise<MedicationOrder>;
   resolveDeniedOrder: (input: { orderNumber: string; itemIds: string[]; resolution: "cancel" | "patient_pay"; reason: string; patientConsent: boolean }) => Promise<void>;
   cancelOrder: (orderNumber: string, reason: string) => Promise<MedicationOrder>;
   invalidate: () => void;
@@ -179,6 +194,12 @@ function invalidatePharmacyReceivers(order: MedicationOrder) {
   });
   void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => {
     useInpatientStore.getState().invalidate();
+  });
+  void import("@/lib/client/stores/dashboard-store").then(({ useDashboardStore }) => {
+    useDashboardStore.getState().clearCache();
+  });
+  void import("@/lib/client/stores/hmo-store").then(({ useHmoStore }) => {
+    useHmoStore.getState().clearCache();
   });
   usePatientStore.getState().invalidatePatient(order.patient.id);
 }
@@ -364,10 +385,10 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     return order;
   },
 
-  authorizeOrder: async (orderNumber, decision, reason, itemIds) => {
+  authorizeOrder: async (orderNumber, decision, reason, itemIds, coverage) => {
     const { order } = await apiRequest<{ order: MedicationOrder }>(`/api/pharmacy/orders/${encodeURIComponent(orderNumber)}/authorization`, {
       method: "POST",
-      body: JSON.stringify({ decision, reason, itemIds }),
+      body: JSON.stringify({ decision, reason, itemIds, ...coverage }),
     });
     set((state) => ({ orders: replaceOrder(state.orders, order) }));
     usePatientStore.getState().invalidatePatient(order.patient.id);

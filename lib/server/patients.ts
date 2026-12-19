@@ -192,7 +192,7 @@ export function toPatientClinicalDto(
   patient: Prisma.PatientGetPayload<{ include: typeof patientClinicalInclude }>,
   actor: AuthenticatedUser,
 ) {
-  const canViewFullHistory = actor.role === "super_admin" || actor.role === "manager" || actor.role === "doctor";
+  const canViewFullHistory = ["super_admin", "manager", "doctor", "nurse"].includes(actor.role);
   const visits = patient.visits
     .filter((visit) => actor.role !== "doctor" || visit.doctorId === actor.id)
     .map((visit) => {
@@ -206,22 +206,6 @@ export function toPatientClinicalDto(
       );
       if (canViewFullHistory) {
         return { ...clinicalVisit, labRequestStatuses, pharmacyOrderStatuses, prescriptionWaitingForPharmacy };
-      }
-      if (actor.role === "vitals") {
-        return {
-          ...clinicalVisit,
-          labRequestStatuses,
-          pharmacyOrderStatuses,
-          prescriptionWaitingForPharmacy,
-          diagnosis: "",
-          physicalExamination: "",
-          prescriptions: [],
-          labTests: [],
-          notes: "",
-          treatmentPlan: "",
-          clinicalNotes: [],
-          labRequests: [],
-        };
       }
       if (actor.role === "lab") {
         return {

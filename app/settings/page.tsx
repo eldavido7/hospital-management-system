@@ -74,6 +74,12 @@ type AuditLog = {
   metadata: Record<string, unknown>;
 };
 
+function auditRoleLabel(role?: string) {
+  if (role === "vitals") return "Nurse (legacy Vitals)";
+  if (role === "injection_room") return "Nurse (legacy Injection Room)";
+  return role?.replaceAll("_", " ") ?? "—";
+}
+
 type AuditFilters = {
   action: string;
   entityType: string;
@@ -976,11 +982,8 @@ export default function SettingsPage() {
                               <SelectItem value="cash_point">
                                 Cash Point
                               </SelectItem>
-                              <SelectItem value="vitals">Vitals</SelectItem>
+                              <SelectItem value="nurse">Nurse</SelectItem>
                               <SelectItem value="doctor">Doctor</SelectItem>
-                              <SelectItem value="injection_room">
-                                Injection Room
-                              </SelectItem>
                               <SelectItem value="lab">Laboratory</SelectItem>
                               <SelectItem value="pharmacist">
                                 Pharmacist
@@ -1947,7 +1950,7 @@ export default function SettingsPage() {
                               </p>
                               <p className="text-xs text-muted-foreground">
                                 {log.actorCode ?? "—"} ·{" "}
-                                {log.actorRole ?? "—"}
+                                {auditRoleLabel(log.actorRole)}
                               </p>
                             </TableCell>
                             <TableCell>{log.action}</TableCell>
@@ -2038,7 +2041,7 @@ export default function SettingsPage() {
               <div className="space-y-2"><Label>Username</Label><Input value={editingStaff.username} disabled /></div>
               <div className="space-y-2"><Label>Email</Label><Input required type="email" value={editingStaff.email} onChange={(event) => setEditingStaff({ ...editingStaff, email: event.target.value })} /></div>
               <div className="space-y-2"><Label>Phone</Label><Input value={editingStaff.phone ?? ""} onChange={(event) => setEditingStaff({ ...editingStaff, phone: event.target.value })} /></div>
-              <div className="space-y-2"><Label>Role</Label><Select value={editingStaff.role} onValueChange={(value) => setEditingStaff({ ...editingStaff, role: value as UserRole })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["super_admin", "manager", "registration", "cash_point", "vitals", "doctor", "injection_room", "lab", "pharmacist", "hmo_desk", "hmo_admin", "records_officer"].map((role) => <SelectItem key={role} value={role}>{role.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
+              <div className="space-y-2"><Label>Role</Label><Select value={editingStaff.role} onValueChange={(value) => setEditingStaff({ ...editingStaff, role: value as UserRole })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{["super_admin", "manager", "registration", "cash_point", "nurse", "doctor", "lab", "pharmacist", "hmo_desk", "hmo_admin", "records_officer"].map((role) => <SelectItem key={role} value={role}>{role.replaceAll("_", " ")}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label>Department</Label><Select value={editingStaff.departmentId ?? "none"} onValueChange={(value) => { const department = departments.find((item) => item.id === value); setEditingStaff({ ...editingStaff, departmentId: value === "none" ? undefined : value, department: department?.name }); }}><SelectTrigger><SelectValue placeholder="Select department" /></SelectTrigger><SelectContent><SelectItem value="none">No department</SelectItem>{departments.filter((item) => item.isActive).map((department) => <SelectItem key={department.id} value={department.id}>{department.name}</SelectItem>)}</SelectContent></Select></div>
               <div className="space-y-2"><Label>Status</Label><Select value={editingStaff.status} onValueChange={(value) => setEditingStaff({ ...editingStaff, status: value as ManagedStaff["status"] })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="active">Active</SelectItem><SelectItem value="inactive">Inactive</SelectItem><SelectItem value="on_leave">On leave</SelectItem></SelectContent></Select></div>
               <div className="space-y-2"><Label>Staff Code</Label><Input value={editingStaff.id} disabled /></div>

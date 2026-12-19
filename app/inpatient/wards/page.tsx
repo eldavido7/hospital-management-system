@@ -106,7 +106,7 @@ export default function WardAdministrationPage() {
   );
   const canManage = hasFeatureRole(
     user?.role,
-    "inpatientAdministration",
+    "inpatientStructure",
   );
   const selectedDepositWard = wards.find(
     (ward) => ward.id === editDepositWardId,

@@ -10,6 +10,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/context/auth-context";
+import { hasFeatureRole } from "@/lib/client/permissions";
 import { useClinicalStore } from "@/lib/client/stores/clinical-store";
 import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
 import type { ClinicalVitals } from "@/lib/client/types/clinical";
@@ -26,6 +28,8 @@ const emptyVitals: ClinicalVitals = {
 
 export default function VitalsPage() {
   const { toast } = useToast();
+  const { user } = useAuth();
+  const canReviewVaccinations = hasFeatureRole(user?.role, "vaccinationReview");
   const visits = useClinicalStore((state) => state.vitalsQueue);
   const isLoading = useClinicalStore((state) => state.isLoading);
   const error = useClinicalStore((state) => state.error);
@@ -52,6 +56,7 @@ export default function VitalsPage() {
   );
 
   useEffect(() => {
+    if (!canReviewVaccinations) return;
     let active = true;
     void loadQueue("vitals").catch((loadError) => {
       if (active) toast({ title: "Unable to load vitals queue", description: loadError instanceof Error ? loadError.message : "Refresh and retry.", variant: "destructive" });
@@ -69,7 +74,7 @@ export default function VitalsPage() {
       });
     });
     return () => { active = false; };
-  }, [loadVaccinations, toast]);
+  }, [canReviewVaccinations, loadVaccinations, toast]);
 
   const activeVisit = visits.find((visit) => visit.id === activeVisitId) ?? null;
   const bmi = useMemo(() => {
@@ -268,7 +273,7 @@ export default function VitalsPage() {
           </Card>
         </div>
 
-        <Card>
+        {canReviewVaccinations ? <Card>
           <CardHeader>
             <CardTitle>Vaccination clinical review</CardTitle>
             <CardDescription>Eligibility exceptions require a recorded clinical override reason. Approved appointments still require payment or HMO authorization before administration.</CardDescription>
@@ -301,7 +306,7 @@ export default function VitalsPage() {
             <PaginationControls page={vaccinationPage} pageSize={pageSize} totalItems={vaccinationOrders.length} onPageChange={setVaccinationPage} />
             {vaccinationOrders.length === 0 ? <p className="py-4 text-center text-muted-foreground">No vaccinations are waiting for clinical review.</p> : null}
           </CardContent>
-        </Card>
+        </Card> : null}
       </div>
     </MainLayout>
   );

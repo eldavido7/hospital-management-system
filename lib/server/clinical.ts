@@ -265,9 +265,6 @@ export async function listClinicalQueue(actor: AuthenticatedUser, queue: "vitals
     orderBy: [{ checkedInAt: "asc" }, { createdAt: "asc" }],
     take: 200,
   });
-  if (queue === "vitals" && actor.role === "vitals") {
-    return visits.map(toClinicalVisitDto);
-  }
   if (queue === "doctor" && actor.role === "doctor") {
     return visits.map(toClinicalVisitDto);
   }

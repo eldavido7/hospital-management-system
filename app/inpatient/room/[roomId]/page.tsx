@@ -76,6 +76,8 @@ export default function RoomPage({
   const router = useRouter();
   const { toast } = useToast();
   const { user } = useAuth();
+  const canWriteDoctorNotes = hasFeatureRole(user?.role, "inpatientDoctor");
+  const canWriteNursingNotes = hasFeatureRole(user?.role, "inpatientNursing");
   const {
     admissions,
     beds,
@@ -89,6 +91,11 @@ export default function RoomPage({
     administerTreatment,
     recordWardNote,
     initiateClinicalDischarge,
+    acknowledgeDischarge,
+    cancelDischarge,
+    recalculateFinalBill,
+    loadDischargeDoctors,
+    dischargeDoctors,
     checkout,
     cancelAdmission,
     markBedReady,
@@ -109,6 +116,8 @@ export default function RoomPage({
   const [dischargeOpen, setDischargeOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [resumeDischargeOpen, setResumeDischargeOpen] = useState(false);
+  const [resumeDischargeReason, setResumeDischargeReason] = useState("");
 
   const [transferBedId, setTransferBedId] = useState("");
   const [transferReason, setTransferReason] = useState("");
@@ -152,6 +161,8 @@ export default function RoomPage({
   const [clinicalDischarge, setClinicalDischarge] = useState({
     dischargeSummary: "",
     finalDiagnosis: "",
+    dischargeAuthorizedById: "",
+    dischargeAuthorizationNote: "",
   });
   const [takeHomeMedication, setTakeHomeMedication] = useState({
     productId: "",
@@ -237,9 +248,9 @@ export default function RoomPage({
 
   useEffect(() => {
     void load().catch(() => undefined);
-    void loadProducts("consumable").catch(() => undefined);
-    void loadTests().catch(() => undefined);
-  }, [load, loadProducts, loadTests]);
+    if (canWriteNursingNotes) void loadProducts("consumable").catch(() => undefined);
+    if (canWriteDoctorNotes) void loadTests().catch(() => undefined);
+  }, [canWriteDoctorNotes, canWriteNursingNotes, load, loadProducts, loadTests]);
 
   useEffect(() => {
     let active = true;
@@ -457,7 +468,10 @@ export default function RoomPage({
     if (
       !admission ||
       !clinicalDischarge.dischargeSummary.trim() ||
-      !clinicalDischarge.finalDiagnosis.trim()
+      (canWriteDoctorNotes && !clinicalDischarge.finalDiagnosis.trim()) ||
+      (user?.role === "nurse" &&
+        (!clinicalDischarge.dischargeAuthorizedById ||
+          !clinicalDischarge.dischargeAuthorizationNote.trim()))
     )
       return;
     setPendingActions((current) => ({
@@ -466,15 +480,21 @@ export default function RoomPage({
     }));
     try {
       await initiateClinicalDischarge(admission.id, {
-        ...clinicalDischarge,
-        takeHomeMedications: takeHomeMedications.length
-          ? takeHomeMedications
-          : undefined,
+        dischargeSummary: clinicalDischarge.dischargeSummary,
+        ...(canWriteDoctorNotes
+          ? {
+              finalDiagnosis: clinicalDischarge.finalDiagnosis,
+              takeHomeMedications: takeHomeMedications.length ? takeHomeMedications : undefined,
+            }
+          : {
+              dischargeAuthorizedById: clinicalDischarge.dischargeAuthorizedById,
+              dischargeAuthorizationNote: clinicalDischarge.dischargeAuthorizationNote,
+            }),
       });
       setDischargeOpen(false);
       toast({
         title: "Clinical discharge initiated",
-        description: "Final billing and HMO clearance is now required.",
+        description: "The final bill is reconciled and is awaiting payment and discharge clearance.",
       });
     } catch (error) {
       toast({
@@ -496,8 +516,8 @@ export default function RoomPage({
     try {
       await checkout(admission.id, checkoutOverrideReason.trim() || undefined);
       toast({
-        title: "Admission finalized",
-        description: "The bed is now awaiting cleaning/ready status.",
+        title: "Checkout completed",
+        description: "The bed is now in cleaning status.",
       });
       router.push("/inpatient/patients");
     } catch (error) {
@@ -508,6 +528,62 @@ export default function RoomPage({
       });
     } finally {
       setPendingActions((current) => ({ ...current, checkout: false }));
+    }
+  }
+
+  async function submitCancelDischarge() {
+    if (!admission || !resumeDischargeReason.trim()) return;
+    setPendingActions((current) => ({ ...current, resumeDischarge: true }));
+    try {
+      await cancelDischarge(admission.id, resumeDischargeReason);
+      setResumeDischargeOpen(false);
+      setResumeDischargeReason("");
+      toast({ title: "Discharge cancelled", description: "The admission has resumed and bed charges are accruing again." });
+    } catch (error) {
+      toast({
+        title: "Unable to resume admission",
+        description: error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingActions((current) => ({ ...current, resumeDischarge: false }));
+    }
+  }
+
+  async function submitDischargeAcknowledgement() {
+    if (!admission) return;
+    setPendingActions((current) => ({ ...current, acknowledgeDischarge: true }));
+    try {
+      await acknowledgeDischarge(admission.id);
+      toast({ title: "Verbal discharge order acknowledged" });
+    } catch (error) {
+      toast({
+        title: "Unable to acknowledge discharge",
+        description: error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingActions((current) => ({ ...current, acknowledgeDischarge: false }));
+    }
+  }
+
+  async function submitFinalBillRecalculation() {
+    if (!admission) return;
+    setPendingActions((current) => ({ ...current, recalculateBill: true }));
+    try {
+      const bill = await recalculateFinalBill(admission.id);
+      toast({
+        title: "Final bill recalculated",
+        description: `${bill.billNumber}: ₦${formatAmount(bill.balanceDue)} due.`,
+      });
+    } catch (error) {
+      toast({
+        title: "Unable to recalculate final bill",
+        description: error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
+    } finally {
+      setPendingActions((current) => ({ ...current, recalculateBill: false }));
     }
   }
 
@@ -601,8 +677,6 @@ export default function RoomPage({
 
   const isAdmitted = admission?.status === "admitted";
   const isDischargePending = admission?.status === "discharge_initiated";
-  const canWriteDoctorNotes = hasFeatureRole(user?.role, "inpatientDoctor");
-  const canWriteNursingNotes = hasFeatureRole(user?.role, "inpatientNursing");
   const canRecordVitals = isAdmitted && canWriteNursingNotes;
   const canWriteWardNote =
     isAdmitted && (canWriteDoctorNotes || canWriteNursingNotes);
@@ -611,13 +685,27 @@ export default function RoomPage({
   const canOrderLab = isAdmitted && canWriteDoctorNotes;
   const canOrderMedication = isAdmitted && canWriteDoctorNotes;
   const canTransfer =
-    isAdmitted && hasFeatureRole(user?.role, "inpatientAdministration");
-  const canClinicalDischarge = isAdmitted && canWriteDoctorNotes;
+    isAdmitted && hasFeatureRole(user?.role, "inpatientBedOperations");
+  const canClinicalDischarge =
+    isAdmitted && hasFeatureRole(user?.role, "inpatientDischargeInitiation");
   const canCancel =
-    (isAdmitted || isDischargePending) &&
+    isAdmitted &&
     hasFeatureRole(user?.role, "inpatientAdministration");
+  const canCancelDischarge =
+    isDischargePending && hasFeatureRole(user?.role, "inpatientDischargeCancel");
+  const canAcknowledgeDischarge =
+    isDischargePending &&
+    admission?.dischargeOrderSource === "verbal_order" &&
+    !admission.dischargeDoctorAcknowledgedAt &&
+    hasFeatureRole(user?.role, "inpatientDischargeAcknowledge") &&
+    (user?.role !== "doctor" || admission.dischargeAuthorizedById === user.id);
+  const canRecalculateFinalBill =
+    isDischargePending &&
+    hasFeatureRole(user?.role, "inpatientFinalBillRecalculation");
   const canCheckout =
-    isDischargePending && hasFeatureRole(user?.role, "inpatientBilling");
+    isDischargePending && hasFeatureRole(user?.role, "inpatientCheckout");
+  const canOverrideCheckout =
+    hasFeatureRole(user?.role, "inpatientCheckoutOverride");
   const canMarkBedReady =
     admission?.bed.status === "cleaning" && canWriteNursingNotes;
 
@@ -1774,19 +1862,120 @@ export default function RoomPage({
                   </CardContent>
                 </Card>
 
+                {isDischargePending && (
+                  <Card>
+                    <CardHeader>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <CardTitle>Discharge clearance</CardTitle>
+                          <CardDescription>
+                            Final billing is frozen at initiation. Payment and HMO clearance must be completed before checkout.
+                          </CardDescription>
+                        </div>
+                        {admission.dischargeOrderSource === "verbal_order" && (
+                          <Badge variant={admission.dischargeDoctorAcknowledgedAt ? "secondary" : "outline"}>
+                            {admission.dischargeDoctorAcknowledgedAt
+                              ? "Verbal Order — Acknowledged"
+                              : "Verbal Order — Pending Doctor Review"}
+                          </Badge>
+                        )}
+                      </div>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      {admission.dischargeOrderSource === "verbal_order" && (
+                        <div className="space-y-1 text-sm text-muted-foreground">
+                          <p>
+                            Initiated by {admission.dischargeInitiatedBy ?? "nurse"}; authorized by {admission.dischargeAuthorizedBy ?? "doctor"}.
+                          </p>
+                          {admission.dischargeAuthorizationNote && (
+                            <p>Verbal-order note: {admission.dischargeAuthorizationNote}</p>
+                          )}
+                        </div>
+                      )}
+                      <p className="text-sm">
+                        Final bill {admission.billNumber ?? "pending"} · balance due ₦{formatAmount(admission.netBalanceDue)}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {canRecalculateFinalBill && (
+                          <Button
+                            variant="outline"
+                            disabled={pendingActions.recalculateBill}
+                            onClick={() => void submitFinalBillRecalculation()}
+                          >
+                            {pendingActions.recalculateBill && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                            Recalculate Final Bill
+                          </Button>
+                        )}
+                        {canAcknowledgeDischarge && (
+                          <Button
+                            disabled={pendingActions.acknowledgeDischarge}
+                            onClick={() => void submitDischargeAcknowledgement()}
+                          >
+                            {pendingActions.acknowledgeDischarge && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                            Acknowledge Verbal Order
+                          </Button>
+                        )}
+                        {canCancelDischarge && (
+                          <Dialog open={resumeDischargeOpen} onOpenChange={setResumeDischargeOpen}>
+                            <DialogTrigger asChild>
+                              <Button variant="outline">Cancel Discharge / Resume Admission</Button>
+                            </DialogTrigger>
+                            <DialogContent>
+                              <DialogHeader>
+                                <DialogTitle>Resume admission</DialogTitle>
+                                <DialogDescription>
+                                  This clears the discharge freeze and resumes bed-charge accrual. The existing bill remains open.
+                                </DialogDescription>
+                              </DialogHeader>
+                              <div className="space-y-2 py-2">
+                                <Label>Reason</Label>
+                                <Textarea
+                                  value={resumeDischargeReason}
+                                  onChange={(event) => setResumeDischargeReason(event.target.value)}
+                                />
+                              </div>
+                              <DialogFooter>
+                                <Button variant="outline" onClick={() => setResumeDischargeOpen(false)}>Keep Pending</Button>
+                                <Button
+                                  variant="destructive"
+                                  disabled={pendingActions.resumeDischarge || !resumeDischargeReason.trim()}
+                                  onClick={() => void submitCancelDischarge()}
+                                >
+                                  {pendingActions.resumeDischarge && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                  Resume Admission
+                                </Button>
+                              </DialogFooter>
+                            </DialogContent>
+                          </Dialog>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )}
+
                 {canClinicalDischarge && (
                   <Card>
                     <CardHeader>
                       <CardTitle>Step 1 — Clinical Discharge</CardTitle>
                       <CardDescription>
-                        Capture the discharge summary and optional take-home
-                        medications.
+                        {canWriteDoctorNotes
+                          ? "Capture the discharge summary, diagnosis, and any take-home medications."
+                          : "Record the discharge summary under an active doctor's verbal order."}
                       </CardDescription>
                     </CardHeader>
                     <CardContent>
                       <Dialog
                         open={dischargeOpen}
-                        onOpenChange={setDischargeOpen}
+                        onOpenChange={(open) => {
+                          setDischargeOpen(open);
+                          if (open && user?.role === "nurse") {
+                            void loadDischargeDoctors().catch((error) => toast({
+                              title: "Unable to load authorizing doctors",
+                              description: error instanceof Error ? error.message : "Please retry.",
+                              variant: "destructive",
+                            }));
+                          }
+                        }}
                       >
                         <DialogTrigger asChild>
                           <Button variant="destructive">
@@ -1814,18 +2003,61 @@ export default function RoomPage({
                                 }
                               />
                             </div>
-                            <div className="space-y-2">
-                              <Label>Final diagnosis</Label>
-                              <Input
-                                value={clinicalDischarge.finalDiagnosis}
-                                onChange={(event) =>
-                                  setClinicalDischarge((current) => ({
-                                    ...current,
-                                    finalDiagnosis: event.target.value,
-                                  }))
-                                }
-                              />
-                            </div>
+                            {user?.role === "nurse" ? (
+                              <>
+                                <div className="space-y-2">
+                                  <Label>Authorizing doctor</Label>
+                                  <Select
+                                    value={clinicalDischarge.dischargeAuthorizedById}
+                                    onValueChange={(value) =>
+                                      setClinicalDischarge((current) => ({
+                                        ...current,
+                                        dischargeAuthorizedById: value,
+                                      }))
+                                    }
+                                  >
+                                    <SelectTrigger>
+                                      <SelectValue placeholder="Select an active doctor" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                      {dischargeDoctors.map((doctor) => (
+                                        <SelectItem key={doctor.id} value={doctor.id}>
+                                          {doctor.name} · {doctor.staffCode}
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                <div className="space-y-2">
+                                  <Label>Verbal-order confirmation note</Label>
+                                  <Textarea
+                                    value={clinicalDischarge.dischargeAuthorizationNote}
+                                    onChange={(event) =>
+                                      setClinicalDischarge((current) => ({
+                                        ...current,
+                                        dischargeAuthorizationNote: event.target.value,
+                                      }))
+                                    }
+                                    placeholder="Example: Verbal order on morning rounds"
+                                  />
+                                </div>
+                              </>
+                            ) : (
+                              <div className="space-y-2">
+                                <Label>Final diagnosis</Label>
+                                <Input
+                                  value={clinicalDischarge.finalDiagnosis}
+                                  onChange={(event) =>
+                                    setClinicalDischarge((current) => ({
+                                      ...current,
+                                      finalDiagnosis: event.target.value,
+                                    }))
+                                  }
+                                />
+                              </div>
+                            )}
+                            {canWriteDoctorNotes && (
+                              <>
                             <div className="grid gap-3 sm:grid-cols-3">
                               <div className="space-y-2">
                                 <Label>Medication code</Label>
@@ -1907,6 +2139,8 @@ export default function RoomPage({
                                 {item.productId}
                               </p>
                             ))}
+                              </>
+                            )}
                           </div>
                           <DialogFooter>
                             <Button
@@ -1921,7 +2155,10 @@ export default function RoomPage({
                               disabled={
                                 pendingActions.clinicalDischarge ||
                                 !clinicalDischarge.dischargeSummary.trim() ||
-                                !clinicalDischarge.finalDiagnosis.trim()
+                                (canWriteDoctorNotes && !clinicalDischarge.finalDiagnosis.trim()) ||
+                                (user?.role === "nurse" &&
+                                  (!clinicalDischarge.dischargeAuthorizedById ||
+                                    !clinicalDischarge.dischargeAuthorizationNote.trim()))
                               }
                               onClick={() => void submitClinicalDischarge()}
                             >
@@ -1940,7 +2177,7 @@ export default function RoomPage({
                 {canCheckout && (
                   <Card>
                     <CardHeader>
-                      <CardTitle>Step 2 — Final Checkout</CardTitle>
+                      <CardTitle>Step 2 — Checkout</CardTitle>
                       <CardDescription>
                         Finalize bed segments, settlement, and HMO clearance.
                       </CardDescription>
@@ -1951,14 +2188,13 @@ export default function RoomPage({
                         onOpenChange={setCheckoutOpen}
                       >
                         <DialogTrigger asChild>
-                          <Button>Finalize Discharge</Button>
+                          <Button>Complete Checkout</Button>
                         </DialogTrigger>
                         <DialogContent>
                           <DialogHeader>
                             <DialogTitle>Final checkout</DialogTitle>
                             <DialogDescription>
-                              Confirm the running bill and optional manager
-                              override reason.
+                              Checkout is available after the final balance and HMO clearance are settled.
                             </DialogDescription>
                           </DialogHeader>
                           <div className="space-y-3 py-2 text-sm">
@@ -1973,17 +2209,20 @@ export default function RoomPage({
                                 {admission.hmoOverrunReason}
                               </p>
                             )}
-                            <div className="space-y-2">
-                              <Label>
-                                Super-admin / manager override reason
-                              </Label>
-                              <Input
-                                value={checkoutOverrideReason}
-                                onChange={(event) =>
-                                  setCheckoutOverrideReason(event.target.value)
-                                }
-                              />
-                            </div>
+                            {canOverrideCheckout && (
+                              <div className="space-y-2">
+                                <Label>
+                                  Super-admin / manager override reason
+                                  {admission.netBalanceDue > 0 ? " (required for unpaid balance)" : ""}
+                                </Label>
+                                <Input
+                                  value={checkoutOverrideReason}
+                                  onChange={(event) =>
+                                    setCheckoutOverrideReason(event.target.value)
+                                  }
+                                />
+                              </div>
+                            )}
                           </div>
                           <DialogFooter>
                             <Button
@@ -1994,13 +2233,18 @@ export default function RoomPage({
                               Cancel
                             </Button>
                             <Button
-                              disabled={pendingActions.checkout}
+                              disabled={
+                                pendingActions.checkout ||
+                                (canOverrideCheckout &&
+                                  admission.netBalanceDue > 0 &&
+                                  !checkoutOverrideReason.trim())
+                              }
                               onClick={() => void submitCheckout()}
                             >
                               {pendingActions.checkout && (
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                               )}
-                              Finalize Discharge
+                              Complete Checkout
                             </Button>
                           </DialogFooter>
                         </DialogContent>

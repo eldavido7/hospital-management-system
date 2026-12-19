@@ -17,26 +17,22 @@ import {
 } from "@/lib/client/stores/dashboard-store";
 import { useClinicalStore } from "@/lib/client/stores/clinical-store";
 import { useHmoStore } from "@/lib/client/stores/hmo-store";
-import { useInpatientStore } from "@/lib/client/stores/inpatient-store";
 import { useLaboratoryStore } from "@/lib/client/stores/laboratory-store";
 import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
-import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
 
 const workflowTitles: Record<string, string> = {
   doctor: "My Consultation Queue",
-  vitals: "Vitals & Triage Queue",
   lab: "Laboratory Worklist Queue",
   pharmacist: "Pharmacy Dispensing Queue",
-  injection_room: "Injection & Nursing Queue",
   hmo_desk: "HMO Authorization Queue",
+  nurse: "Nursing Overview",
 };
 
 const workflowLinks: Record<string, { label: string; href: string }> = {
   doctor: { label: "Open Doctor Queue", href: "/doctor/queue" },
-  vitals: { label: "Open Vitals", href: "/vitals" },
   lab: { label: "Open Laboratory", href: "/laboratory" },
   pharmacist: { label: "Open Pharmacy", href: "/pharmacy" },
-  injection_room: { label: "Open Injection Room", href: "/injection-room" },
+  nurse: { label: "Open Inpatient Ward", href: "/inpatient" },
   hmo_desk: { label: "Open HMO Authorizations", href: "/hmo" },
 };
 
@@ -56,7 +52,7 @@ export function RoleDashboard() {
     setLoading(true);
     setError(null);
     try {
-      if (["registration", "cash_point", "hmo_admin", "records_officer"].includes(role)) {
+      if (["registration", "cash_point", "hmo_admin", "records_officer", "nurse"].includes(role)) {
         const data = await useDashboardStore.getState().loadOperational(user.role, refresh);
         setMetrics(data.metrics);
         setItems(data.items);
@@ -85,34 +81,6 @@ export function RoleDashboard() {
           });
         }
         queueMetrics = [{ label: "My Active Consultations", value: visibleVisits.length }];
-      } else if (role === "vitals") {
-        const [visits, vaccinations] = await Promise.all([
-          useClinicalStore.getState().loadQueue("vitals", refresh),
-          useVaccinationStore.getState().loadOrders("awaiting_review", refresh),
-        ]);
-        for (const visit of visits) {
-          queueItems.push({
-            id: visit.id,
-            title: visit.patient.name,
-            detail: `${visit.patient.id} · ${visit.type}`,
-            status: "Awaiting vitals",
-            href: "/vitals",
-          });
-        }
-        for (const order of vaccinations) {
-          if (order.status !== "awaiting_review" && order.status !== "scheduled") continue;
-          queueItems.push({
-            id: order.id,
-            title: order.patientName,
-            detail: `${order.patientId} · ${order.vaccineName} · ${order.doseType}`,
-            status: "Vaccination review",
-            href: "/vaccinations",
-          });
-        }
-        queueMetrics = [
-          { label: "Visits Awaiting Vitals", value: visits.length },
-          { label: "Vaccinations Awaiting Review", value: vaccinations.length },
-        ];
       } else if (role === "lab") {
         const requests = await useLaboratoryStore.getState().loadAllRequests(refresh);
         const ready = requests.filter((request) =>
@@ -154,57 +122,6 @@ export function RoleDashboard() {
         queueMetrics = [
           { label: "Orders Awaiting Dispensing", value: ready.length },
           { label: "Low-Stock Alerts", value: lowStock },
-        ];
-      } else if (role === "injection_room") {
-        const [orders, vaccinations, inpatient] = await Promise.all([
-          usePharmacyStore.getState().loadOrders(undefined, refresh),
-          useVaccinationStore.getState().loadOrders(undefined, refresh),
-          useInpatientStore.getState().load(refresh),
-        ]);
-        for (const order of orders) {
-          if (!["authorized", "in_progress", "partially_fulfilled"].includes(order.status)) continue;
-          const doses = order.items.filter((item) =>
-            item.form.toLowerCase() === "injection" &&
-            item.dosesAdministered < item.dosesAuthorized + item.dosesPaid,
-          );
-          for (const dose of doses) {
-            queueItems.push({
-              id: `${order.id}:${dose.id}`,
-              title: order.patient.name,
-              detail: `${order.patient.id} · ${dose.name} · ${dose.dosesAdministered}/${dose.dosesOrdered} doses`,
-              status: "Injection ready",
-              href: "/injection-room",
-            });
-          }
-        }
-        for (const order of vaccinations) {
-          if (!["authorized", "in_progress"].includes(order.status)) continue;
-          queueItems.push({
-            id: order.id,
-            title: order.patientName,
-            detail: `${order.patientId} · ${order.vaccineName} · ${order.doseType}`,
-            status: "Vaccine administration ready",
-            href: "/injection-room",
-          });
-        }
-        for (const admission of inpatient.admissions) {
-          if (!["admitted", "discharge_initiated"].includes(admission.status)) continue;
-          for (const task of admission.treatmentOrders.filter((item) =>
-            item.status === "ordered" && /post[\s_-]?op dressing/i.test(item.description),
-          )) {
-            queueItems.push({
-              id: task.id,
-              title: admission.patientName,
-              detail: `${admission.patientId} · ${admission.id} · ${task.description}`,
-              status: "Post-op dressing",
-              href: "/inpatient",
-            });
-          }
-        }
-        queueMetrics = [
-          { label: "Ready Injection Doses", value: queueItems.filter((item) => item.status === "Injection ready").length },
-          { label: "Vaccinations Ready", value: vaccinations.filter((item) => ["authorized", "in_progress"].includes(item.status)).length },
-          { label: "Post-op Dressing Tasks", value: queueItems.filter((item) => item.status === "Post-op dressing").length },
         ];
       } else if (role === "hmo_desk") {
         await useHmoStore.getState().loadAuthorizations(refresh);
@@ -283,12 +200,13 @@ export function RoleDashboard() {
       {role === "doctor" && <DoctorDutyBanner />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-bold tracking-tight">
-          {["registration", "cash_point", "hmo_admin", "records_officer"].includes(role)
+          {["registration", "cash_point", "hmo_admin", "records_officer", "nurse"].includes(role)
             ? ({
                 registration: "Registration Operations",
                 cash_point: "Cash Point Operations",
                 hmo_admin: "HMO Administration",
                 records_officer: "Medical Records Operations",
+                nurse: "Nursing Overview",
               } as Record<string, string>)[role]
             : workflowTitles[role]}
         </h1>

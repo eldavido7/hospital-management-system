@@ -7,7 +7,7 @@ import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import { z } from "zod";
 import { ApiError } from "@/lib/server/api";
 import { hospitalLocalDate, parseHospitalDateTime } from "@/lib/server/appointments";
-import { nextBillNumber, money } from "@/lib/server/billing";
+import { calculateHmoCoverage, nextBillNumber, money } from "@/lib/server/billing";
 import { writeAudit } from "@/lib/server/audit";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { canonicalLabResult, getLabResultOptions, isLabResultAbnormal } from "@/lib/lab-result-options";
@@ -47,7 +47,17 @@ export const labRequestInclude = {
   requestedBy: { select: { staffCode: true, name: true } },
   patientPayConsentBy: { select: { staffCode: true, name: true } },
   completedBy: { select: { staffCode: true, name: true } },
-  bill: { select: { billNumber: true, status: true, total: true } },
+  bill: {
+    select: {
+      billNumber: true,
+      status: true,
+      total: true,
+      hmoCoverageMode: true,
+      patientShareAmount: true,
+      items: { select: { sourceId: true, patientShareAmount: true } },
+      payments: { select: { amount: true } },
+    },
+  },
   items: {
     orderBy: { createdAt: "asc" as const },
     include: {
@@ -532,6 +542,11 @@ export async function authorizeLabRequest(
     reason: string;
     itemIds: string[];
     idempotencyKey: string;
+    coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+    percentage?: number;
+    fixedAmount?: number;
+    authorizationCode?: string;
+    itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
   },
 ) {
   if (!input.itemIds.length) throw new ApiError(400, "Select at least one test to review.", "LAB_ITEMS_REQUIRED");
@@ -540,6 +555,11 @@ export async function authorizeLabRequest(
     decision: input.decision,
     reason: input.reason.trim(),
     itemIds: [...input.itemIds].sort(),
+    coverageMode: input.coverageMode ?? "full",
+    percentage: input.percentage ?? null,
+    fixedAmount: input.fixedAmount ?? null,
+    authorizationCode: input.authorizationCode?.trim() ?? "",
+    itemCoverage: input.itemCoverage ?? [],
   });
   const requestId = await prisma.$transaction(async (tx) => {
     const initial = await tx.labRequest.findUnique({
@@ -555,9 +575,11 @@ export async function authorizeLabRequest(
         requestNumber: true,
         status: true,
         visitId: true,
+        billId: true,
         items: {
           select: {
             id: true,
+            priceSnapshot: true,
             authorizationStatus: true,
             authorizationDecisionKey: true,
             authorizationDecisionSignature: true,
@@ -585,6 +607,71 @@ export async function authorizeLabRequest(
     if (selected.some((item) => item.authorizationStatus !== "pending")) {
       throw new ApiError(409, "One or more selected tests are no longer awaiting authorization.", "LAB_ITEMS_ALREADY_REVIEWED");
     }
+    const coverageByItemId = new Map<string, ReturnType<typeof calculateHmoCoverage>["lines"][number]>();
+    const coverageAudit: Array<{
+      itemId: string;
+      previousHmoCoveredAmount: string;
+      previousPatientShareAmount: string;
+      hmoCoveredAmount: string;
+      patientShareAmount: string;
+    }> = [];
+    if (input.decision === "approve") {
+      const itemCoverageById = new Map((input.itemCoverage ?? []).map((item) => [item.itemId, item]));
+      if (itemCoverageById.size !== (input.itemCoverage ?? []).length ||
+        [...itemCoverageById.keys()].some((itemId) => !input.itemIds.includes(itemId))) {
+        throw new ApiError(400, "Item coverage must reference selected tests exactly once.", "INVALID_ITEM_COVERAGE");
+      }
+      const split = calculateHmoCoverage({
+        mode: input.coverageMode ?? "full",
+        percentage: input.percentage,
+        fixedAmount: input.fixedAmount,
+        note: input.reason,
+        lines: selected.map((item) => {
+          const itemCoverage = itemCoverageById.get(item.id);
+          return {
+            id: item.id,
+            amount: item.priceSnapshot,
+            mode: itemCoverage?.mode,
+            percentage: itemCoverage?.percentage,
+            fixedAmount: itemCoverage?.fixedAmount,
+            note: itemCoverage?.note,
+          };
+        }),
+      });
+      if (split.hmoCoveredAmount.gt(0) && !input.authorizationCode?.trim()) {
+        throw new ApiError(400, "An HMO authorization code is required for covered tests.", "APPROVAL_CODE_REQUIRED");
+      }
+      for (const line of split.lines) coverageByItemId.set(line.id, line);
+      if (request.billId) {
+        for (const line of split.lines) {
+          const previous = request.billId
+            ? await tx.billItem.findFirst({
+                where: { billId: request.billId, sourceId: line.id, status: "active" },
+                select: { hmoCoveredAmount: true, patientShareAmount: true },
+              })
+            : null;
+          const updated = await tx.billItem.updateMany({
+            where: { billId: request.billId, sourceId: line.id, status: "active" },
+            data: {
+              hmoDecision: line.decision,
+              hmoCoverageMode: line.coverageMode,
+              hmoCoveragePercent: line.coveragePercent,
+              hmoCoveredAmount: line.hmoCoveredAmount,
+              patientShareAmount: line.patientShareAmount,
+              hmoDecisionNote: line.decisionNote,
+            },
+          });
+          if (updated.count !== 1) throw new ApiError(409, "A laboratory bill line could not be matched to its authorization item.", "LAB_BILL_ITEM_MISMATCH");
+          coverageAudit.push({
+            itemId: line.id,
+            previousHmoCoveredAmount: previous?.hmoCoveredAmount.toString() ?? "0",
+            previousPatientShareAmount: previous?.patientShareAmount.toString() ?? "0",
+            hmoCoveredAmount: line.hmoCoveredAmount.toString(),
+            patientShareAmount: line.patientShareAmount.toString(),
+          });
+        }
+      }
+    }
     const reviewedCount = await tx.labRequestItem.updateMany({
       where: { id: { in: input.itemIds }, labRequestId: request.id, authorizationStatus: "pending" },
       data: {
@@ -602,14 +689,77 @@ export async function authorizeLabRequest(
     const remaining = await tx.labRequestItem.count({
       where: { labRequestId: request.id, authorizationStatus: "pending" },
     });
-    const approved = await tx.labRequestItem.count({
-      where: { labRequestId: request.id, authorizationStatus: "approved" },
-    });
     if (remaining === 0) {
-      await tx.labRequest.updateMany({
-        where: { id: request.id },
-        data: { status: approved > 0 ? "authorized" : "authorization_denied" },
+      const decisionItems = await tx.labRequestItem.findMany({
+        where: { labRequestId: request.id },
+        select: { id: true, authorizationStatus: true, priceSnapshot: true },
       });
+      const approvedItems = decisionItems.filter((item) => item.authorizationStatus === "approved");
+      if (request.billId) {
+        const bill = await tx.bill.findUnique({
+          where: { id: request.billId },
+          include: { items: { where: { status: "active" } } },
+        });
+        if (bill) {
+          const rejectedIds = decisionItems.filter((item) => item.authorizationStatus === "rejected").map((item) => item.id);
+          if (rejectedIds.length) {
+            await tx.billItem.updateMany({
+              where: { billId: bill.id, sourceId: { in: rejectedIds }, status: "active" },
+              data: { status: "cancelled", cancelledAt: new Date(), cancellationReason: "HMO authorization denied" },
+            });
+          }
+          for (const item of approvedItems) {
+            const existing = bill.items.find((line) => line.sourceId === item.id);
+            if (existing && existing.hmoCoverageMode === null) {
+              await tx.billItem.update({
+                where: { id: existing.id },
+                data: {
+                  hmoDecision: "approved",
+                  hmoCoverageMode: "full",
+                  hmoCoveredAmount: existing.lineTotal,
+                  patientShareAmount: 0,
+                  hmoDecisionNote: input.reason.trim(),
+                },
+              });
+            }
+          }
+          const activeBillItems = await tx.billItem.findMany({
+            where: { billId: bill.id, status: "active" },
+            select: { id: true, lineTotal: true, hmoCoveredAmount: true, patientShareAmount: true },
+          });
+          const total = money(activeBillItems.reduce((sum, item) => sum.add(item.lineTotal), new Prisma.Decimal(0)));
+          const hmoCoveredAmount = money(activeBillItems.reduce((sum, item) => sum.add(item.hmoCoveredAmount), new Prisma.Decimal(0)));
+          const patientShareAmount = money(total.sub(hmoCoveredAmount));
+          await tx.bill.update({
+            where: { id: bill.id },
+            data: {
+              subtotal: total,
+              total,
+              hmoCoverageMode: input.coverageMode ?? "itemized",
+              hmoCoveredAmount,
+              patientShareAmount,
+              hmoAuthorizationCode: input.authorizationCode?.trim() || null,
+              hmoDecisionNote: input.reason.trim(),
+              status: approvedItems.length === 0 ? "cancelled" : patientShareAmount.gt(0) ? "pending" : "billed",
+              ...(approvedItems.length === 0 ? {
+                cancelledAt: new Date(),
+                cancelledBy: { connect: { id: actor.id } },
+                cancellationReason: `No tests approved by HMO: ${input.reason.trim()}`,
+                cancellationKey: `hmo-denial:${request.id}`,
+              } : {}),
+            },
+          });
+          await tx.labRequest.updateMany({
+            where: { id: request.id },
+            data: { status: approvedItems.length === 0 ? "authorization_denied" : "authorized" },
+          });
+        }
+      } else {
+        await tx.labRequest.updateMany({
+          where: { id: request.id },
+          data: { status: approvedItems.length > 0 ? "authorized" : "authorization_denied" },
+        });
+      }
     }
     if (input.decision === "reject" && request.visitId) {
       await tx.visit.updateMany({
@@ -626,6 +776,9 @@ export async function authorizeLabRequest(
         requestNumber: request.requestNumber,
         itemIds: input.itemIds,
         reason: input.reason.trim(),
+        coverageMode: input.coverageMode ?? "full",
+        authorizationCode: input.authorizationCode?.trim() ?? null,
+        itemCoverage: coverageAudit,
       },
     }, tx);
     return request.id;
@@ -828,7 +981,13 @@ export async function startLabRequest(actor: AuthenticatedUser, requestNumber: s
     if (request.status !== "authorized") {
       throw new ApiError(409, "Only paid cash requests or authorized HMO requests can enter laboratory work.", "LAB_NOT_AUTHORIZED");
     }
-    const approved = request.items.filter((item) => item.authorizationStatus === "approved" || item.authorizationStatus === "not_required");
+    const billPaid = request.bill?.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0)) ?? new Prisma.Decimal(0);
+    const approved = request.items.filter((item) => {
+      if (item.authorizationStatus !== "approved" && item.authorizationStatus !== "not_required") return false;
+      if (!request.bill?.hmoCoverageMode) return true;
+      const linePatientShare = request.bill.items.find((line) => line.sourceId === item.id)?.patientShareAmount ?? new Prisma.Decimal(0);
+      return linePatientShare.isZero() || billPaid.gte(request.bill.patientShareAmount);
+    });
     if (approved.length === 0) {
       throw new ApiError(409, "There are no approved tests available to process.", "NO_APPROVED_LAB_ITEMS");
     }
@@ -892,9 +1051,15 @@ export async function enterLabResults(
       throw new ApiError(409, "Results can only be entered while laboratory work is in progress.", "INVALID_LAB_STATE");
     }
     const isHmoClaimable = request.patient.patientType === "hmo" && !request.patientPayConsentAt;
-    const approvedItems = request.items.filter((item) =>
-      item.authorizationStatus === "approved" || item.authorizationStatus === "not_required",
-    );
+    const billPaid = request.bill?.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0)) ?? new Prisma.Decimal(0);
+    const approvedItems = request.items.filter((item) => {
+      if (item.authorizationStatus !== "approved" && item.authorizationStatus !== "not_required") return false;
+      if (item.result) return false;
+      if (!request.bill?.hmoCoverageMode) return true;
+      const linePatientShare = request.bill.items.find((line) => line.sourceId === item.id)?.patientShareAmount ?? new Prisma.Decimal(0);
+      return linePatientShare.isZero() || billPaid.gte(request.bill.patientShareAmount);
+    });
+    if (approvedItems.length === 0) throw new ApiError(409, "No approved tests have a cleared patient balance ready for result entry.", "NO_CLEARED_LAB_ITEMS");
     if (input.results.length !== approvedItems.length) {
       throw new ApiError(400, "Enter results for every authorized test and no others.", "LAB_RESULTS_INCOMPLETE");
     }
@@ -950,19 +1115,26 @@ export async function enterLabResults(
         },
       });
     }
+    const enteredIds = new Set(input.results.map((result) => result.itemId));
+    const remainingApproved = request.items.some((item) =>
+      (item.authorizationStatus === "approved" || item.authorizationStatus === "not_required") &&
+      !item.result &&
+      !enteredIds.has(item.id),
+    );
+    const completed = !remainingApproved;
     await tx.labRequest.update({
       where: { id: request.id },
       data: {
-        status: "completed",
-        completedAt: new Date(),
-        completedById: actor.id,
+        status: completed ? "completed" : "in_progress",
+        completedAt: completed ? new Date() : null,
+        completedBy: completed ? { connect: { id: actor.id } } : { disconnect: true },
         resultsNotes: input.notes?.trim() ?? "",
         resultEntryKey: input.idempotencyKey,
         resultEntrySignature: signature,
-        ...(isHmoClaimable ? { claimHandoffAt: new Date() } : {}),
+        ...(isHmoClaimable && completed ? { claimHandoffAt: new Date() } : {}),
       },
     });
-    if (request.visitId) {
+    if (request.visitId && completed) {
       const visit = await tx.visit.findUnique({ where: { id: request.visitId }, select: { id: true, routingTarget: true, appointmentId: true } });
       if (visit?.routingTarget === "diagnostic_only") {
         await tx.visit.update({ where: { id: visit.id }, data: { status: "completed", completedAt: new Date(), doctorReviewRequired: false } });

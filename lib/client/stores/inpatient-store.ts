@@ -9,6 +9,7 @@ export type InpatientBed = {
   type: string;
   dailyRate: number;
   status: "available" | "occupied" | "maintenance" | "cleaning";
+  maintenanceReason?: string;
   wardId: string;
   wardName: string;
   wardCode: string;
@@ -42,6 +43,13 @@ export type InpatientAdmission = {
   dischargeSummary?: string;
   finalDiagnosis: string;
   dischargeInitiatedAt?: string;
+  dischargeInitiatedById?: string;
+  dischargeInitiatedBy?: string;
+  dischargeAuthorizedById?: string;
+  dischargeAuthorizedBy?: string;
+  dischargeAuthorizationNote?: string;
+  dischargeOrderSource?: string;
+  dischargeDoctorAcknowledgedAt?: string;
   admittedAt: string;
   dischargedAt?: string;
   doctor: string;
@@ -126,6 +134,8 @@ export type InpatientAdmission = {
   wardNotes: Array<{ id: string; category: string; note: string; author: string; authorRole: string; recordedAt: string }>;
 };
 
+export type DischargeDoctor = { id: string; name: string; staffCode: string };
+
 export type AdmissionRequest = {
   id: string;
   patientId: string;
@@ -151,7 +161,7 @@ let inpatientCacheGeneration = 0;
 let inpatientSummaryRequest: Promise<InpatientSummary> | null = null;
 
 type InpatientSummary = {
-  wards: Array<{ id: string; name: string; code: string; location: string; tier: string; depositAmount: number; beds: Array<{ id: string; number: string; type: string; dailyRate: number; status: string }> }>;
+  wards: Array<{ id: string; name: string; code: string; location: string; tier: string; depositAmount: number; beds: Array<{ id: string; number: string; type: string; dailyRate: number; status: InpatientBed["status"]; maintenanceReason?: string }> }>;
   beds: InpatientBed[];
   admissions: InpatientAdmission[];
   admissionRequests: AdmissionRequest[];
@@ -164,7 +174,10 @@ type InpatientStore = InpatientSummary & {
   lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
+  dischargeDoctors: DischargeDoctor[];
+  hasLoadedDischargeDoctors: boolean;
   load: (refresh?: boolean) => Promise<InpatientSummary>;
+  loadDischargeDoctors: () => Promise<DischargeDoctor[]>;
   admit: (input: { patientNumber: string; bedId: string; doctorStaffCode: string; visitNumber?: string; diagnosis: string; notes?: string; depositAmount?: number; emergencyBypassReason?: string; hmoPreAuthCode?: string; hmoApprovedTier?: string; hmoApprovedDays?: number; hmoAuthorizationReason?: string; patientPayConsent?: boolean; patientPayConsentReason?: string; requestNumber?: string }) => Promise<InpatientAdmission>;
   createAdmissionRequest: (input: { patientNumber: string; visitNumber?: string; recommendedWardId?: string; recommendedWardType?: string; provisionalDiagnosis: string; clinicalNotes?: string; encounterDocumentation?: { diagnosis: string; physicalExamination: string; notes: string; treatmentPlan: string }; urgency: "routine" | "emergency" }) => Promise<AdmissionRequest>;
   authorizeAdmissionRequest: (requestNumber: string, input: { preAuthCode: string; approvedTier: string; approvedDays: number; reason?: string }) => Promise<AdmissionRequest>;
@@ -172,10 +185,13 @@ type InpatientStore = InpatientSummary & {
   createWard: (input: { name: string; code: string; location?: string; tier?: string; depositAmount: number }) => Promise<unknown>;
   updateWard: (wardId: string, input: { name?: string; location?: string; tier?: string; depositAmount?: number; active?: boolean }) => Promise<unknown>;
   createBed: (input: { wardId: string; bedNumber: string; type?: string; dailyRate: number; status?: "available" | "maintenance" | "cleaning" }) => Promise<unknown>;
-  updateBed: (bedId: string, input: { bedNumber?: string; type?: string; dailyRate?: number; status?: "available" | "maintenance" | "cleaning" }) => Promise<unknown>;
+  updateBed: (bedId: string, input: { bedNumber?: string; type?: string; dailyRate?: number; status?: "available" | "maintenance" | "cleaning"; reason?: string }) => Promise<unknown>;
   markBedReady: (bedId: string) => Promise<unknown>;
   recordWardNote: (admissionNumber: string, input: { category: "DOCTOR_ROUND" | "NURSING_MORNING" | "NURSING_AFTERNOON" | "NURSING_NIGHT" | "INCIDENT_PROCEDURE"; note: string }) => Promise<InpatientAdmission>;
-  initiateClinicalDischarge: (admissionNumber: string, input: { dischargeSummary: string; finalDiagnosis: string; takeHomeMedications?: Array<{ productId: string; medication: string; quantity: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string }> }) => Promise<InpatientAdmission>;
+  initiateClinicalDischarge: (admissionNumber: string, input: { dischargeSummary: string; finalDiagnosis?: string; dischargeAuthorizedById?: string; dischargeAuthorizationNote?: string; takeHomeMedications?: Array<{ productId: string; medication: string; quantity: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string }> }) => Promise<InpatientAdmission>;
+  acknowledgeDischarge: (admissionNumber: string) => Promise<InpatientAdmission>;
+  cancelDischarge: (admissionNumber: string, reason: string) => Promise<InpatientAdmission>;
+  recalculateFinalBill: (admissionNumber: string) => Promise<{ billNumber: string; billTotal: number; paidAmount: number; balanceDue: number; status: string }>;
   orderInpatientMedication: (admissionNumber: string, items: Array<{ productId: string; quantity: number; dosage?: string; route?: string; frequency?: string; duration?: string; notes?: string }>) => Promise<unknown>;
   checkout: (admissionNumber: string, overrideReason?: string) => Promise<InpatientAdmission>;
   cancelAdmission: (admissionNumber: string, reason: string) => Promise<InpatientAdmission>;
@@ -185,7 +201,6 @@ type InpatientStore = InpatientSummary & {
   observe: (admissionNumber: string, input: { temperature?: number; bloodPressure?: string; pulseRate?: number; respiratoryRate?: number; oxygenSaturation?: number; weight?: number; height?: number; remarks?: string }) => Promise<InpatientAdmission>;
   orderTreatment: (admissionNumber: string, input: { productId?: string; description: string; medicationType?: string; route?: string; dosage?: string; duration?: string; frequency?: string; instructions?: string; quantity: number; consumables?: Array<{ productId: string; quantity: number; role: "syringe" | "water_for_injection" | "cannula" }> }) => Promise<InpatientAdmission>;
   administerTreatment: (admissionNumber: string, orderNumber: string, input: { quantity: number; dose?: string; route?: string; site?: string; notes?: string }) => Promise<InpatientAdmission>;
-  discharge: (admissionNumber: string, summary: string) => Promise<InpatientAdmission>;
   invalidate: () => void;
 };
 
@@ -195,6 +210,8 @@ function replaceAdmission(admissions: InpatientAdmission[], admission: Inpatient
 
 function invalidateInpatientReceivers(patientNumber?: string) {
   void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
+  void import("@/lib/client/stores/hmo-store").then(({ useHmoStore }) => useHmoStore.getState().clearCache());
+  void import("@/lib/client/stores/dashboard-store").then(({ useDashboardStore }) => useDashboardStore.getState().clearCache());
   void import("@/lib/client/stores/laboratory-store").then(({ useLaboratoryStore }) => useLaboratoryStore.getState().invalidateRequests());
   void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => usePharmacyStore.getState().invalidate());
   void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => useClinicalStore.getState().invalidateQueue());
@@ -213,6 +230,8 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
   lastQueryKey: null,
   isLoading: false,
   error: null,
+  dischargeDoctors: [],
+  hasLoadedDischargeDoctors: false,
   load: async (refresh = false) => {
     if (get().hasLoaded && get().lastQueryKey === "summary" && !refresh) {
       return { wards: get().wards, beds: get().beds, admissions: get().admissions, admissionRequests: get().admissionRequests, stats: get().stats };
@@ -236,6 +255,12 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     })();
     inpatientSummaryRequest = request;
     return request;
+  },
+  loadDischargeDoctors: async () => {
+    if (get().hasLoadedDischargeDoctors) return get().dischargeDoctors;
+    const { doctors } = await apiRequest<{ doctors: DischargeDoctor[] }>("/api/inpatient/discharge-doctors");
+    set({ dischargeDoctors: doctors, hasLoadedDischargeDoctors: true });
+    return doctors;
   },
   admit: async (input) => {
     const { admission } = await apiRequest<{ admission: InpatientAdmission }>("/api/inpatient/admissions", {
@@ -332,12 +357,50 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     return admission;
   },
   initiateClinicalDischarge: async (admissionNumber, input) => {
+    let admission: InpatientAdmission;
+    try {
+      ({ admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/clinical-discharge`, {
+        method: "POST",
+        body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
+      }));
+    } catch (error) {
+      invalidateInpatientReceivers();
+      await get().load(true);
+      throw error;
+    }
+    set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
+    invalidateInpatientReceivers(admission.patientId);
+    await get().load(true);
+    return admission;
+  },
+  acknowledgeDischarge: async (admissionNumber) => {
     const { admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/clinical-discharge`, {
-      method: "POST",
-      body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
+      method: "PATCH",
+      body: JSON.stringify({ action: "acknowledge" }),
     });
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
+    invalidateInpatientReceivers(admission.patientId);
+    await get().load(true);
     return admission;
+  },
+  cancelDischarge: async (admissionNumber, reason) => {
+    const { admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/clinical-discharge`, {
+      method: "PATCH",
+      body: JSON.stringify({ action: "cancel", reason }),
+    });
+    set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
+    invalidateInpatientReceivers(admission.patientId);
+    await get().load(true);
+    return admission;
+  },
+  recalculateFinalBill: async (admissionNumber) => {
+    const result = await apiRequest<{ billNumber: string; billTotal: number; paidAmount: number; balanceDue: number; status: string }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/recalculate`, {
+      method: "POST",
+      body: JSON.stringify({ idempotencyKey: crypto.randomUUID() }),
+    });
+    invalidateInpatientReceivers();
+    await get().load(true);
+    return result;
   },
   orderInpatientMedication: async (admissionNumber, items) => {
     const { order } = await apiRequest<{ order: unknown }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/medications`, {
@@ -348,10 +411,17 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     return order;
   },
   checkout: async (admissionNumber, overrideReason) => {
-    const { admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/checkout`, {
-      method: "POST",
-      body: JSON.stringify({ overrideReason, idempotencyKey: crypto.randomUUID() }),
-    });
+    let admission: InpatientAdmission;
+    try {
+      ({ admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/checkout`, {
+        method: "POST",
+        body: JSON.stringify({ overrideReason, idempotencyKey: crypto.randomUUID() }),
+      }));
+    } catch (error) {
+      invalidateInpatientReceivers();
+      await get().load(true);
+      throw error;
+    }
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission), isLoaded: false }));
     invalidateInpatientReceivers(admission.patientId);
     await get().load(true);
@@ -416,18 +486,9 @@ export const useInpatientStore = create<InpatientStore>((set, get) => ({
     set((state) => ({ admissions: replaceAdmission(state.admissions, admission) }));
     return admission;
   },
-  discharge: async (admissionNumber, summary) => {
-    const { admission } = await apiRequest<{ admission: InpatientAdmission }>(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/discharge`, {
-      method: "POST",
-      body: JSON.stringify({ summary, idempotencyKey: crypto.randomUUID() }),
-    });
-    set((state) => ({ admissions: state.admissions.filter((item) => item.id !== admission.id), isLoaded: false }));
-    await get().load(true);
-    return admission;
-  },
   invalidate: () => {
     inpatientCacheGeneration += 1;
     inpatientSummaryRequest = null;
-    set({ wards: [], beds: [], admissions: [], admissionRequests: [], stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 }, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null });
+    set({ wards: [], beds: [], admissions: [], admissionRequests: [], stats: { totalBeds: 0, occupiedBeds: 0, availableBeds: 0, occupancyRate: 0 }, isLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null, dischargeDoctors: [], hasLoadedDischargeDoctors: false });
   },
 }));

@@ -17,6 +17,12 @@
 3. **Targeted Mutation Sync:** Re-fetch or invalidate `hasLoaded` only after a create/update mutation or an explicit Refresh action. Invalidate receiving department stores when a workflow handoff changes their data.
 4. **Why This Matters:** Avoid 2–5 second Neon PostgreSQL cold/warm round-trip stalls on every UI click, reduce redundant database load, keep badge counts consistent with list contents, and preserve responsive behavior across hospital roles. Large historical archives may remain server-paginated.
 
+## Unified Nursing Role
+
+- `nurse` is the only nursing staff role. Vitals, Injection Room, Vaccinations, and Inpatient remain separate routes/stations available to nurses.
+- Nursing access is granted for those station workflows and patient medical-record reads. Doctor's Queue, patient registration/billing, vaccine catalog/stock management, ward structure/pricing, and doctor-only inpatient actions remain restricted.
+- Historical audit role strings such as `vitals` and `injection_room` are retained and displayed with legacy labels; they are not valid current staff roles.
+
 ## Architecture completion
 
 ### Phase 0 - Workflow contract
@@ -139,7 +145,7 @@ The following items track corrections raised during end-to-end use. They do not 
 - `npx.cmd tsc --noEmit`, `npm.cmd run build`, and `git diff --check` passed for this correction set. The production build regenerated the Prisma client from the unchanged schema.
 - Focused mocked checks passed: unresolved active prescriptions block visit completion; cash and HMO pharmacy clearance can complete a visit; HMO completion sets the claim handoff and appends its audit event; nested billing-history responses normalize to the store shape; and stale appointment fetches cannot repopulate an invalidated patient workflow cache.
 - A live patient DTO read for `P-1013` returned `in_progress`, `doctorReviewRequired: false`, no pharmacy order statuses, and `prescriptionWaitingForPharmacy: true`. No seed or schema changes were run.
-- Live clinical DTO checks for `P-1013` returned `prescriptionWaitingForPharmacy: true` and `in_progress` for super admin, manager, doctor, vitals, and lab views; the UI status precedence therefore resolves the record to “With Pharmacy” for each role.
+- Historical pre-consolidation clinical DTO checks for `P-1013` returned `prescriptionWaitingForPharmacy: true` and `in_progress` for super admin, manager, doctor, the former vitals-role account, and lab views; the UI status precedence therefore resolved the record to “With Pharmacy” for each role.
 - The existing `npm.cmd run lint` script is not usable with the installed Next.js 16 CLI (`next lint` is interpreted as a directory). ESLint is not installed as a project dependency.
 - The `pg` deprecation warning was reproduced during a Prisma interactive transaction; its trace points into `@prisma/adapter-pg` (`PgTransaction.performIO`), not to a concurrent `Promise.all` in the new completion helper, whose transaction queries are sequential. The consultation-creation flow itself was not rerun and the adapter warning’s root cause remains unresolved; no dependency upgrade or transaction redesign was attempted.
 - Multiple-session support was confirmed by inspecting the login/session creation path, but a two-device browser test was not run.
@@ -428,6 +434,16 @@ The remaining routes already mount through the Zustand stores; mutation invalida
 - **Static verification:** `npx.cmd tsc --noEmit` passed; `git diff --check` passed.
 - No seed or live business mutation was run. Browser acceptance for the end-of-day sweep, balance credit, no-show, reschedule, late check-in, and expiry badges remains pending.
 
+### Follow-up extension — inpatient discharge reconciliation and checkout
+
+- Nurses can initiate discharge only with an active doctor authorizer and a non-empty verbal-order note; diagnosis and take-home medication ordering remain doctor/admin-only. The authorizing doctor or an administrator can acknowledge the non-blocking review badge.
+- Discharge initiation freezes bed charges at `dischargeInitiatedAt`, reconciles the existing canonical inpatient bill, and submits/refreshes a single HMO inpatient claim for final-discharge authorization.
+- Final-bill recalculation commits before checkout checks clearance. A newly due cash balance is persisted and returned as a structured `409` with the bill reference and exact amount due.
+- Cash checkout requires a zero balance; HMO checkout requires resolved claim items and zero patient-pay balance. Managers and super administrators can override with an audited reason.
+- Discharge can be cancelled by a doctor or administrator with an audited reason, resuming bed-charge accrual and keeping the existing bill open. Completed checkout closes the visit and moves the bed to cleaning.
+- Added nullable discharge authorization metadata and a refund-ledger entry type; the verified Neon schema delta was additive, `prisma db push` completed without data-loss flags, and no migration or seed was run.
+- **Verification:** Prisma schema validation/generation, live schema diff (no remaining delta), `npx.cmd tsc --noEmit`, `npm.cmd run build`, and `git diff --check` passed. No test business records were created; authenticated browser acceptance remains pending.
+
 ### Dashboard queue raw SQL column-name correction
 
 - Fixed row-lock queries used by the dashboard-triggered stale-session sweep and bill cancellation. Prisma maps these tables to snake_case names, while their unmapped scalar columns remain camelCase (`visitId`, `billId`); the raw SQL had incorrectly used snake_case column names.
@@ -443,3 +459,13 @@ The remaining routes already mount through the Zustand stores; mutation invalida
 - Seed definitions now include four standard shifts, all 14 appointment types, and Day/Night/On-Call doctor duty examples. The demo seed was not run because `prisma/seed.ts` deletes all existing operational records.
 - Added the supplied public favicon and SVG mark to app metadata, login, header, and sidebar.
 - **Static verification:** `npx.cmd prisma validate`, `npm.cmd run db:generate`, `npx.cmd tsc --noEmit`, and `git diff --check` pass. `npm.cmd run db:push` synchronized the additive schema. Seed and browser acceptance were not run.
+
+### Follow-up extension — partial HMO coverage and split billing
+
+- Added additive bill, bill-item, claim, and claim-item coverage fields for full, percentage, fixed-cap, and itemized decisions, plus authorization codes/notes and patient-account coverage refunds. The schema was generated and pushed to the active Neon database without migration files.
+- A shared `Prisma.Decimal` calculator applies two-decimal currency rounding and validates the invariant that HMO coverage plus patient responsibility equals each gross line and bill total.
+- HMO Desk decisions update the canonical source bill and claim line amounts; claimable values use only the HMO-covered share. Authorization codes are required for non-zero coverage, while notes remain required for reduced or rejected lines.
+- Cash Point collects only the patient share and shows the covered amount, authorization reference, amount paid, and remaining co-pay. HMO-only bills with no patient share do not require a Cash Point stop.
+- Pre-service laboratory, pharmacy/injection, and vaccination authorization flows persist splits and enforce patient-balance gates before execution. Claim review applies the same split to OPD and inpatient bills; inpatient checkout checks the patient share and HMO clearance.
+- Patient-exit expiry credits only patient-paid funds for unfulfilled split lines and recalculates the remaining bill; coverage adjustments and refunds are audited.
+- **Verification:** Percentage, fixed-cap, and mixed itemized calculations were programmatically checked for exact totals; Prisma schema validation, TypeScript checking, and `git diff --check` pass. Live authenticated workflow/browser acceptance and live payment/expiry scenarios remain pending.

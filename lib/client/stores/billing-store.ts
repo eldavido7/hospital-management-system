@@ -12,6 +12,12 @@ export interface BillingItem {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+  hmoDecision?: "pending" | "approved" | "partial" | "rejected";
+  hmoCoverageMode?: "full" | "percentage" | "fixed" | "excluded";
+  hmoCoveragePercent?: number;
+  hmoCoveredAmount: number;
+  patientShareAmount: number;
+  hmoDecisionNote?: string;
   sourceDepartment?: string;
   sourceId?: string;
 }
@@ -21,6 +27,7 @@ export interface BillingBill {
   patientId: string;
   patientName: string;
   patientType: "cash" | "hmo";
+  hmoProviderName?: string;
   isStaff: boolean;
   visitId?: string;
   visitNumber?: string;
@@ -36,6 +43,11 @@ export interface BillingBill {
   discountAmount: number;
   originalTotal: number;
   total: number;
+  hmoCoverageMode?: "full" | "percentage" | "fixed" | "itemized";
+  hmoCoveredAmount: number;
+  patientShareAmount: number;
+  hmoAuthorizationCode?: string;
+  hmoDecisionNote?: string;
   paidAmount: number;
   balanceDue: number;
   doseItems: Array<{
@@ -91,7 +103,8 @@ export type PatientAccountTransaction = {
     | "bill_debit"
     | "cancellation_credit"
     | "consultation_adjustment_credit"
-    | "CREDIT_UNUSED_SERVICE";
+    | "CREDIT_UNUSED_SERVICE"
+    | "inpatient_discharge_refund";
   amount: number;
   balanceAfter: number;
   billId?: string;
@@ -114,6 +127,8 @@ export function patientAccountTransactionLabel(
       return "Consultation Adjustment";
     case "CREDIT_UNUSED_SERVICE":
       return "Unused-Service Credit";
+    case "inpatient_discharge_refund":
+      return "Inpatient Discharge Refund";
   }
 }
 
@@ -215,6 +230,12 @@ function invalidateDownstreamCaches(bill?: BillingBill) {
   });
   void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => {
     useInpatientStore.getState().invalidate();
+  });
+  void import("@/lib/client/stores/hmo-store").then(({ useHmoStore }) => {
+    useHmoStore.getState().clearCache();
+  });
+  void import("@/lib/client/stores/dashboard-store").then(({ useDashboardStore }) => {
+    useDashboardStore.getState().clearCache();
   });
   void import("@/lib/client/stores/clinical-store").then(({ useClinicalStore }) => {
     useClinicalStore.getState().invalidateQueue();
@@ -660,6 +681,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
       paymentHistoryCache.clear();
       invalidateAccountCache(result.bill.patientId);
       invalidatePatientHistory(result.bill.patientId);
+      invalidateDownstreamCaches(result.bill);
       if (get().account?.patientNumber === result.bill.patientId) set({ account: null });
       if (get().patientHistory?.patientNumber === result.bill.patientId) set({ patientHistory: null });
       void get().loadAccount(result.bill.patientId, true).catch((refreshError) => {

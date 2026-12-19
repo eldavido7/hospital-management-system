@@ -82,18 +82,21 @@ function paidAmount(bill: PatientExitBill) {
 }
 
 function isFullyPaid(bill: PatientExitBill) {
-  return bill.total.gt(0) && paidAmount(bill).gte(bill.total);
+  const payable = bill.hmoCoverageMode ? bill.patientShareAmount : bill.total;
+  return payable.gt(0) && paidAmount(bill).gte(payable);
 }
 
 function adjustedLineTotal(bill: PatientExitBill, item: PatientExitBillItem) {
+  if (bill.hmoCoverageMode) return money(item.patientShareAmount);
   if (bill.subtotal.lte(0)) return new Prisma.Decimal(0);
   return money(item.lineTotal.mul(bill.total).div(bill.subtotal));
 }
 
 function paidLineAmount(bill: PatientExitBill, item: PatientExitBillItem) {
-  if (bill.total.lte(0)) return new Prisma.Decimal(0);
-  const paid = paidAmount(bill).lt(bill.total) ? paidAmount(bill) : bill.total;
-  return money(adjustedLineTotal(bill, item).mul(paid).div(bill.total));
+  const payable = bill.hmoCoverageMode ? bill.patientShareAmount : bill.total;
+  if (payable.lte(0)) return new Prisma.Decimal(0);
+  const paid = paidAmount(bill).lt(payable) ? paidAmount(bill) : payable;
+  return money(adjustedLineTotal(bill, item).mul(paid).div(payable));
 }
 
 function visitBillIsCash(
@@ -103,6 +106,7 @@ function visitBillIsCash(
   medication?: PatientExitVisit["medicationOrders"][number],
 ) {
   return effectiveVisitPaymentMode({ paymentMode: visit.paymentMode, patient: visit.patient }) === "cash" ||
+    Boolean(bill.hmoCoverageMode) ||
     Boolean(bill.patientPayConsentAt || lab?.patientPayConsentAt || medication?.patientPayConsentAt);
 }
 
@@ -541,9 +545,33 @@ export async function closeVisitForPatientExit(
 
       const refreshedItems = await tx.billItem.findMany({
         where: { billId: bill.id },
-        select: { status: true },
+        select: {
+          status: true,
+          lineTotal: true,
+          hmoCoveredAmount: true,
+          patientShareAmount: true,
+        },
       });
       billHasPendingLines = refreshedItems.some((item) => item.status === "active");
+      if (bill.hmoCoverageMode && billHasPendingLines) {
+        const activeLines = refreshedItems.filter((item) => item.status === "active");
+        const activeTotal = money(activeLines.reduce((sum, item) => sum.add(item.lineTotal), new Prisma.Decimal(0)));
+        const activeHmoCovered = money(activeLines.reduce((sum, item) => sum.add(item.hmoCoveredAmount), new Prisma.Decimal(0)));
+        const activePatientShare = money(activeLines.reduce((sum, item) => sum.add(item.patientShareAmount), new Prisma.Decimal(0)));
+        const billPaid = paidAmount(bill);
+        await tx.bill.update({
+          where: { id: bill.id },
+          data: {
+            subtotal: activeTotal,
+            total: activeTotal,
+            hmoCoveredAmount: activeHmoCovered,
+            patientShareAmount: activePatientShare,
+            status: activePatientShare.isZero()
+              ? "billed"
+              : billPaid.gte(activePatientShare) ? "paid" : "pending",
+          },
+        });
+      }
       if (!billHasPendingLines && refreshedItems.length > 0) {
         await tx.bill.update({
           where: { id: bill.id },

@@ -21,6 +21,7 @@ export const billInclude = {
       lastName: true,
       patientType: true,
       isStaff: true,
+      hmoProvider: { select: { name: true } },
     },
   },
   items: { orderBy: { createdAt: "asc" as const } },
@@ -73,15 +74,21 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
   const payment = bill.payments[0];
   const subtotal = Number(bill.subtotal);
   const paidAmount = Number(money(bill.payments.reduce((sum, entry) => sum.add(entry.amount), new Prisma.Decimal(0))));
-  const discount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const discount = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(configuredStaffDiscount)
     : Number(bill.discountPercent);
-  const discountAmount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const discountAmount = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(money(new Prisma.Decimal(subtotal).mul(discount).div(100)))
     : Number(bill.discountAmount);
-  const total = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
+  const total = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff && configuredStaffDiscount !== undefined
     ? Number(money(new Prisma.Decimal(subtotal).sub(discountAmount)))
     : Number(bill.total);
+  const hmoCoveredAmount = bill.hmoCoverageMode
+    ? Number(money(bill.hmoCoveredAmount))
+    : 0;
+  const patientShareAmount = bill.hmoCoverageMode
+    ? Number(money(bill.patientShareAmount))
+    : total;
   const doseItems = (bill.medicationOrder?.items ?? [])
     .filter((item) => item.form.toLowerCase() === "injection" && item.dosesOrdered > 0)
     .map((item) => {
@@ -89,10 +96,12 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
       const baseSourceIds = [item.id, ...accessories.filter((candidate) => candidate.bundleRole !== "cannula").map((candidate) => candidate.id)];
       const cannulaSourceIds = accessories.filter((candidate) => candidate.bundleRole === "cannula").map((candidate) => candidate.id);
       const baseLineTotal = bill.items.filter((line) => line.sourceId && baseSourceIds.includes(line.sourceId))
-        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+        .reduce((sum, line) => sum.add(bill.hmoCoverageMode ? line.patientShareAmount : line.lineTotal), new Prisma.Decimal(0));
       const cannulaLineTotal = bill.items.filter((line) => line.sourceId && cannulaSourceIds.includes(line.sourceId))
-        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
-      const totalRatioDecimal = bill.subtotal.isZero() ? new Prisma.Decimal(1) : new Prisma.Decimal(total).div(bill.subtotal);
+        .reduce((sum, line) => sum.add(bill.hmoCoverageMode ? line.patientShareAmount : line.lineTotal), new Prisma.Decimal(0));
+      const totalRatioDecimal = bill.hmoCoverageMode
+        ? new Prisma.Decimal(1)
+        : bill.subtotal.isZero() ? new Prisma.Decimal(1) : new Prisma.Decimal(total).div(bill.subtotal);
       const additionalDoseAmount = baseLineTotal.mul(totalRatioDecimal).div(item.dosesOrdered).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
       const firstDoseAmount = additionalDoseAmount.add(
         item.dosesPaid === 0 ? cannulaLineTotal.mul(totalRatioDecimal) : 0,
@@ -114,11 +123,13 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
     patientId: bill.patient.patientNumber,
     patientName: `${bill.patient.firstName} ${bill.patient.lastName}`.trim(),
     patientType: bill.patient.patientType,
+    hmoProviderName: bill.patient.hmoProvider?.name ?? undefined,
     isStaff: bill.patient.isStaff,
     visitId: bill.visitId ?? undefined,
     visitNumber: bill.visit?.visitNumber,
     visitStatus: bill.visit?.status,
     canUseAccountBalance: (bill.visit?.paymentMode ?? bill.visit?.patient.patientType ?? bill.patient.patientType) === "cash"
+      || Boolean(bill.hmoCoverageMode && bill.patientShareAmount.gt(0))
       || Boolean(bill.patientPayConsentAt || bill.labRequest?.patientPayConsentAt || bill.medicationOrder?.patientPayConsentAt),
     date: bill.createdAt.toISOString().slice(0, 10),
     status: bill.status,
@@ -130,6 +141,12 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
       quantity: Number(item.quantity),
       unitPrice: Number(item.unitPrice),
       lineTotal: Number(item.lineTotal),
+      hmoDecision: item.hmoDecision ?? undefined,
+      hmoCoverageMode: item.hmoCoverageMode ?? undefined,
+      hmoCoveragePercent: item.hmoCoveragePercent === null ? undefined : Number(item.hmoCoveragePercent),
+      hmoCoveredAmount: bill.hmoCoverageMode ? Number(item.hmoCoveredAmount) : 0,
+      patientShareAmount: bill.hmoCoverageMode ? Number(item.patientShareAmount) : Number(item.lineTotal),
+      hmoDecisionNote: item.hmoDecisionNote ?? undefined,
       sourceDepartment: item.sourceDepartment ?? undefined,
       sourceId: item.sourceId ?? undefined,
     })),
@@ -138,8 +155,13 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
     discountAmount,
     originalTotal: subtotal,
     total,
+    hmoCoverageMode: bill.hmoCoverageMode ?? undefined,
+    hmoCoveredAmount,
+    patientShareAmount,
+    hmoAuthorizationCode: bill.hmoAuthorizationCode ?? undefined,
+    hmoDecisionNote: bill.hmoDecisionNote ?? undefined,
     paidAmount,
-    balanceDue: Number(money(Math.max(0, total - paidAmount))),
+    balanceDue: Number(money(Math.max(0, patientShareAmount - paidAmount))),
     doseItems,
     paymentMethod: payment?.method,
     paymentReference: payment?.externalReference ?? payment?.paymentNumber,
@@ -175,6 +197,117 @@ export function toBillDto(bill: BillWithDetails, configuredStaffDiscount?: Prism
 
 export function money(value: Prisma.Decimal | number | string) {
   return new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+}
+
+export type HmoCoverageMode = "full" | "percentage" | "fixed" | "itemized";
+export type HmoLineCoverageMode = "full" | "percentage" | "fixed" | "excluded";
+
+export type HmoCoverageLineInput = {
+  id: string;
+  amount: Prisma.Decimal | number | string;
+  mode?: HmoLineCoverageMode;
+  percentage?: number;
+  fixedAmount?: Prisma.Decimal | number | string;
+  note?: string;
+};
+
+export function calculateHmoCoverage(input: {
+  mode: HmoCoverageMode;
+  lines: HmoCoverageLineInput[];
+  percentage?: number;
+  fixedAmount?: Prisma.Decimal | number | string;
+  note?: string;
+}) {
+  const amounts = input.lines.map((line) => money(line.amount));
+  const total = money(amounts.reduce((sum, amount) => sum.add(amount), new Prisma.Decimal(0)));
+  const normalizedPercentage = (percentage: number | undefined) => {
+    if (percentage === undefined || !Number.isFinite(percentage) || percentage < 0 || percentage > 100) {
+      throw new ApiError(400, "Coverage percentage must be between 0 and 100.", "INVALID_HMO_PERCENTAGE");
+    }
+    return new Prisma.Decimal(percentage);
+  };
+  let coveredAmounts: Prisma.Decimal[];
+
+  if (input.mode === "full") {
+    coveredAmounts = amounts;
+  } else if (input.mode === "percentage") {
+    const ratio = normalizedPercentage(input.percentage).div(100);
+    coveredAmounts = amounts.map((amount) => money(amount.mul(ratio)));
+  } else if (input.mode === "fixed") {
+    if (input.fixedAmount === undefined) {
+      throw new ApiError(400, "A fixed coverage amount is required.", "FIXED_HMO_AMOUNT_REQUIRED");
+    }
+    const requested = money(input.fixedAmount);
+    if (requested.lt(0)) throw new ApiError(400, "Fixed coverage cannot be negative.", "INVALID_FIXED_HMO_AMOUNT");
+    const target = Prisma.Decimal.min(requested, total);
+    coveredAmounts = allocateProportionally(amounts, target);
+  } else {
+    if (input.lines.some((line) => !line.mode)) {
+      throw new ApiError(400, "Choose a coverage decision for every line item.", "ITEM_COVERAGE_REQUIRED");
+    }
+    coveredAmounts = input.lines.map((line, index) => {
+      const amount = amounts[index];
+      if (line.mode === "full") return amount;
+      if (line.mode === "excluded") return new Prisma.Decimal(0);
+      if (line.mode === "percentage") return money(amount.mul(normalizedPercentage(line.percentage).div(100)));
+      if (line.mode === "fixed") {
+        if (line.fixedAmount === undefined) {
+          throw new ApiError(400, `A fixed coverage amount is required for ${line.id}.`, "FIXED_HMO_AMOUNT_REQUIRED");
+        }
+        const fixed = money(line.fixedAmount);
+        if (fixed.lt(0)) throw new ApiError(400, `Coverage cannot be negative for ${line.id}.`, "INVALID_FIXED_HMO_AMOUNT");
+        return Prisma.Decimal.min(fixed, amount);
+      }
+      throw new ApiError(400, `Invalid coverage mode for ${line.id}.`, "INVALID_ITEM_COVERAGE_MODE");
+    });
+  }
+
+  const lines = input.lines.map((line, index) => {
+    const amount = amounts[index];
+    const covered = Prisma.Decimal.min(Prisma.Decimal.max(coveredAmounts[index] ?? 0, 0), amount);
+    const patientShare = money(amount.sub(covered));
+    const note = line.note?.trim() || input.note?.trim() || "";
+    if (patientShare.gt(0) && !note) {
+      throw new ApiError(400, `A decision note is required for reduced coverage on ${line.id}.`, "HMO_REDUCTION_NOTE_REQUIRED");
+    }
+    return {
+      id: line.id,
+      amount,
+      hmoCoveredAmount: money(covered),
+      patientShareAmount: patientShare,
+      decision: covered.isZero() ? "rejected" : patientShare.isZero() ? "approved" : "partial",
+      coverageMode: input.mode === "itemized" ? line.mode! : input.mode,
+      coveragePercent: input.mode === "percentage"
+        ? normalizedPercentage(input.percentage)
+        : input.mode === "itemized" && line.mode === "percentage"
+          ? normalizedPercentage(line.percentage)
+          : null,
+      decisionNote: note || null,
+    };
+  });
+  const hmoCoveredAmount = money(lines.reduce((sum, line) => sum.add(line.hmoCoveredAmount), new Prisma.Decimal(0)));
+  const patientShareAmount = money(total.sub(hmoCoveredAmount));
+  if (!hmoCoveredAmount.add(patientShareAmount).equals(total)) {
+    throw new ApiError(500, "HMO coverage allocation did not balance to the bill total.", "HMO_SPLIT_MISMATCH");
+  }
+  return {
+    total,
+    hmoCoveredAmount,
+    patientShareAmount,
+    lines,
+  };
+}
+
+function allocateProportionally(amounts: Prisma.Decimal[], target: Prisma.Decimal) {
+  const total = amounts.reduce((sum, amount) => sum.add(amount), new Prisma.Decimal(0));
+  if (total.isZero() || target.isZero()) return amounts.map(() => new Prisma.Decimal(0));
+  let allocated = new Prisma.Decimal(0);
+  return amounts.map((amount, index) => {
+    if (index === amounts.length - 1) return money(target.sub(allocated));
+    const portion = money(target.mul(amount).div(total));
+    allocated = allocated.add(portion);
+    return portion;
+  });
 }
 
 export async function nextBillNumber(tx: DbWriter) {
@@ -518,15 +651,21 @@ export async function payBillInTransaction(
     !!bill.patientPayConsentAt ||
     !!labRequest?.patientPayConsentAt ||
     !!bill.medicationOrder?.patientPayConsentAt;
-  if (visitPaymentMode !== "cash" && !isConsentedPatientPayBill) {
+  if (visitPaymentMode !== "cash" && !isConsentedPatientPayBill && !bill.hmoCoverageMode) {
     throw new ApiError(409, "HMO billing is handled through HMO authorization.", "HMO_BILLING_UNAVAILABLE");
+  }
+  if (visitPaymentMode !== "cash" && bill.hmoCoverageMode && !money(bill.hmoCoveredAmount.add(bill.patientShareAmount)).equals(money(bill.total))) {
+    throw new ApiError(409, "The HMO coverage split is incomplete. Refresh the bill and contact HMO Desk.", "HMO_SPLIT_INCOMPLETE");
   }
 
   const settings = await tx.hospitalSettings.findUnique({ where: { id: "default" }, select: { staffDiscount: true } });
   const subtotal = money(bill.subtotal);
-  const discountPercent = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(settings?.staffDiscount ?? 0) : money(bill.discountPercent);
-  const discountAmount = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.mul(discountPercent).div(100)) : money(bill.discountAmount);
-  const total = bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.sub(discountAmount)) : money(bill.total);
+  const discountPercent = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(settings?.staffDiscount ?? 0) : money(bill.discountPercent);
+  const discountAmount = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.mul(discountPercent).div(100)) : money(bill.discountAmount);
+  const total = !bill.hmoCoverageMode && bill.status === "pending" && bill.payments.length === 0 && bill.applyStaffDiscount && bill.patient.isStaff ? money(subtotal.sub(discountAmount)) : money(bill.total);
+  const patientPayable = bill.hmoCoverageMode
+    ? money(bill.patientShareAmount)
+    : total;
   const totalRatio = subtotal.isZero() ? new Prisma.Decimal(1) : total.div(subtotal);
   const previousPaid = money(bill.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0)));
   const availableBalance = input.method === "balance"
@@ -535,7 +674,7 @@ export async function payBillInTransaction(
   let paymentAmount: Prisma.Decimal;
   let dosePaymentItems: Array<{ itemId: string; doses: number; amount: Prisma.Decimal }> = [];
   if (input.doseAllocations?.length) {
-    if (bill.type !== "pharmacy" || (visitPaymentMode !== "cash" && !isConsentedPatientPayBill)) {
+    if (bill.type !== "pharmacy" || (visitPaymentMode !== "cash" && !isConsentedPatientPayBill && !bill.hmoCoverageMode)) {
       throw new ApiError(400, "Per-dose payments are only available for cash pharmacy bills.", "DOSE_PAYMENT_UNAVAILABLE");
     }
     const order = await tx.medicationOrder.findUnique({
@@ -555,36 +694,36 @@ export async function payBillInTransaction(
       const accessories = order.items.filter((candidate) => candidate.bundleForItemId === item.id);
       const baseLineTotal = bill.items
         .filter((line) => line.sourceId === item.id || accessories.some((accessory) => accessory.id === line.sourceId && accessory.bundleRole !== "cannula"))
-        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+        .reduce((sum, line) => sum.add(bill.hmoCoverageMode ? line.patientShareAmount : line.lineTotal), new Prisma.Decimal(0));
       const cannulaTotal = bill.items
         .filter((line) => accessories.some((accessory) => accessory.id === line.sourceId && accessory.bundleRole === "cannula"))
-        .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0));
+        .reduce((sum, line) => sum.add(bill.hmoCoverageMode ? line.patientShareAmount : line.lineTotal), new Prisma.Decimal(0));
       const includesCannula = item.dosesPaid === 0;
-      const fullLineAmount = money(baseLineTotal.add(includesCannula ? cannulaTotal : 0).mul(totalRatio));
+      const fullLineAmount = money(baseLineTotal.add(includesCannula ? cannulaTotal : 0).mul(bill.hmoCoverageMode ? 1 : totalRatio));
       const remainingDoseCount = item.dosesOrdered - item.dosesPaid;
       const previousAllocated = money(item.dosePaymentAllocations.reduce((sum, prior) => sum.add(prior.amount), new Prisma.Decimal(0)));
       const amount = allocation.doses === remainingDoseCount
         ? money(fullLineAmount.sub(previousAllocated))
-        : money(baseLineTotal.mul(totalRatio).div(item.dosesOrdered).mul(allocation.doses).add(includesCannula ? cannulaTotal.mul(totalRatio) : 0));
+        : money(baseLineTotal.mul(bill.hmoCoverageMode ? 1 : totalRatio).div(item.dosesOrdered).mul(allocation.doses).add(includesCannula ? cannulaTotal.mul(bill.hmoCoverageMode ? 1 : totalRatio) : 0));
       if (amount.lt(0)) throw new ApiError(400, "Dose payment amount must be non-negative.", "INVALID_DOSE_ALLOCATION");
       dosePaymentItems.push({ itemId: item.id, doses: allocation.doses, amount });
     }
     paymentAmount = money(dosePaymentItems.reduce((sum, allocation) => sum.add(allocation.amount), new Prisma.Decimal(0)));
   } else {
-    const remaining = money(total.sub(previousPaid));
+    const remaining = money(patientPayable.sub(previousPaid));
     paymentAmount = input.method === "balance" && availableBalance.lt(remaining)
       ? money(availableBalance)
       : remaining;
   }
   if (paymentAmount.lte(0)) throw new ApiError(409, "There is no available patient balance to apply.", "INSUFFICIENT_ACCOUNT_BALANCE");
   const newPaidTotal = money(previousPaid.add(paymentAmount));
-  if (newPaidTotal.gt(total)) throw new ApiError(409, "The payment exceeds the remaining bill balance.", "PAYMENT_EXCEEDS_BALANCE");
-  const fullyPaid = newPaidTotal.gte(total);
+  if (newPaidTotal.gt(patientPayable)) throw new ApiError(409, "The payment exceeds the patient balance due.", "PAYMENT_EXCEEDS_BALANCE");
+  const fullyPaid = newPaidTotal.gte(patientPayable);
 
   if (input.method === "balance") {
     const account = await tx.patientAccount.upsert({
       where: { patientId: bill.patientId },
-      create: { patientId: bill.patientId, balance: 0 },
+      create: { patient: { connect: { id: bill.patientId } }, balance: 0 },
       update: {},
     });
     const debited = await tx.patientAccount.updateMany({
@@ -603,18 +742,43 @@ export async function payBillInTransaction(
   const payment = await tx.billPayment.create({
     data: {
       paymentNumber: await nextReceiptNumber(tx),
-      billId: bill.id,
+      bill: { connect: { id: bill.id } },
       amount: paymentAmount,
       method: input.method,
       externalReference: input.reference?.trim() || null,
-      cashierId: input.actorId,
+      cashier: { connect: { id: input.actorId } },
       idempotencyKey: input.idempotencyKey,
     },
   });
 
+  const inpatientAdmission = await tx.admission.findUnique({
+    where: { billId: bill.id },
+    select: { id: true, depositAmount: true },
+  });
+  if (inpatientAdmission) {
+    const refundRows = await tx.patientAccountTransaction.aggregate({
+      where: { billId: bill.id, type: "inpatient_discharge_refund" },
+      _sum: { amount: true },
+    });
+    const paidAfterRefunds = money(newPaidTotal.sub(refundRows._sum.amount ?? 0));
+    await tx.admission.update({
+      where: { id: inpatientAdmission.id },
+      data: {
+        balancePaid: paidAfterRefunds,
+        netBalanceDue: money(Prisma.Decimal.max(patientPayable.sub(paidAfterRefunds), 0)),
+        depositApplied: money(Prisma.Decimal.min(inpatientAdmission.depositAmount, paidAfterRefunds)),
+      },
+    });
+  }
+
   for (const allocation of dosePaymentItems) {
     await tx.medicationDosePaymentAllocation.create({
-      data: { paymentId: payment.id, itemId: allocation.itemId, doses: allocation.doses, amount: allocation.amount },
+      data: {
+        payment: { connect: { id: payment.id } },
+        item: { connect: { id: allocation.itemId } },
+        doses: allocation.doses,
+        amount: allocation.amount,
+      },
     });
     await tx.medicationOrderItem.update({
       where: { id: allocation.itemId },
@@ -644,10 +808,11 @@ export async function payBillInTransaction(
     await tx.visit.updateMany({ where: { id: bill.visitId, status: "awaiting_payment" }, data: { status: "awaiting_vitals" } });
   }
   if (bill.type === "laboratory") {
-    if (!labRequest || labRequest.status !== "awaiting_payment") {
+    const splitHmoRequest = bill.hmoCoverageMode && labRequest && ["authorized", "in_progress"].includes(labRequest.status);
+    if (!labRequest || (labRequest.status !== "awaiting_payment" && !splitHmoRequest)) {
       throw new ApiError(409, "The laboratory request is no longer awaiting payment.", "INVALID_LAB_PAYMENT_STATE");
     }
-    if (fullyPaid) {
+    if (fullyPaid && labRequest.status === "awaiting_payment") {
       const authorized = await tx.labRequest.updateMany({
         where: { id: labRequest.id, status: "awaiting_payment" },
         data: { status: "authorized" },
@@ -656,7 +821,7 @@ export async function payBillInTransaction(
     }
   }
   if (bill.type === "pharmacy") {
-    if (fullyPaid && (visitPaymentMode === "cash" || isConsentedPatientPayBill)) {
+    if (fullyPaid && (visitPaymentMode === "cash" || isConsentedPatientPayBill || bill.hmoCoverageMode)) {
       const pharmacyOrder = await tx.medicationOrder.findUnique({
         where: { billId: bill.id },
         include: { items: { include: { dosePaymentAllocations: true } } },
@@ -673,8 +838,7 @@ export async function payBillInTransaction(
             const allocatedAmount = item.dosePaymentAllocations.reduce((sum, allocation) => sum.add(allocation.amount), new Prisma.Decimal(0));
             const doseAmount = money(bill.items
               .filter((line) => line.sourceId && relatedIds.includes(line.sourceId))
-              .reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0))
-              .mul(totalRatio)
+              .reduce((sum, line) => sum.add(bill.hmoCoverageMode ? line.patientShareAmount : line.lineTotal.mul(totalRatio)), new Prisma.Decimal(0))
               .sub(allocatedAmount));
             await tx.medicationDosePaymentAllocation.create({
               data: { paymentId: payment.id, itemId: item.id, doses: remainingDoses, amount: doseAmount },

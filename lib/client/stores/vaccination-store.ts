@@ -28,6 +28,10 @@ export type VaccinationOrder = {
   rejectionReason?: string;
   billNumber?: string;
   billStatus?: string;
+  hmoCoveredAmount?: number;
+  patientShareAmount?: number;
+  alreadyPaidAmount?: number;
+  billItems: Array<{ id: string; description: string; amount: number }>;
   createdBy: string;
   reviewedBy?: string;
   administeredAt?: string;
@@ -56,7 +60,18 @@ type VaccinationStore = {
   schedule: (input: { patientNumber: string; vaccineCode: string; doseType: VaccinationOrder["doseType"]; date: string; time: string; notes?: string }) => Promise<VaccinationOrder>;
   checkIn: (orderNumber: string) => Promise<VaccinationOrder>;
   review: (input: { orderNumber: string; decision: "approve" | "deny"; reason: string; eligibilityOverrideReason?: string }) => Promise<VaccinationOrder>;
-  authorize: (orderNumber: string, decision: "approve" | "reject", reason: string) => Promise<VaccinationOrder>;
+  authorize: (
+    orderNumber: string,
+    decision: "approve" | "reject",
+    reason: string,
+    coverage?: {
+      coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+      percentage?: number;
+      fixedAmount?: number;
+      authorizationCode?: string;
+      itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+    },
+  ) => Promise<VaccinationOrder>;
   administer: (input: { orderNumber: string; dose: string; route: string; site: string; notes: string }) => Promise<VaccinationOrder>;
   defer: (orderNumber: string, reason: string) => Promise<VaccinationOrder>;
   reschedule: (orderNumber: string, date: string, time: string) => Promise<VaccinationOrder>;
@@ -88,6 +103,9 @@ function invalidateVaccinationReceivers(order: VaccinationOrder) {
   void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
   void import("@/lib/client/stores/appointment-store").then(({ useAppointmentStore }) => useAppointmentStore.getState().invalidateWorkflowStatus(order.patientId));
   void import("@/lib/client/stores/pharmacy-store").then(({ usePharmacyStore }) => usePharmacyStore.getState().invalidate());
+  void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => useInpatientStore.getState().invalidate());
+  void import("@/lib/client/stores/dashboard-store").then(({ useDashboardStore }) => useDashboardStore.getState().clearCache());
+  void import("@/lib/client/stores/hmo-store").then(({ useHmoStore }) => useHmoStore.getState().clearCache());
 }
 
 export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
@@ -176,10 +194,10 @@ export const useVaccinationStore = create<VaccinationStore>((set, get) => ({
     return vaccination;
   },
 
-  authorize: async (orderNumber, decision, reason) => {
+  authorize: async (orderNumber, decision, reason, coverage) => {
     const { vaccination } = await apiRequest<{ vaccination: VaccinationOrder }>(`/api/vaccinations/${encodeURIComponent(orderNumber)}/authorization`, {
       method: "POST",
-      body: JSON.stringify({ decision, reason }),
+      body: JSON.stringify({ decision, reason, ...coverage }),
     });
     set((state) => ({ orders: replaceOrder(state.orders, vaccination) }));
     invalidateVaccinationReceivers(vaccination);

@@ -214,11 +214,6 @@ export default function DashboardPage() {
           ["Today's Appointments", appointments.length],
           ["Checked In", appointments.filter((item) => item.status === "In Progress").length],
         ];
-      case "vitals":
-        return [
-          ["Triage Waiting", triageWaiting],
-          ["Appointments Today", appointments.length],
-        ];
       case "doctor":
         return [
           ["Doctor Queue", appointments.filter((item) => item.visitStatus === "in_progress").length],
@@ -233,11 +228,6 @@ export default function DashboardPage() {
         return [
           ["Pharmacy Queue", pharmacyWaiting],
           ["Appointments Today", appointments.length],
-        ];
-      case "injection_room":
-        return [
-          ["Active Pharmacy/Injections", pharmacyWaiting],
-          ["Today's Vaccinations", appointments.filter((item) => item.type === "Vaccination").length],
         ];
       case "hmo_desk":
         return [
@@ -311,24 +301,6 @@ export default function DashboardPage() {
             action: () => router.push("/vaccinations"),
           },
         ];
-      case "vitals":
-        return [
-          {
-            title: "Record Vitals",
-            icon: <Activity className="h-5 w-5" />,
-            action: () => router.push("/vitals"),
-          },
-          {
-            title: "Patient Records",
-            icon: <FileText className="h-5 w-5" />,
-            action: () => router.push("/patients/search"),
-          },
-          {
-            title: "Inpatient",
-            icon: <Users className="h-5 w-5" />,
-            action: () => router.push("/inpatient"),
-          },
-        ];
       case "registration":
         return [
           {
@@ -386,29 +358,6 @@ export default function DashboardPage() {
             title: "Consumables",
             icon: <Clipboard className="h-5 w-5" />,
             action: () => router.push("/pharmacy/consumables"),
-          },
-        ];
-      case "injection_room":
-        return [
-          {
-            title: "Injections",
-            icon: <Syringe className="h-5 w-5" />,
-            action: () => router.push("/injection-room"),
-          },
-          {
-            title: "Patient Records",
-            icon: <FileText className="h-5 w-5" />,
-            action: () => router.push("/patients/search"),
-          },
-          {
-            title: "Vaccinations",
-            icon: <Syringe className="h-5 w-5" />,
-            action: () => router.push("/vaccinations"),
-          },
-          {
-            title: "Inpatient",
-            icon: <Users className="h-5 w-5" />,
-            action: () => router.push("/inpatient"),
           },
         ];
       case "cash_point":

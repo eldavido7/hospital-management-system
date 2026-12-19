@@ -3,7 +3,14 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowRight, BedDouble, Loader2, RefreshCw, Users } from "lucide-react";
+import {
+  ArrowRight,
+  BedDouble,
+  ChevronDown,
+  Loader2,
+  RefreshCw,
+  Users,
+} from "lucide-react";
 import { MainLayout } from "@/components/layout/main-layout";
 import { PageLoading } from "@/components/ui/page-loading";
 import AdmitPatientDialog from "@/components/admit-patient-dialog";
@@ -37,6 +44,19 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/context/auth-context";
 import { hasFeatureRole } from "@/lib/client/permissions";
@@ -46,6 +66,29 @@ import {
 } from "@/lib/client/stores/inpatient-store";
 
 type RequestAction = "authorize" | "convert" | "cancel";
+
+const bedStatusStyles = {
+  available: {
+    pill: "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70",
+    accent: "border-l-emerald-500",
+    box: "border-emerald-200/70 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20",
+  },
+  cleaning: {
+    pill: "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300 dark:hover:bg-amber-950/70",
+    accent: "border-l-amber-500",
+    box: "border-amber-200/70 bg-amber-50/50 dark:border-amber-900/50 dark:bg-amber-950/20",
+  },
+  maintenance: {
+    pill: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70",
+    accent: "border-l-rose-500",
+    box: "border-rose-200/70 bg-rose-50/50 dark:border-rose-900/50 dark:bg-rose-950/20",
+  },
+  occupied: {
+    pill: "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300",
+    accent: "border-l-blue-500",
+    box: "border-blue-200/70 bg-blue-50/50 dark:border-blue-900/50 dark:bg-blue-950/20",
+  },
+} as const;
 
 function AdmissionRequestActionDialog({
   request,
@@ -238,21 +281,26 @@ export default function InpatientDashboard() {
     isLoading,
     error,
     load,
-    markBedReady,
+    updateBed,
   } = useInpatientStore();
   const [pendingBedId, setPendingBedId] = useState<string | null>(null);
+  const [statusChange, setStatusChange] = useState<{
+    bedId: string;
+    status: "available" | "cleaning" | "maintenance";
+  } | null>(null);
+  const [maintenanceReason, setMaintenanceReason] = useState("");
   const canManageWards = hasFeatureRole(
     user?.role,
-    "inpatientAdministration",
+    "inpatientStructure",
   );
   const canAdmit = hasFeatureRole(
     user?.role,
     "inpatientAdministration",
   );
   const canHmoRequestAction = hasFeatureRole(user?.role, "hmoDesk");
-  const canMarkBedReady = hasFeatureRole(
+  const canChangeBedStatus = hasFeatureRole(
     user?.role,
-    "inpatientNursing",
+    "inpatientBedOperations",
   );
 
   useEffect(() => {
@@ -275,16 +323,32 @@ export default function InpatientDashboard() {
       ),
     [admissions],
   );
-  async function markAvailable(bedId: string) {
-    setPendingBedId(bedId);
-    try {
-      await markBedReady(bedId);
-      toast({ title: "Bed marked available" });
-    } catch (markError) {
+  async function changeBedStatus(
+    change: NonNullable<typeof statusChange>,
+  ) {
+    if (change.status === "maintenance" && maintenanceReason.trim().length < 3) {
       toast({
-        title: "Unable to mark bed available",
-        description:
-          markError instanceof Error ? markError.message : "Please retry.",
+        title: "Reason required",
+        description: "Enter a short reason before placing this bed in maintenance.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setPendingBedId(change.bedId);
+    try {
+      await updateBed(change.bedId, {
+        status: change.status,
+        ...(change.status === "maintenance"
+          ? { reason: maintenanceReason.trim() }
+          : {}),
+      });
+      toast({ title: "Bed status updated" });
+      setStatusChange(null);
+      setMaintenanceReason("");
+    } catch (statusError) {
+      toast({
+        title: "Unable to update bed status",
+        description: statusError instanceof Error ? statusError.message : "Please retry.",
         variant: "destructive",
       });
     } finally {
@@ -503,38 +567,116 @@ export default function InpatientDashboard() {
                     return (
                       <div
                         key={bed.id}
-                        className="rounded-lg border p-3"
+                        className={`rounded-lg border border-l-4 p-3 ${bedStatusStyles[bed.status].accent}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
                             <strong>Bed {bed.number}</strong>
-                            <p className="text-xs text-muted-foreground">
+                            <p className="whitespace-nowrap text-xs text-muted-foreground">
                               {bed.type} · ₦
                               {bed.dailyRate.toLocaleString()} / day
                             </p>
                           </div>
-                          <Badge
-                            variant={
-                              bed.status === "available"
-                                ? "secondary"
-                                : bed.status === "occupied"
-                                  ? "default"
-                                  : "outline"
-                            }
-                          >
-                            {bed.status}
-                          </Badge>
+                          {canChangeBedStatus && bed.status !== "occupied" && (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
+                                <button
+                                  type="button"
+                                  disabled={pendingBedId === bed.id}
+                                  aria-label={`Bed ${bed.number} status: ${bed.status}. Change status`}
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium capitalize transition-colors disabled:pointer-events-none disabled:opacity-50 ${bedStatusStyles[bed.status].pill}`}
+                                >
+                                  {bed.status}
+                                  <ChevronDown className="h-3 w-3" />
+                                </button>
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end">
+                                {(
+                                  ["available", "cleaning", "maintenance"] as const
+                                ).map((status) => (
+                                  <DropdownMenuItem
+                                    key={status}
+                                    onSelect={() => {
+                                      if (status === bed.status) return;
+                                      if (status === "maintenance") {
+                                        setMaintenanceReason("");
+                                        setStatusChange({ bedId: bed.id, status });
+                                      } else {
+                                        void changeBedStatus({
+                                          bedId: bed.id,
+                                          status,
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    <span
+                                      className={`h-2 w-2 rounded-full ${
+                                        status === "available"
+                                          ? "bg-emerald-500"
+                                          : status === "cleaning"
+                                            ? "bg-amber-500"
+                                            : "bg-rose-500"
+                                      }`}
+                                    />
+                                    <span className="capitalize">{status}</span>
+                                  </DropdownMenuItem>
+                                ))}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          )}
+                          {(bed.status === "occupied" || !canChangeBedStatus) && (
+                            <Badge
+                              variant="outline"
+                              className={`shrink-0 capitalize ${bedStatusStyles[bed.status].pill}`}
+                            >
+                              {bed.status}
+                            </Badge>
+                          )}
                         </div>
                         {bed.status === "occupied" && occupant && (
                           <Link
                             href={`/inpatient/room/${occupant.id}`}
-                            className="mt-3 block rounded bg-muted p-2 text-sm hover:bg-muted/80"
+                            className={`mt-3 flex min-h-[58px] flex-col justify-center rounded border p-2 text-sm hover:bg-muted/80 ${bedStatusStyles.occupied.box}`}
                           >
                             <strong>{occupant.patientName}</strong>
                             <p className="text-xs text-muted-foreground">
                               Open chart →
                             </p>
                           </Link>
+                        )}
+                        {bed.status === "available" && (
+                          <div
+                            className={`mt-3 flex min-h-[58px] flex-col justify-center rounded border p-2 text-sm ${bedStatusStyles.available.box}`}
+                          >
+                            <strong>No patient assigned</strong>
+                            <p className="text-xs text-muted-foreground">
+                              Ready for admission
+                            </p>
+                          </div>
+                        )}
+                        {bed.status === "cleaning" && (
+                          <div
+                            className={`mt-3 flex min-h-[58px] flex-col justify-center rounded border p-2 text-sm ${bedStatusStyles.cleaning.box}`}
+                          >
+                            <strong>Turnover in progress</strong>
+                            <p className="text-xs text-muted-foreground">
+                              Mark available when sanitized
+                            </p>
+                          </div>
+                        )}
+                        {bed.status === "maintenance" && (
+                          <div
+                            className={`mt-3 flex min-h-[58px] flex-col justify-center overflow-hidden rounded border p-2 text-sm ${bedStatusStyles.maintenance.box}`}
+                          >
+                            <strong>Out of service</strong>
+                            <p
+                              className="truncate text-xs text-muted-foreground"
+                              title={bed.maintenanceReason || undefined}
+                            >
+                              {bed.maintenanceReason ||
+                                "No maintenance reason recorded"}
+                            </p>
+                          </div>
                         )}
                         {bed.status === "available" && canAdmit && (
                           <div className="mt-3">
@@ -544,20 +686,6 @@ export default function InpatientDashboard() {
                               triggerVariant="outline"
                             />
                           </div>
-                        )}
-                        {bed.status === "cleaning" && canMarkBedReady && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="mt-3"
-                            disabled={pendingBedId === bed.id}
-                            onClick={() => void markAvailable(bed.id)}
-                          >
-                            {pendingBedId === bed.id && (
-                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                            )}
-                            Mark Available
-                          </Button>
                         )}
                       </div>
                     );
@@ -572,6 +700,48 @@ export default function InpatientDashboard() {
             )}
           </TabsContent>
         </Tabs>
+        <Dialog
+          open={statusChange?.status === "maintenance"}
+          onOpenChange={(open) => {
+            if (!open) setStatusChange(null);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Set bed to maintenance</DialogTitle>
+              <DialogDescription>
+                Record a short reason for taking this bed out of service.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="bedMaintenanceReason">Reason</Label>
+              <Input
+                id="bedMaintenanceReason"
+                maxLength={300}
+                value={maintenanceReason}
+                onChange={(event) => setMaintenanceReason(event.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                disabled={pendingBedId !== null}
+                onClick={() => setStatusChange(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={pendingBedId !== null || maintenanceReason.trim().length < 3}
+                onClick={() => {
+                  if (statusChange) void changeBedStatus(statusChange);
+                }}
+              >
+                {pendingBedId !== null && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Confirm maintenance
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     </MainLayout>
   );

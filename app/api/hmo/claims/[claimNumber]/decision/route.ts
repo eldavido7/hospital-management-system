@@ -10,6 +10,16 @@ const decisionSchema = z.object({
   approvalCode: z.string().trim().max(100).optional(),
   reason: z.string().trim().max(1000).optional(),
   itemIds: z.array(z.string().trim().min(1)).min(1),
+  coverageMode: z.enum(["full", "percentage", "fixed", "itemized"]).optional(),
+  percentage: z.number().finite().min(0).max(100).optional(),
+  fixedAmount: z.number().finite().nonnegative().optional(),
+  itemCoverage: z.array(z.object({
+    itemId: z.string().trim().min(1),
+    mode: z.enum(["full", "percentage", "fixed", "excluded"]),
+    percentage: z.number().finite().min(0).max(100).optional(),
+    fixedAmount: z.number().finite().nonnegative().optional(),
+    note: z.string().trim().max(1000).optional(),
+  })).optional(),
   idempotencyKey: z.uuid(),
 });
 

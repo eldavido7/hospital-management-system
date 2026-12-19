@@ -23,13 +23,19 @@ export default function HMODeskPage() {
   const canViewServiceAuthorizations =
     user?.role === "super_admin" ||
     user?.role === "manager" ||
-    user?.role === "hmo_desk";
+    user?.role === "hmo_desk" ||
+    user?.role === "hmo_admin";
   const { claims, isLoaded, isLoading, error, loadClaims, createClaim, decideClaim, resolveClaimItems } = useHmoStore();
   const [sourceType, setSourceType] = useState<HmoClaim["sourceType"]>("visit");
   const [sourceId, setSourceId] = useState("");
   const [approvalCodes, setApprovalCodes] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [selectedItems, setSelectedItems] = useState<Record<string, string[]>>({});
+  const [coverageModes, setCoverageModes] = useState<Record<string, "full" | "percentage" | "fixed" | "itemized">>({});
+  const [coveragePercentages, setCoveragePercentages] = useState<Record<string, string>>({});
+  const [coverageFixedAmounts, setCoverageFixedAmounts] = useState<Record<string, string>>({});
+  const [itemCoverageModes, setItemCoverageModes] = useState<Record<string, "full" | "percentage" | "fixed" | "excluded">>({});
+  const [itemCoverageValues, setItemCoverageValues] = useState<Record<string, string>>({});
   const [selectedRejectedItems, setSelectedRejectedItems] = useState<Record<string, string[]>>({});
   const [patientPayReasons, setPatientPayReasons] = useState<Record<string, string>>({});
   const [cancellationReasons, setCancellationReasons] = useState<Record<string, string>>({});
@@ -52,6 +58,10 @@ export default function HMODeskPage() {
   const decided = useMemo(() => claims.filter((claim) => ["approved", "rejected", "cancelled"].includes(claim.status)), [claims]);
   const visiblePending = pending.slice((pendingPage - 1) * pageSize, pendingPage * pageSize);
   const visibleDecided = decided.slice((historyPage - 1) * pageSize, historyPage * pageSize);
+  const selectableClaimItemIds = (claim: HmoClaim) =>
+    claim.items
+      .filter((item) => item.status === "submitted" && item.resolution === "unresolved")
+      .map((item) => item.id);
 
   async function submitClaim() {
     if (!sourceId.trim()) return;
@@ -68,7 +78,24 @@ export default function HMODeskPage() {
   }
 
   async function decide(claim: HmoClaim, decision: "approve" | "reject") {
-    const itemIds = selectedItems[claim.id] ?? claim.items.map((item) => item.id);
+    const selectableIds = selectableClaimItemIds(claim);
+    const itemIds = (selectedItems[claim.id] ?? selectableIds).filter((id) => selectableIds.includes(id));
+    if (!itemIds.length) return;
+    const coverageMode = coverageModes[claim.id] ?? "full";
+    const itemCoverage = coverageMode === "itemized"
+      ? claim.items.filter((item) => itemIds.includes(item.id)).map((item) => {
+          const itemKey = `${claim.id}:${item.id}`;
+          const mode = itemCoverageModes[itemKey] ?? "full";
+          const value = Number(itemCoverageValues[itemKey] ?? "");
+          return {
+            itemId: item.id,
+            mode,
+            ...(mode === "percentage" ? { percentage: value } : {}),
+            ...(mode === "fixed" ? { fixedAmount: value } : {}),
+            note: reasons[claim.id]?.trim(),
+          };
+        })
+      : undefined;
     setPendingDecisions((current) => ({ ...current, [claim.id]: true }));
     try {
       await decideClaim({
@@ -77,6 +104,10 @@ export default function HMODeskPage() {
         approvalCode: approvalCodes[claim.id]?.trim(),
         reason: reasons[claim.id]?.trim(),
         itemIds,
+        coverageMode,
+        percentage: coverageMode === "percentage" ? Number(coveragePercentages[claim.id] ?? "100") : undefined,
+        fixedAmount: coverageMode === "fixed" ? Number(coverageFixedAmounts[claim.id] ?? "0") : undefined,
+        itemCoverage,
       });
       toast({ title: decision === "approve" ? "Claim approved" : "Claim rejected" });
     } catch (reviewError) {
@@ -84,6 +115,41 @@ export default function HMODeskPage() {
     } finally {
       setPendingDecisions((current) => ({ ...current, [claim.id]: false }));
     }
+
+  }
+
+  function splitPreview(claim: HmoClaim) {
+    const mode = coverageModes[claim.id] ?? "full";
+    const selected = new Set(selectedItems[claim.id] ?? selectableClaimItemIds(claim));
+    const selectedLines = claim.items.filter((item) => selected.has(item.id));
+    const gross = selectedLines.reduce((sum, item) => sum + item.submittedAmount, 0);
+    if (mode === "full") return { covered: gross, patient: 0 };
+    if (mode === "percentage") {
+      const percent = Math.max(0, Math.min(100, Number(coveragePercentages[claim.id] ?? 100)));
+      const covered = Math.round(gross * percent) / 100;
+      return { covered, patient: Math.max(0, gross - covered) };
+    }
+    if (mode === "fixed") {
+      const covered = Math.max(0, Math.min(gross, Number(coverageFixedAmounts[claim.id] ?? 0)));
+      return { covered, patient: gross - covered };
+    }
+    const lines = selectedLines.map((item) => {
+      const itemKey = `${claim.id}:${item.id}`;
+      const itemMode = itemCoverageModes[itemKey] ?? "full";
+      const value = Number(itemCoverageValues[itemKey] ?? 0);
+      const covered = itemMode === "full"
+        ? item.submittedAmount
+        : itemMode === "excluded"
+          ? 0
+          : itemMode === "percentage"
+            ? Math.round(item.submittedAmount * Math.max(0, Math.min(100, value))) / 100
+            : Math.max(0, Math.min(item.submittedAmount, value));
+      return { covered, patient: item.submittedAmount - covered };
+    });
+    return {
+      covered: lines.reduce((sum, line) => sum + line.covered, 0),
+      patient: lines.reduce((sum, line) => sum + line.patient, 0),
+    };
   }
 
   async function resolveRejectedItems(claim: HmoClaim, resolution: "cancel" | "patient_pay") {
@@ -178,25 +244,52 @@ export default function HMODeskPage() {
             {visiblePending.map((claim) => (
               <article key={claim.id} className="space-y-3 rounded border p-4">
                 <div className="flex flex-wrap justify-between gap-2">
-                  <div><strong>{claim.patientName} · {claim.patientId}</strong><p className="text-sm text-muted-foreground">{claim.id} · {claim.providerName} · {claim.sourceType} {claim.sourceId}</p></div>
-                  <Badge variant="outline">Submitted</Badge>
+                  <div><strong>{claim.patientName} · {claim.patientId}</strong><p className="text-sm text-muted-foreground">{claim.id} · {claim.providerName} · {claim.sourceType === "inpatient" ? "Inpatient final discharge" : claim.sourceType} {claim.sourceId}</p></div>
+                  <Badge variant="outline">
+                    {claim.sourceType === "inpatient" ? "Awaiting final discharge authorization" : "Submitted"}
+                  </Badge>
+                </div>
+                <div className="grid gap-3 rounded bg-muted/40 p-3 md:grid-cols-3">
+                  <label className="space-y-1 text-sm">Coverage mode
+                    <select className="w-full rounded border bg-background p-2" disabled={pendingDecisions[claim.id]} value={coverageModes[claim.id] ?? "full"} onChange={(event) => setCoverageModes((current) => ({ ...current, [claim.id]: event.target.value as "full" | "percentage" | "fixed" | "itemized" }))}>
+                      <option value="full">Full 100%</option>
+                      <option value="percentage">Percentage split</option>
+                      <option value="fixed">Fixed amount cap</option>
+                      <option value="itemized">Item-by-item</option>
+                    </select>
+                  </label>
+                  {coverageModes[claim.id] === "percentage" && <label className="space-y-1 text-sm">HMO coverage %
+                    <Input type="number" min="0" max="100" step="0.01" value={coveragePercentages[claim.id] ?? "100"} onChange={(event) => setCoveragePercentages((current) => ({ ...current, [claim.id]: event.target.value }))} />
+                  </label>}
+                  {coverageModes[claim.id] === "fixed" && <label className="space-y-1 text-sm">HMO coverage cap (₦)
+                    <Input type="number" min="0" max={claim.items.filter((item) => (selectedItems[claim.id] ?? selectableClaimItemIds(claim)).includes(item.id)).reduce((sum, item) => sum + item.submittedAmount, 0)} step="0.01" value={coverageFixedAmounts[claim.id] ?? ""} onChange={(event) => setCoverageFixedAmounts((current) => ({ ...current, [claim.id]: event.target.value }))} />
+                  </label>}
+                  <div className="text-sm md:col-span-3">
+                    <strong>HMO Covered:</strong> ₦{splitPreview(claim).covered.toLocaleString()} · <strong>Patient Pays:</strong> ₦{splitPreview(claim).patient.toLocaleString()} · <strong>Already Paid:</strong> ₦{claim.alreadyPaidAmount.toLocaleString()}
+                  </div>
                 </div>
                 <div className="space-y-2">
                   {claim.items.map((item) => (
-                    <label key={item.id} className="flex items-center justify-between rounded border p-2 text-sm">
-                      <span>                      <input type="checkbox" className="mr-2" disabled={pendingDecisions[claim.id]} checked={(selectedItems[claim.id] ?? claim.items.map((row) => row.id)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
-                        const currentIds = current[claim.id] ?? claim.items.map((row) => row.id);
+                    <label key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2 text-sm">
+                      <span><input type="checkbox" className="mr-2" disabled={pendingDecisions[claim.id] || item.status !== "submitted" || item.resolution !== "unresolved"} checked={(selectedItems[claim.id] ?? selectableClaimItemIds(claim)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
+                        const currentIds = current[claim.id] ?? selectableClaimItemIds(claim);
                         return { ...current, [claim.id]: event.target.checked ? [...currentIds, item.id] : currentIds.filter((id) => id !== item.id) };
                       })} />{item.description}</span>
-                      <span>₦{item.submittedAmount.toLocaleString()}</span>
+                      <span>₦{item.submittedAmount.toLocaleString()} · {item.status}{item.resolution !== "unresolved" ? ` · ${item.resolution.replaceAll("_", " ")}` : ""}</span>
+                      {coverageModes[claim.id] === "itemized" && item.status === "submitted" && <span className="flex gap-2">
+                        <select className="rounded border bg-background p-1" disabled={pendingDecisions[claim.id]} value={itemCoverageModes[`${claim.id}:${item.id}`] ?? "full"} onChange={(event) => setItemCoverageModes((current) => ({ ...current, [`${claim.id}:${item.id}`]: event.target.value as "full" | "percentage" | "fixed" | "excluded" }))}>
+                          <option value="full">Approve 100%</option><option value="percentage">Partial %</option><option value="fixed">Partial ₦</option><option value="excluded">Reject / uncovered</option>
+                        </select>
+                        {["percentage", "fixed"].includes(itemCoverageModes[`${claim.id}:${item.id}`] ?? "") && <Input className="w-28" type="number" min="0" step="0.01" max={itemCoverageModes[`${claim.id}:${item.id}`] === "percentage" ? 100 : item.submittedAmount} value={itemCoverageValues[`${claim.id}:${item.id}`] ?? ""} onChange={(event) => setItemCoverageValues((current) => ({ ...current, [`${claim.id}:${item.id}`]: event.target.value }))} />}
+                      </span>}
                     </label>
                   ))}
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <div className="space-y-2"><Label>Approval code</Label><Input disabled={pendingDecisions[claim.id]} value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
-                  <div className="space-y-2"><Label>Decision reason</Label><Textarea disabled={pendingDecisions[claim.id]} value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Authorization code</Label><Input disabled={pendingDecisions[claim.id]} value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Decision note (required for partial/uncovered amounts)</Label><Textarea disabled={pendingDecisions[claim.id]} value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
                 </div>
-                <div className="flex gap-2"><Button variant="outline" disabled={pendingDecisions[claim.id]} onClick={() => void decide(claim, "reject")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Reject"}</Button><Button disabled={pendingDecisions[claim.id]} onClick={() => void decide(claim, "approve")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Approve selected"}</Button></div>
+                <div className="flex gap-2"><Button variant="outline" disabled={pendingDecisions[claim.id] || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "reject")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Reject"}</Button><Button disabled={pendingDecisions[claim.id] || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "approve")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Approve selected"}</Button></div>
               </article>
             ))}
             <PaginationControls page={pendingPage} pageSize={pageSize} totalItems={pending.length} onPageChange={setPendingPage} />
@@ -234,7 +327,7 @@ export default function HMODeskPage() {
                       {item.description} · {item.status}{item.resolution !== "unresolved" ? ` · ${item.resolution.replaceAll("_", " ")}` : ""}
                       {item.resolutionReason ? ` · ${item.resolutionReason}` : ""}
                     </span>
-                    <span>₦{item.submittedAmount.toLocaleString()}{item.patientPayBillId ? ` · ${item.patientPayBillId}` : ""}</span>
+                    <span>HMO ₦{item.hmoCoveredAmount.toLocaleString()} · Patient ₦{item.patientShareAmount.toLocaleString()} · Paid ₦{item.patientPaidAmount.toLocaleString()}{item.patientPayBillId ? ` · ${item.patientPayBillId}` : ""}</span>
                   </label>;
                 })}
                 {claim.status === "rejected" && claim.items.some((item) => item.status === "rejected" && item.resolution === "unresolved") ? (

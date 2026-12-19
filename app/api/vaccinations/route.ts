@@ -20,7 +20,6 @@ export async function GET(request: Request) {
   try {
     const actor = await requireUser();
     if (actor.role === "hmo_desk") assertFeatureRole(actor, "hmoDesk");
-    else if (actor.role === "vitals") assertFeatureRole(actor, "vaccinationReview");
     else assertFeatureRole(actor, "vaccinations");
     scheduleStaleAppointmentAndVisitSweep();
     const rawStatus = new URL(request.url).searchParams.get("status");

@@ -5,7 +5,7 @@ import { Prisma } from "@/lib/generated/prisma/client";
 import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { ApiError } from "@/lib/server/api";
-import { cancelBillInTransaction, money, nextBillNumber } from "@/lib/server/billing";
+import { calculateHmoCoverage, cancelBillInTransaction, money, nextBillNumber } from "@/lib/server/billing";
 import { writeAudit } from "@/lib/server/audit";
 import { parseHospitalDateTime } from "@/lib/server/appointments";
 import { consumeVaccinationReservation, releaseReservations, reserveVaccinationStock } from "@/lib/server/inventory";
@@ -27,7 +27,7 @@ const vaccinationInclude = {
     },
   },
   vaccine: true,
-  bill: { select: { billNumber: true, status: true, total: true } },
+  bill: { select: { billNumber: true, status: true, total: true, hmoCoveredAmount: true, patientShareAmount: true, payments: { select: { amount: true } }, items: { where: { status: "active" }, select: { id: true, description: true, lineTotal: true } } } },
   createdBy: { select: { name: true, staffCode: true } },
   reviewedBy: { select: { name: true, staffCode: true } },
   administration: {
@@ -66,6 +66,16 @@ function vaccinationDto(order: VaccinationRecord) {
     rejectionReason: order.rejectionReason ?? undefined,
     billNumber: order.bill?.billNumber,
     billStatus: order.bill?.status,
+    hmoCoveredAmount: order.bill ? Number(order.bill.hmoCoveredAmount) : undefined,
+    patientShareAmount: order.bill ? Number(order.bill.patientShareAmount) : undefined,
+    alreadyPaidAmount: order.bill
+      ? Number(money(order.bill.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0))))
+      : 0,
+    billItems: order.bill?.items.map((item) => ({
+      id: item.id,
+      description: item.description,
+      amount: Number(item.lineTotal),
+    })) ?? [],
     createdBy: order.createdBy.name,
     reviewedBy: order.reviewedBy?.name,
     administeredAt: order.administration?.administeredAt.toISOString(),
@@ -140,7 +150,6 @@ export async function listVaccinationOrders(
   const where: PrismaTypes.VaccinationOrderWhereInput = {
     ...(status ? { status } : {}),
     ...(actor.role === "hmo_desk" ? { status: "awaiting_authorization" } : {}),
-    ...(actor.role === "injection_room" ? { status: { in: ["authorized", "in_progress"] } } : {}),
   };
   const orders = await prisma.vaccinationOrder.findMany({
     where,
@@ -431,7 +440,16 @@ export async function reviewVaccination(
 
 export async function authorizeVaccination(
   actor: AuthenticatedUser,
-  input: { orderNumber: string; decision: "approve" | "reject"; reason: string },
+  input: {
+    orderNumber: string;
+    decision: "approve" | "reject";
+    reason: string;
+    coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+    percentage?: number;
+    fixedAmount?: number;
+    authorizationCode?: string;
+    itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+  },
 ) {
   return prisma.$transaction(async (tx) => {
     const order = await lockVaccinationOrder(tx, input.orderNumber);
@@ -444,10 +462,79 @@ export async function authorizeVaccination(
     if (order.status !== "awaiting_authorization") {
       throw new ApiError(409, "This vaccination is no longer awaiting HMO authorization.", "INVALID_VACCINATION_STATE");
     }
+    let coverageAmounts = { hmoCoveredAmount: "0", patientShareAmount: "0" };
+    let previousCoverageAmounts = { hmoCoveredAmount: "0", patientShareAmount: "0" };
     if (input.decision === "approve") {
+      let nextStatus: "authorized" | "awaiting_payment" = "authorized";
+      if (order.billId) {
+        const bill = await tx.bill.findUnique({
+          where: { id: order.billId },
+          include: { items: { where: { status: "active" } } },
+        });
+        if (!bill || bill.items.length === 0) throw new ApiError(409, "The vaccination bill could not be found.", "VACCINATION_BILL_NOT_FOUND");
+        const itemCoverageById = new Map((input.itemCoverage ?? []).map((item) => [item.itemId, item]));
+        if (itemCoverageById.size !== (input.itemCoverage ?? []).length ||
+          [...itemCoverageById.keys()].some((itemId) => !bill.items.some((item) => item.id === itemId)) ||
+          (input.coverageMode === "itemized" && bill.items.some((item) => !itemCoverageById.has(item.id)))) {
+          throw new ApiError(400, "Provide one coverage decision for each vaccination bill line.", "ITEM_COVERAGE_REQUIRED");
+        }
+        const split = calculateHmoCoverage({
+          mode: input.coverageMode ?? "full",
+          percentage: input.percentage,
+          fixedAmount: input.fixedAmount,
+          note: input.reason,
+          lines: bill.items.map((item) => {
+            const itemCoverage = itemCoverageById.get(item.id);
+            return {
+              id: item.id,
+              amount: item.lineTotal,
+              mode: itemCoverage?.mode,
+              percentage: itemCoverage?.percentage,
+              fixedAmount: itemCoverage?.fixedAmount,
+              note: itemCoverage?.note ?? input.reason,
+            };
+          }),
+        });
+        previousCoverageAmounts = {
+          hmoCoveredAmount: bill.items.reduce((sum, item) => sum.add(item.hmoCoveredAmount), new Prisma.Decimal(0)).toString(),
+          patientShareAmount: bill.items.reduce((sum, item) => sum.add(item.patientShareAmount), new Prisma.Decimal(0)).toString(),
+        };
+        coverageAmounts = {
+          hmoCoveredAmount: split.hmoCoveredAmount.toString(),
+          patientShareAmount: split.patientShareAmount.toString(),
+        };
+        if (split.hmoCoveredAmount.gt(0) && !input.authorizationCode?.trim()) {
+          throw new ApiError(400, "An HMO authorization code is required for covered vaccinations.", "APPROVAL_CODE_REQUIRED");
+        }
+        for (const line of split.lines) {
+          await tx.billItem.update({
+            where: { id: line.id },
+            data: {
+              hmoDecision: line.decision,
+              hmoCoverageMode: line.coverageMode,
+              hmoCoveragePercent: line.coveragePercent,
+              hmoCoveredAmount: line.hmoCoveredAmount,
+              patientShareAmount: line.patientShareAmount,
+              hmoDecisionNote: line.decisionNote,
+            },
+          });
+        }
+        nextStatus = split.patientShareAmount.gt(0) ? "awaiting_payment" : "authorized";
+        await tx.bill.update({
+          where: { id: bill.id },
+          data: {
+            hmoCoverageMode: input.coverageMode ?? "full",
+            hmoCoveredAmount: split.hmoCoveredAmount,
+            patientShareAmount: split.patientShareAmount,
+            hmoAuthorizationCode: input.authorizationCode?.trim() || null,
+            hmoDecisionNote: input.reason.trim(),
+            status: split.patientShareAmount.gt(0) ? "pending" : "billed",
+          },
+        });
+      }
       await tx.vaccinationOrder.update({
         where: { id: order.id },
-        data: { status: "authorized", authorizationReason: input.reason.trim() },
+        data: { status: nextStatus, authorizationReason: input.reason.trim() },
       });
     } else {
       await tx.vaccinationOrder.update({
@@ -480,7 +567,16 @@ export async function authorizeVaccination(
       action: input.decision === "approve" ? "vaccination.hmo_authorized" : "vaccination.hmo_denied",
       entityType: "vaccination_order",
       entityId: order.id,
-      metadata: { orderNumber: order.orderNumber, reason: input.reason.trim() },
+      metadata: {
+        orderNumber: order.orderNumber,
+        reason: input.reason.trim(),
+        coverageMode: input.coverageMode ?? "full",
+        authorizationCode: input.authorizationCode?.trim() ?? null,
+        hmoCoveredAmount: coverageAmounts.hmoCoveredAmount,
+        patientShareAmount: coverageAmounts.patientShareAmount,
+        previousHmoCoveredAmount: previousCoverageAmounts.hmoCoveredAmount,
+        previousPatientShareAmount: previousCoverageAmounts.patientShareAmount,
+      },
     }, tx);
     return vaccinationDto(await tx.vaccinationOrder.findUniqueOrThrow({ where: { id: order.id }, include: vaccinationInclude }));
   });

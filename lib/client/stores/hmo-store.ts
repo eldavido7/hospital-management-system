@@ -18,13 +18,33 @@ type HmoStore = {
   error: string | null;
   loadAuthorizations: (refresh?: boolean) => Promise<void>;
   decideVisit: (visitNumber: string, decision: "approve" | "deny", reason: string) => Promise<void>;
-  decideLabItems: (input: { requestNumber: string; decision: "approve" | "reject"; reason: string; itemIds: string[] }) => Promise<void>;
+  decideLabItems: (input: {
+    requestNumber: string;
+    decision: "approve" | "reject";
+    reason: string;
+    itemIds: string[];
+    coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+    percentage?: number;
+    fixedAmount?: number;
+    authorizationCode?: string;
+    itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+  }) => Promise<void>;
   clearCache: () => void;
   claims: HmoClaim[];
   claimsLoaded: boolean;
   loadClaims: (refresh?: boolean) => Promise<HmoClaim[]>;
   createClaim: (input: { sourceType: "visit" | "lab" | "pharmacy" | "vaccination" | "inpatient"; sourceId: string }) => Promise<HmoClaim>;
-  decideClaim: (input: { claimNumber: string; decision: "approve" | "reject"; approvalCode?: string; reason?: string; itemIds: string[] }) => Promise<HmoClaim>;
+  decideClaim: (input: {
+    claimNumber: string;
+    decision: "approve" | "reject";
+    approvalCode?: string;
+    reason?: string;
+    itemIds: string[];
+    coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+    percentage?: number;
+    fixedAmount?: number;
+    itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+  }) => Promise<HmoClaim>;
   resolveClaimItems: (input: { claimNumber: string; itemIds: string[]; resolution: "cancel" | "patient_pay"; reason: string; patientConsent: boolean }) => Promise<HmoClaim>;
 };
 
@@ -40,6 +60,12 @@ export type HmoClaim = {
   status: "draft" | "submitted" | "approved" | "rejected" | "cancelled";
   approvalCode?: string;
   approvalAmount?: number;
+  coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+  hmoCoveredAmount: number;
+  patientShareAmount: number;
+  alreadyPaidAmount: number;
+  authorizationCode?: string;
+  decisionNote?: string;
   rejectionReason?: string;
   notes?: string;
   submittedBy?: string;
@@ -53,6 +79,13 @@ export type HmoClaim = {
     unitPrice: number;
     submittedAmount: number;
     approvedAmount?: number;
+    decision?: "pending" | "approved" | "partial" | "rejected";
+    coverageMode?: "full" | "percentage" | "fixed" | "excluded";
+    coveragePercent?: number;
+    hmoCoveredAmount: number;
+    patientShareAmount: number;
+    patientPaidAmount: number;
+    decisionNote?: string;
     status: "submitted" | "approved" | "rejected";
     rejectionReason?: string;
     sourceDepartment?: string;
@@ -76,6 +109,12 @@ function requestKey(subject: string, signature: string) {
   const key = crypto.randomUUID();
   decisionKeys.set(subject, { signature, key });
   return key;
+}
+
+function invalidateHmoReceivers() {
+  void import("@/lib/client/stores/inpatient-store").then(({ useInpatientStore }) => useInpatientStore.getState().invalidate());
+  void import("@/lib/client/stores/billing-store").then(({ useBillingStore }) => useBillingStore.getState().clearCache());
+  void import("@/lib/client/stores/dashboard-store").then(({ useDashboardStore }) => useDashboardStore.getState().clearCache());
 }
 
 export const useHmoStore = create<HmoStore>((set, get) => ({
@@ -140,6 +179,11 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
       decision: input.decision,
       reason: input.reason,
       itemIds: [...input.itemIds].sort(),
+      coverageMode: input.coverageMode ?? "full",
+      percentage: input.percentage ?? null,
+      fixedAmount: input.fixedAmount ?? null,
+      authorizationCode: input.authorizationCode?.trim() ?? "",
+      itemCoverage: input.itemCoverage ?? [],
     });
     const idempotencyKey = requestKey(`lab:${input.requestNumber}`, signature);
     const { labRequest } = await apiRequest<{ labRequest: LabRequestDto }>(`/api/laboratory/${encodeURIComponent(input.requestNumber)}/authorization`, {
@@ -161,6 +205,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     void import("@/lib/client/stores/patient-store").then(({ usePatientStore }) => {
       usePatientStore.getState().invalidatePatient(labRequest.patientId);
     });
+    invalidateHmoReceivers();
   },
 
   clearCache: () => {
@@ -220,6 +265,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
       body: JSON.stringify({ ...input, idempotencyKey: key }),
     });
     set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)] }));
+    invalidateHmoReceivers();
     return claim;
   },
   resolveClaimItems: async (input) => {
@@ -232,6 +278,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     });
     decisionKeys.delete(subject);
     set((state) => ({ claims: [claim, ...state.claims.filter((item) => item.id !== claim.id)] }));
+    invalidateHmoReceivers();
     return claim;
   },
 }));

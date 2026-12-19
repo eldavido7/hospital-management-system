@@ -6,7 +6,7 @@ import type { Prisma as PrismaTypes } from "@/lib/generated/prisma/client";
 import type { AuthenticatedUser } from "@/lib/server/auth";
 import { ApiError } from "@/lib/server/api";
 import { requireRoles } from "@/lib/server/auth";
-import { cancelBillInTransaction, money, nextBillNumber } from "@/lib/server/billing";
+import { calculateHmoCoverage, cancelBillInTransaction, money, nextBillNumber } from "@/lib/server/billing";
 import { writeAudit } from "@/lib/server/audit";
 import { consumeMedicationReservations, releaseReservations, reserveMedicationOrder } from "@/lib/server/inventory";
 import { prisma } from "@/lib/server/prisma";
@@ -49,6 +49,9 @@ export const medicationOrderInclude = {
       billNumber: true,
       status: true,
       total: true,
+      hmoCoveredAmount: true,
+      patientShareAmount: true,
+      payments: { select: { amount: true } },
       patientPayConsentAt: true,
       patientPayConsentBy: { select: { name: true, staffCode: true } },
       patientPayConsentReason: true,
@@ -108,6 +111,11 @@ function orderDto(order: MedicationOrderRecord) {
     billNumber: order.bill?.billNumber,
     billStatus: order.bill?.status,
     total: order.bill ? Number(order.bill.total) : undefined,
+    hmoCoveredAmount: order.bill ? Number(order.bill.hmoCoveredAmount) : undefined,
+    patientShareAmount: order.bill ? Number(order.bill.patientShareAmount) : undefined,
+    alreadyPaidAmount: order.bill
+      ? Number(money(order.bill.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0))))
+      : 0,
     authorizationReason: order.authorizationReason ?? undefined,
     rejectionReason: order.rejectionReason ?? undefined,
     patientPayConsent: patientPayConsentAt
@@ -576,9 +584,15 @@ export async function listMedicationOrders(
   status?: "awaiting_payment" | "awaiting_authorization" | "authorization_denied" | "authorized" | "in_progress" | "partially_fulfilled" | "completed",
 ) {
   const where: PrismaTypes.MedicationOrderWhereInput = {
-    ...(actor.role === "injection_room"
+    ...(actor.role === "nurse"
       ? {
-          items: { some: { product: { form: { equals: "injection", mode: "insensitive" } } } },
+          OR: [
+            { admission: { is: { status: { in: ["admitted", "discharge_initiated"] } } } },
+            {
+              admissionId: null,
+              items: { some: { product: { form: { equals: "injection", mode: "insensitive" } } } },
+            },
+          ],
           status: { in: ["authorized", "in_progress", "partially_fulfilled", "completed"] },
         }
       : {}),
@@ -594,7 +608,7 @@ export async function listMedicationOrders(
         ? { items: { some: { authorizationStatus: "rejected", rejectionResolution: "unresolved" } } }
         : { status: "awaiting_authorization" }
       : {}),
-    ...(!["injection_room", "pharmacist", "hmo_desk"].includes(actor.role) && status ? { status } : {}),
+    ...(!["nurse", "pharmacist", "hmo_desk"].includes(actor.role) && status ? { status } : {}),
   };
   const orders = await prisma.medicationOrder.findMany({
     where,
@@ -614,7 +628,17 @@ async function lockMedicationOrder(tx: DbWriter, orderNumber: string) {
 
 export async function authorizeMedicationOrder(
   actor: AuthenticatedUser,
-  input: { orderNumber: string; decision: "approve" | "reject"; reason: string; itemIds: string[] },
+  input: {
+    orderNumber: string;
+    decision: "approve" | "reject";
+    reason: string;
+    itemIds: string[];
+    coverageMode?: "full" | "percentage" | "fixed" | "itemized";
+    percentage?: number;
+    fixedAmount?: number;
+    authorizationCode?: string;
+    itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
+  },
 ) {
   return prisma.$transaction(async (tx) => {
     const order = await lockMedicationOrder(tx, input.orderNumber);
@@ -646,6 +670,81 @@ export async function authorizeMedicationOrder(
       item.authorizationStatus !== "pending" && !(item.authorizationStatus === "not_required" && order.status === "awaiting_authorization"),
     )) {
       throw new ApiError(409, "This pharmacy order is no longer awaiting HMO authorization.", "INVALID_ORDER_STATE");
+    }
+    let coverageAudit: Array<{
+      itemId: string;
+      previousHmoCoveredAmount: string;
+      previousPatientShareAmount: string;
+      hmoCoveredAmount: string;
+      patientShareAmount: string;
+    }> = [];
+    if (input.decision === "approve" && order.billId) {
+      const itemCoverageById = new Map((input.itemCoverage ?? []).map((item) => [item.itemId, item]));
+      if (itemCoverageById.size !== (input.itemCoverage ?? []).length ||
+        [...itemCoverageById.keys()].some((itemId) => !selectedIds.has(itemId))) {
+        throw new ApiError(400, "Item coverage must reference selected pharmacy items exactly once.", "INVALID_ITEM_COVERAGE");
+      }
+      const bill = await tx.bill.findUnique({
+        where: { id: order.billId },
+        include: { items: { where: { status: "active" } } },
+      });
+      if (!bill) throw new ApiError(409, "The pharmacy bill could not be found.", "PHARMACY_BILL_NOT_FOUND");
+      const selectedItemById = new Map(selectedItems.map((item) => [item.id, item]));
+      const selectedBillItems = bill.items.filter((item) => item.sourceId && selectedItemById.has(item.sourceId));
+      if (selectedBillItems.length !== selectedItemById.size) {
+        throw new ApiError(409, "A pharmacy bill line could not be matched to its authorization item.", "PHARMACY_BILL_ITEM_MISMATCH");
+      }
+      const split = calculateHmoCoverage({
+        mode: input.coverageMode ?? "full",
+        percentage: input.percentage,
+        fixedAmount: input.fixedAmount,
+        note: input.reason,
+        lines: selectedBillItems.map((line) => {
+          const item = selectedItemById.get(line.sourceId!)!;
+          const rootId = item.bundleForItemId ?? item.id;
+          const itemCoverage = itemCoverageById.get(item.id) ?? itemCoverageById.get(rootId);
+          return {
+            id: line.id,
+            amount: line.lineTotal,
+            mode: itemCoverage?.mode ?? (input.coverageMode === "itemized" ? "full" : undefined),
+            percentage: itemCoverage?.percentage,
+            fixedAmount: itemCoverage?.fixedAmount,
+            note: itemCoverage?.note ?? input.reason,
+          };
+        }),
+      });
+      if (input.decision === "approve" && split.hmoCoveredAmount.gt(0) && !input.authorizationCode?.trim()) {
+        throw new ApiError(400, "An HMO authorization code is required for covered items.", "APPROVAL_CODE_REQUIRED");
+      }
+      coverageAudit = split.lines.map((line) => ({
+        itemId: selectedBillItems.find((item) => item.id === line.id)?.sourceId ?? line.id,
+        previousHmoCoveredAmount: selectedBillItems.find((item) => item.id === line.id)?.hmoCoveredAmount.toString() ?? "0",
+        previousPatientShareAmount: selectedBillItems.find((item) => item.id === line.id)?.patientShareAmount.toString() ?? "0",
+        hmoCoveredAmount: line.hmoCoveredAmount.toString(),
+        patientShareAmount: line.patientShareAmount.toString(),
+      }));
+      for (const line of split.lines) {
+        await tx.billItem.update({
+          where: { id: line.id },
+          data: {
+            hmoDecision: line.decision,
+            hmoCoverageMode: line.coverageMode,
+            hmoCoveragePercent: line.coveragePercent,
+            hmoCoveredAmount: line.hmoCoveredAmount,
+            patientShareAmount: line.patientShareAmount,
+            hmoDecisionNote: line.decisionNote,
+          },
+        });
+      }
+      if (split.hmoCoveredAmount.gt(0)) {
+        await tx.bill.update({
+          where: { id: bill.id },
+          data: {
+            hmoAuthorizationCode: input.authorizationCode?.trim() || null,
+            hmoDecisionNote: input.reason.trim(),
+          },
+        });
+      }
     }
     await tx.medicationOrderItem.updateMany({
       where: { id: { in: selectedItems.map((item) => item.id) }, orderId: order.id, authorizationStatus: { in: ["pending", "not_required"] } },
@@ -696,13 +795,60 @@ export async function authorizeMedicationOrder(
       tx.medicationOrderItem.count({ where: { orderId: order.id, authorizationStatus: "approved" } }),
       tx.medicationOrderItem.count({ where: { orderId: order.id, authorizationStatus: "rejected" } }),
     ]);
-    const status = pendingCount > 0
+    let status: "awaiting_authorization" | "awaiting_payment" | "authorized" | "authorization_denied" = pendingCount > 0
       ? "awaiting_authorization"
       : approvedCount > 0
         ? "authorized"
         : rejectedCount > 0
           ? "authorization_denied"
           : "awaiting_authorization";
+    if (pendingCount === 0 && order.billId) {
+      const bill = await tx.bill.findUnique({
+        where: { id: order.billId },
+        include: { items: { where: { status: "active" } } },
+      });
+      if (!bill) throw new ApiError(409, "The pharmacy bill could not be found.", "PHARMACY_BILL_NOT_FOUND");
+      const activeBillItems = bill.items;
+      for (const line of activeBillItems) {
+        if (line.hmoCoverageMode === null) {
+          await tx.billItem.update({
+            where: { id: line.id },
+            data: {
+              hmoDecision: "approved",
+              hmoCoverageMode: "full",
+              hmoCoveredAmount: line.lineTotal,
+              patientShareAmount: 0,
+              hmoDecisionNote: input.reason.trim(),
+            },
+          });
+        }
+      }
+      const refreshedLines = await tx.billItem.findMany({
+        where: { billId: bill.id, status: "active" },
+        select: { lineTotal: true, hmoCoveredAmount: true, hmoCoverageMode: true },
+      });
+      const total = money(refreshedLines.reduce((sum, line) => sum.add(line.lineTotal), new Prisma.Decimal(0)));
+      const hmoCoveredAmount = money(refreshedLines.reduce((sum, line) => sum.add(line.hmoCoveredAmount), new Prisma.Decimal(0)));
+      const patientShareAmount = money(total.sub(hmoCoveredAmount));
+      const appliedCoverageModes = new Set(refreshedLines.map((line) => line.hmoCoverageMode).filter(Boolean));
+      const billCoverageMode = appliedCoverageModes.size === 1
+        ? Array.from(appliedCoverageModes)[0]
+        : "itemized";
+      await tx.bill.update({
+        where: { id: bill.id },
+        data: {
+          subtotal: total,
+          total,
+          hmoCoverageMode: billCoverageMode ?? "itemized",
+          hmoCoveredAmount,
+          patientShareAmount,
+          hmoAuthorizationCode: input.authorizationCode?.trim() || bill.hmoAuthorizationCode,
+          hmoDecisionNote: input.reason.trim(),
+          status: patientShareAmount.gt(0) ? "pending" : "billed",
+        },
+      });
+      status = approvedCount > 0 ? "authorized" : "authorization_denied";
+    }
     await tx.medicationOrder.update({
       where: { id: order.id },
       data: {
@@ -717,7 +863,14 @@ export async function authorizeMedicationOrder(
       action: input.decision === "approve" ? "pharmacy.hmo_order_authorized" : "pharmacy.hmo_order_rejected",
       entityType: "medication_order",
       entityId: order.id,
-      metadata: { orderNumber: order.orderNumber, itemIds: selectedItems.map((item) => item.id), reason: input.reason.trim() },
+      metadata: {
+        orderNumber: order.orderNumber,
+        itemIds: selectedItems.map((item) => item.id),
+        reason: input.reason.trim(),
+        coverageMode: input.coverageMode ?? "full",
+        authorizationCode: input.authorizationCode?.trim() ?? null,
+        items: coverageAudit,
+      },
     }, tx);
     return orderDto(await tx.medicationOrder.findUniqueOrThrow({
       where: { id: order.id },
@@ -984,7 +1137,7 @@ export async function startMedicationOrder(actor: AuthenticatedUser, orderNumber
     const order = await lockMedicationOrder(tx, orderNumber);
     const paymentMode = medicationPaymentMode(order);
     requireRoles(actor, order.items.some((item) => item.form.toLowerCase() === "injection")
-      ? ["super_admin", "manager", "pharmacist", "injection_room"]
+      ? ["super_admin", "manager", "pharmacist", "nurse"]
       : ["super_admin", "manager", "pharmacist"]);
     if (order.status === "in_progress" || order.status === "partially_fulfilled") return orderDto(order);
     if (order.status !== "authorized") {
@@ -1061,8 +1214,20 @@ export async function fulfillMedicationItem(
     if (item.authorizationStatus === "rejected" || (medicationPaymentMode(order) === "hmo" && item.authorizationStatus !== "approved")) {
       throw new ApiError(409, "This item is not approved for HMO fulfillment.", "ITEM_NOT_AUTHORIZED");
     }
+    if (paymentMode === "hmo" && order.billId) {
+      const bill = await tx.bill.findUnique({
+        where: { id: order.billId },
+        include: { items: { where: { status: "active" } }, payments: { select: { amount: true } } },
+      });
+      const line = bill?.items.find((billItem) => billItem.sourceId === item.id);
+      const paid = bill?.payments.reduce((sum, payment) => sum.add(payment.amount), new Prisma.Decimal(0)) ?? new Prisma.Decimal(0);
+      if (bill?.hmoCoverageMode && !line) throw new ApiError(409, "The HMO coverage line for this pharmacy item could not be found.", "PHARMACY_BILL_ITEM_MISMATCH");
+      if (bill?.hmoCoverageMode && line?.patientShareAmount.gt(0) && paid.lt(bill.patientShareAmount)) {
+        throw new ApiError(409, "Clear the patient co-pay at Cash Point before fulfilling this item.", "HMO_PATIENT_BALANCE_DUE");
+      }
+    }
     const isInjection = item.form.toLowerCase() === "injection";
-    requireRoles(actor, isInjection ? ["super_admin", "manager", "injection_room"] : ["super_admin", "manager", "pharmacist"]);
+    requireRoles(actor, isInjection ? ["super_admin", "manager", "nurse"] : ["super_admin", "manager", "pharmacist"]);
     if (isInjection && (!input.dose?.trim() || !input.route?.trim() || !input.site?.trim() || !input.notes?.trim())) {
       throw new ApiError(400, "Injection administration requires dose, route, site, and notes.", "ADMINISTRATION_DETAILS_REQUIRED");
     }

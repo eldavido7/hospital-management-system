@@ -9,6 +9,17 @@ const authorizationSchema = z.object({
   decision: z.enum(["approve", "reject"]),
   reason: z.string().trim().min(1).max(1000),
   itemIds: z.array(z.string().min(1)).min(1).max(50),
+  coverageMode: z.enum(["full", "percentage", "fixed", "itemized"]).optional(),
+  percentage: z.number().finite().min(0).max(100).optional(),
+  fixedAmount: z.number().finite().nonnegative().optional(),
+  authorizationCode: z.string().trim().max(100).optional(),
+  itemCoverage: z.array(z.object({
+    itemId: z.string().trim().min(1),
+    mode: z.enum(["full", "percentage", "fixed", "excluded"]),
+    percentage: z.number().finite().min(0).max(100).optional(),
+    fixedAmount: z.number().finite().nonnegative().optional(),
+    note: z.string().trim().max(1000).optional(),
+  })).optional(),
   idempotencyKey: z.uuid(),
 });
 
