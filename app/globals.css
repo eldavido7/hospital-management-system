@@ -149,6 +149,12 @@
     padding: 12mm !important;
   }
 
+  .inpatient-print-sheet {
+    width: 210mm !important;
+    min-height: 297mm !important;
+    padding: 15mm !important;
+  }
+
   .receipt-print-dialog {
     position: absolute !important;
     inset: 0 auto auto 0 !important;

@@ -291,14 +291,35 @@ async function claimSource(
   return {
     providerId: admission.patient.hmoProvider.id,
     patientId: admission.patientId,
-    items: admission.bill.items.map((item) => ({
-      description: item.description,
-      quantity: item.quantity,
-      unitPrice: item.unitPrice,
-      lineTotal: admission.bill!.hmoCoverageMode ? item.hmoCoveredAmount : item.lineTotal,
-      sourceDepartment: item.sourceDepartment,
-      sourceId: item.sourceId,
-    })),
+    items: (() => {
+      let coveredBedDaysRemaining = admission.hmoApprovedDays ?? 0;
+      return admission.bill.items.flatMap((item) => {
+        const isBedLine = item.sourceDepartment === "inpatient" &&
+          (item.sourceId === admission.id || item.sourceId?.startsWith(`${admission.id}:bed:`));
+        if (!isBedLine) {
+          return [{
+            description: item.description,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            lineTotal: admission.bill!.hmoCoverageMode ? item.hmoCoveredAmount : item.lineTotal,
+            sourceDepartment: item.sourceDepartment,
+            sourceId: item.sourceId,
+          }];
+        }
+        const lineDays = Math.trunc(Number(item.quantity));
+        const coveredDays = Math.min(Math.max(0, coveredBedDaysRemaining), lineDays);
+        coveredBedDaysRemaining -= coveredDays;
+        if (coveredDays <= 0) return [];
+        return [{
+          description: item.description,
+          quantity: new Prisma.Decimal(coveredDays),
+          unitPrice: item.unitPrice,
+          lineTotal: money(item.unitPrice.mul(coveredDays)),
+          sourceDepartment: item.sourceDepartment,
+          sourceId: item.sourceId,
+        }];
+      });
+    })(),
   };
 }
 

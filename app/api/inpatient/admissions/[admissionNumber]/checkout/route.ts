@@ -7,6 +7,8 @@ import { finalizeInpatientDischarge } from "@/lib/server/inpatient";
 
 const schema = z.object({
   overrideReason: z.string().trim().max(1000).optional(),
+  disposition: z.enum(["normal", "referred", "dama", "deceased"]).optional(),
+  dispositionNotes: z.string().trim().max(5000).optional(),
   idempotencyKey: z.uuid(),
 });
 

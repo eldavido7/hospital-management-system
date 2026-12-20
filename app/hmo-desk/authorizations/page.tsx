@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,12 +15,17 @@ import { useToast } from "@/components/ui/use-toast";
 import { usePharmacyStore } from "@/lib/client/stores/pharmacy-store";
 import type { MedicationOrder } from "@/lib/client/stores/pharmacy-store";
 import { useVaccinationStore } from "@/lib/client/stores/vaccination-store";
+import { useHmoStore } from "@/lib/client/stores/hmo-store";
 import { Check, Loader2, RefreshCw, X } from "lucide-react";
 
 export default function HmoAuthorizationsPage() {
   const { toast } = useToast();
   const pharmacy = usePharmacyStore();
   const vaccinations = useVaccinationStore();
+  const serviceAuthorizationsLoaded = useHmoStore((state) => state.serviceAuthorizationsLoaded);
+  const serviceAuthorizationsLoading = useHmoStore((state) => state.serviceAuthorizationsLoading);
+  const serviceAuthorizationsError = useHmoStore((state) => state.serviceAuthorizationsError);
+  const loadServiceAuthorizations = useHmoStore((state) => state.loadServiceAuthorizations);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [authorizationCodes, setAuthorizationCodes] = useState<Record<string, string>>({});
   const [selectedAuthorizationItems, setSelectedAuthorizationItems] = useState<Record<string, string[]>>({});
@@ -28,7 +34,6 @@ export default function HmoAuthorizationsPage() {
   const [vaccinationPage, setVaccinationPage] = useState(1);
   const [pendingDecisions, setPendingDecisions] = useState<Record<string, boolean>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [deniedPharmacyOrders, setDeniedPharmacyOrders] = useState<MedicationOrder[]>([]);
   const [selectedDeniedItems, setSelectedDeniedItems] = useState<Record<string, string[]>>({});
   const [patientPayReasons, setPatientPayReasons] = useState<Record<string, string>>({});
   const [cancellationReasons, setCancellationReasons] = useState<Record<string, string>>({});
@@ -39,6 +44,7 @@ export default function HmoAuthorizationsPage() {
   const [itemCoverageModes, setItemCoverageModes] = useState<Record<string, "full" | "percentage" | "fixed" | "excluded">>({});
   const [itemCoverageValues, setItemCoverageValues] = useState<Record<string, string>>({});
   const pageSize = 5;
+  const deniedPharmacyOrders = pharmacy.deniedOrders;
   const visiblePharmacyOrders = pharmacy.orders.slice((pharmacyPage - 1) * pageSize, pharmacyPage * pageSize);
   const visibleDeniedPharmacyOrders = deniedPharmacyOrders.slice((deniedPharmacyPage - 1) * pageSize, deniedPharmacyPage * pageSize);
   const visibleVaccinationOrders = vaccinations.orders.slice((vaccinationPage - 1) * pageSize, vaccinationPage * pageSize);
@@ -46,20 +52,19 @@ export default function HmoAuthorizationsPage() {
   async function refresh(force = false) {
     setIsRefreshing(true);
     try {
-      const [, deniedOrders] = await Promise.all([
-        pharmacy.loadOrders("awaiting_authorization", force),
-        pharmacy.loadDeniedOrders(),
-        vaccinations.loadOrders("awaiting_authorization", force),
-      ]);
-      setDeniedPharmacyOrders(deniedOrders);
+      await loadServiceAuthorizations(force);
+    } catch (error) {
+      throw error;
     } finally {
       setIsRefreshing(false);
     }
   }
 
   useEffect(() => {
-    void refresh().catch((error) => toast({ title: "Unable to load authorizations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
-  }, []);
+    if (!serviceAuthorizationsLoaded && !serviceAuthorizationsError) {
+      void refresh(false).catch((error) => toast({ title: "Unable to load authorizations", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }));
+    }
+  }, [serviceAuthorizationsLoaded, serviceAuthorizationsError, loadServiceAuthorizations, toast]);
 
   async function decide(kind: "pharmacy" | "vaccination", id: string, decision: "approve" | "reject") {
     const reason = reasons[id]?.trim();
@@ -129,7 +134,7 @@ export default function HmoAuthorizationsPage() {
       toast({ title: "Authorization code required", description: "Enter the HMO authorization code for covered items.", variant: "destructive" });
       return;
     }
-    const key = `${kind}:${id}`;
+    const key = `${kind}:${id}:${decision}`;
     setPendingDecisions((current) => ({ ...current, [key]: true }));
     try {
       if (kind === "pharmacy") await pharmacy.authorizeOrder(id, decision, reason, itemIds, {
@@ -194,13 +199,31 @@ export default function HmoAuthorizationsPage() {
     }
   }
 
+  if (serviceAuthorizationsLoading && !serviceAuthorizationsLoaded) {
+    return <MainLayout><PageLoading label="Loading HMO service authorizations..." /></MainLayout>;
+  }
+
+  if (!serviceAuthorizationsLoaded && serviceAuthorizationsError) {
+    return (
+      <MainLayout>
+        <div className="mx-auto flex min-h-64 max-w-lg flex-col items-center justify-center gap-3 text-center">
+          <p className="font-medium">Unable to load HMO service authorizations</p>
+          <p className="text-sm text-muted-foreground">{serviceAuthorizationsError}</p>
+          <Button variant="outline" onClick={() => void refresh(true).catch((error) => toast({ title: "Unable to refresh HMO authorizations", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" }))}>
+            <RefreshCw className="mr-2 h-4 w-4" />Retry
+          </Button>
+        </div>
+      </MainLayout>
+    );
+  }
+
   return <MainLayout>
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3"><div><h1 className="text-3xl font-bold tracking-tight">HMO Service Authorizations</h1><p className="text-muted-foreground">Pre-service decisions release pharmacy fulfillment or vaccination administration. These are not post-service claims or settlement.</p></div><Button variant="outline" disabled={isRefreshing} onClick={() => void refresh(true)}>{isRefreshing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}{isRefreshing ? "Refreshing..." : "Refresh"}</Button></div>
       <Card><CardHeader><CardTitle>Pharmacy authorizations ({pharmacy.orders.length})</CardTitle><CardDescription>Orders remain blocked until an HMO decision is recorded.</CardDescription></CardHeader><CardContent className="space-y-3">
         {visiblePharmacyOrders.map((order) => {
           const key = `pharmacy:${order.id}`;
-          const busy = pendingDecisions[key];
+          const busy = pendingDecisions[`pharmacy:${order.id}:approve`] || pendingDecisions[`pharmacy:${order.id}:reject`];
           const selected = selectedAuthorizationItems[order.id] ?? [];
           const pendingItems = order.items.filter((item) => item.authorizationStatus === "pending");
           const selectedItems = pendingItems.filter((item) => selected.includes(item.id));
@@ -256,7 +279,10 @@ export default function HmoAuthorizationsPage() {
             <p className="text-sm text-muted-foreground">Selected gross ₦{selectedGross.toLocaleString()} · HMO covered ₦{selectedHmoCovered.toLocaleString()} · Patient pays ₦{Math.max(0, selectedGross - selectedHmoCovered).toLocaleString()} · Already paid ₦{(order.alreadyPaidAmount ?? 0).toLocaleString()} · Balance due ₦{Math.max(0, selectedGross - selectedHmoCovered - (order.alreadyPaidAmount ?? 0)).toLocaleString()}</p>
             <Label>Authorization reference or decision reason<Input disabled={busy} value={reasons[order.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [order.id]: event.target.value }))} /></Label>
             <Label>HMO authorization code (required when coverage is above ₦0)<Input disabled={busy} value={authorizationCodes[order.id] ?? ""} onChange={(event) => setAuthorizationCodes((current) => ({ ...current, [order.id]: event.target.value }))} /></Label>
-            <div className="flex gap-2"><Button size="sm" disabled={busy || selected.length === 0} onClick={() => void decide("pharmacy", order.id, "approve")}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}{busy ? "Saving..." : "Approve selected"}</Button><Button size="sm" variant="destructive" disabled={busy || selected.length === 0} onClick={() => void decide("pharmacy", order.id, "reject")}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{busy ? "Saving..." : "Reject selected"}</Button></div>
+            <div className="flex gap-2">
+              <Button size="sm" disabled={busy || selected.length === 0} onClick={() => void decide("pharmacy", order.id, "approve")}>{pendingDecisions[`pharmacy:${order.id}:approve`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}{pendingDecisions[`pharmacy:${order.id}:approve`] ? "Approving..." : "Approve selected"}</Button>
+              <Button size="sm" variant="destructive" disabled={busy || selected.length === 0} onClick={() => void decide("pharmacy", order.id, "reject")}>{pendingDecisions[`pharmacy:${order.id}:reject`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{pendingDecisions[`pharmacy:${order.id}:reject`] ? "Rejecting..." : "Reject selected"}</Button>
+            </div>
           </article>;
         })}
         <PaginationControls page={pharmacyPage} pageSize={pageSize} totalItems={pharmacy.orders.length} onPageChange={setPharmacyPage} />
@@ -301,7 +327,7 @@ export default function HmoAuthorizationsPage() {
       <Card><CardHeader><CardTitle>Vaccination authorizations ({vaccinations.orders.length})</CardTitle><CardDescription>Vaccinations remain blocked until an HMO decision is recorded.</CardDescription></CardHeader><CardContent className="space-y-3">
         {visibleVaccinationOrders.map((order) => {
           const key = `vaccination:${order.id}`;
-          const busy = pendingDecisions[key];
+          const busy = pendingDecisions[`vaccination:${order.id}:approve`] || pendingDecisions[`vaccination:${order.id}:reject`];
           const mode = coverageModes[order.id] ?? "full";
           const vaccinationItems = order.billItems.length
             ? order.billItems
@@ -351,7 +377,10 @@ export default function HmoAuthorizationsPage() {
             </div>}
             <Label>Authorization reference or decision reason<Input disabled={busy} value={reasons[order.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [order.id]: event.target.value }))} /></Label>
             <Label>HMO authorization code (required when coverage is above ₦0)<Input disabled={busy} value={authorizationCodes[order.id] ?? ""} onChange={(event) => setAuthorizationCodes((current) => ({ ...current, [order.id]: event.target.value }))} /></Label>
-            <div className="flex gap-2"><Button size="sm" disabled={busy} onClick={() => void decide("vaccination", order.id, "approve")}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}{busy ? "Saving..." : "Authorize coverage"}</Button><Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide("vaccination", order.id, "reject")}>{busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{busy ? "Saving..." : "Reject"}</Button></div>
+            <div className="flex gap-2">
+              <Button size="sm" disabled={busy} onClick={() => void decide("vaccination", order.id, "approve")}>{pendingDecisions[`vaccination:${order.id}:approve`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}{pendingDecisions[`vaccination:${order.id}:approve`] ? "Authorizing..." : "Authorize coverage"}</Button>
+              <Button size="sm" variant="destructive" disabled={busy} onClick={() => void decide("vaccination", order.id, "reject")}>{pendingDecisions[`vaccination:${order.id}:reject`] ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <X className="mr-2 h-4 w-4" />}{pendingDecisions[`vaccination:${order.id}:reject`] ? "Rejecting..." : "Reject"}</Button>
+            </div>
           </article>;
         })}
         <PaginationControls page={vaccinationPage} pageSize={pageSize} totalItems={vaccinations.orders.length} onPageChange={setVaccinationPage} />

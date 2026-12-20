@@ -11,7 +11,13 @@ const administrationSchema = z.object({
   route: z.string().trim().max(100).optional(),
   site: z.string().trim().max(100).optional(),
   notes: z.string().trim().max(1000).optional(),
+  outcome: z.enum(["given", "held", "refused"]).optional(),
+  outcomeReason: z.string().trim().max(1000).optional(),
   idempotencyKey: z.uuid(),
+}).superRefine((value, context) => {
+  if (value.outcome && value.outcome !== "given" && !value.outcomeReason?.trim()) {
+    context.addIssue({ code: "custom", path: ["outcomeReason"], message: "A reason is required for held or refused doses." });
+  }
 });
 
 type Context = { params: Promise<{ admissionNumber: string; orderNumber: string }> };

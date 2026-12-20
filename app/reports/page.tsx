@@ -46,14 +46,19 @@ export default function ReportsPage() {
   );
 
   useEffect(() => {
-    void loadOverview(selectedRange).catch((loadError) =>
-      toast({
-        title: "Unable to load reports",
-        description: loadError instanceof Error ? loadError.message : "Please retry.",
-        variant: "destructive",
-      }),
-    );
-  }, []);
+    const key = selectedRange.from || selectedRange.to
+      ? `${selectedRange.from ?? ""}:${selectedRange.to ?? ""}`
+      : "all";
+    if (!error && !(overviewHasLoaded && overviewRange === key)) {
+      void loadOverview(selectedRange).catch((loadError) =>
+        toast({
+          title: "Unable to load reports",
+          description: loadError instanceof Error ? loadError.message : "Please retry.",
+          variant: "destructive",
+        }),
+      );
+    }
+  }, [loadOverview, overviewHasLoaded, overviewRange, error, toast]);
 
   function applyRange(range: ReportRange, nextPreset: Preset) {
     setPreset(nextPreset);

@@ -235,6 +235,19 @@ enum InpatientStatus {
   cancelled
 }
 
+enum DischargeDisposition {
+  normal
+  referred
+  dama
+  deceased
+}
+
+enum MarDoseOutcome {
+  given
+  held
+  refused
+}
+
 enum BedStatus {
   available
   occupied
@@ -266,6 +279,7 @@ enum TreatmentOrderStatus {
   ordered
   administered
   cancelled
+  discontinued
 }
 
 model StaffUser {
@@ -1451,6 +1465,7 @@ model Admission {
   visit              Visit?                    @relation(fields: [visitId], references: [id], onDelete: SetNull)
   bedId              String
   bed                Bed                       @relation(fields: [bedId], references: [id], onDelete: Restrict)
+  bedDailyRateSnapshot Decimal?                 @db.Decimal(12, 2)
   doctorId           String
   doctor             StaffUser                 @relation("AdmissionDoctor", fields: [doctorId], references: [id], onDelete: Restrict)
   admittedById       String
@@ -1491,6 +1506,8 @@ model Admission {
   diagnosis          String                    @default("")
   admissionNotes     String                    @default("")
   dischargeSummary   String?
+  dischargeDisposition DischargeDisposition @default(normal)
+  dispositionNotes String                    @default("")
   dischargeInitiatedAt DateTime?
   dischargeInitiatedById String?
   dischargeInitiatedBy StaffUser?               @relation("AdmissionDischargeInitiator", fields: [dischargeInitiatedById], references: [id], onDelete: SetNull)
@@ -1575,6 +1592,8 @@ model AdmissionTransfer {
   fromBed       Bed       @relation("TransferSourceBed", fields: [fromBedId], references: [id], onDelete: Restrict)
   toBedId       String
   toBed         Bed       @relation("TransferDestinationBed", fields: [toBedId], references: [id], onDelete: Restrict)
+  fromDailyRateSnapshot Decimal? @db.Decimal(12, 2)
+  toDailyRateSnapshot   Decimal? @db.Decimal(12, 2)
   actorId       String
   actor         StaffUser @relation(fields: [actorId], references: [id], onDelete: Restrict)
   reason        String
@@ -1667,6 +1686,8 @@ model InpatientTreatmentAdministration {
   route            String                  @default("")
   site             String                  @default("")
   notes            String                  @default("")
+  outcome          MarDoseOutcome          @default(given)
+  outcomeReason    String                  @default("")
   administeredById String
   administeredBy   StaffUser               @relation("InpatientTreatmentAdministrator", fields: [administeredById], references: [id], onDelete: Restrict)
   idempotencyKey   String                  @unique

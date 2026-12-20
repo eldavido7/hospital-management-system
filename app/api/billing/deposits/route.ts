@@ -10,6 +10,7 @@ import { scheduleStaleAppointmentAndVisitSweep } from "@/lib/server/session-expi
 
 const depositSchema = z.object({
   patientNumber: z.string().trim().min(1),
+  admissionNumber: z.string().trim().min(1).max(100).optional(),
   amount: z.number().finite().positive().max(100_000_000),
   method: z.enum(["cash", "card", "transfer"]),
   reference: z.string().trim().max(100).optional(),
@@ -49,7 +50,8 @@ export async function POST(request: Request) {
           previous.account.patient.patientNumber === input.patientNumber &&
           previous.bill.subtotal.equals(amount) &&
           previous.payment.method === input.method &&
-          previous.payment.externalReference === (input.reference?.trim() || null)
+          previous.payment.externalReference === (input.reference?.trim() || null) &&
+          (!input.admissionNumber || previous.reason === `Deposit to patient account (${previous.bill.billNumber}) for admission ${input.admissionNumber}`)
         ) {
           const bill = await prisma.bill.findUniqueOrThrow({ where: { id: previous.bill.id }, include: billInclude });
           return NextResponse.json({ bill: toBillDto(bill) }, { status: 200 });

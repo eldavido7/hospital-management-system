@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,7 @@ export default function HMODeskPage() {
     user?.role === "manager" ||
     user?.role === "hmo_desk" ||
     user?.role === "hmo_admin";
-  const { claims, isLoaded, isLoading, error, loadClaims, createClaim, decideClaim, resolveClaimItems } = useHmoStore();
+  const { claims, claimsLoaded, isLoading, error, loadClaims, createClaim, decideClaim, resolveClaimItems } = useHmoStore();
   const [sourceType, setSourceType] = useState<HmoClaim["sourceType"]>("visit");
   const [sourceId, setSourceId] = useState("");
   const [approvalCodes, setApprovalCodes] = useState<Record<string, string>>({});
@@ -41,6 +42,7 @@ export default function HMODeskPage() {
   const [cancellationReasons, setCancellationReasons] = useState<Record<string, string>>({});
   const [patientConsents, setPatientConsents] = useState<Record<string, boolean>>({});
   const [submittingClaim, setSubmittingClaim] = useState(false);
+  const [pendingDecision, setPendingDecision] = useState<string | null>(null);
   const [pendingDecisions, setPendingDecisions] = useState<Record<string, boolean>>({});
   const [pendingPage, setPendingPage] = useState(1);
   const [historyPage, setHistoryPage] = useState(1);
@@ -96,7 +98,8 @@ export default function HMODeskPage() {
           };
         })
       : undefined;
-    setPendingDecisions((current) => ({ ...current, [claim.id]: true }));
+    const actionKey = `claim:${claim.id}:${decision}`;
+    setPendingDecision(actionKey);
     try {
       await decideClaim({
         claimNumber: claim.id,
@@ -113,7 +116,7 @@ export default function HMODeskPage() {
     } catch (reviewError) {
       toast({ title: "Unable to decide claim", description: reviewError instanceof Error ? reviewError.message : "Please retry.", variant: "destructive" });
     } finally {
-      setPendingDecisions((current) => ({ ...current, [claim.id]: false }));
+      setPendingDecision((current) => current === actionKey ? null : current);
     }
 
   }
@@ -187,6 +190,24 @@ export default function HMODeskPage() {
     }
   }
 
+  if (!claimsLoaded && isLoading) {
+    return <MainLayout><PageLoading label="Loading HMO claims..." /></MainLayout>;
+  }
+
+  if (!claimsLoaded && error) {
+    return (
+      <MainLayout>
+        <div className="mx-auto flex min-h-64 max-w-lg flex-col items-center justify-center gap-3 text-center">
+          <p className="font-medium">Unable to load HMO claims</p>
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button variant="outline" onClick={() => void loadClaims(true).catch((loadError) => toast({ title: "Unable to refresh HMO claims", description: loadError instanceof Error ? loadError.message : "Please retry.", variant: "destructive" }))}>
+            <RefreshCw className="mr-2 h-4 w-4" />Retry
+          </Button>
+        </div>
+      </MainLayout>
+    );
+  }
+
   return (
     <MainLayout>
       <div className="space-y-6">
@@ -239,8 +260,8 @@ export default function HMODeskPage() {
         <Card>
           <CardHeader><CardTitle>Pending claims ({pending.length})</CardTitle></CardHeader>
           <CardContent className="space-y-3">
-            {isLoading && !isLoaded && <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading claims...</div>}
-            {isLoaded && pending.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No submitted claims are pending.</p>}
+            {isLoading && !claimsLoaded && <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading claims...</div>}
+            {claimsLoaded && pending.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No submitted claims are pending.</p>}
             {visiblePending.map((claim) => (
               <article key={claim.id} className="space-y-3 rounded border p-4">
                 <div className="flex flex-wrap justify-between gap-2">
@@ -251,7 +272,7 @@ export default function HMODeskPage() {
                 </div>
                 <div className="grid gap-3 rounded bg-muted/40 p-3 md:grid-cols-3">
                   <label className="space-y-1 text-sm">Coverage mode
-                    <select className="w-full rounded border bg-background p-2" disabled={pendingDecisions[claim.id]} value={coverageModes[claim.id] ?? "full"} onChange={(event) => setCoverageModes((current) => ({ ...current, [claim.id]: event.target.value as "full" | "percentage" | "fixed" | "itemized" }))}>
+                    <select className="w-full rounded border bg-background p-2" disabled={pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false} value={coverageModes[claim.id] ?? "full"} onChange={(event) => setCoverageModes((current) => ({ ...current, [claim.id]: event.target.value as "full" | "percentage" | "fixed" | "itemized" }))}>
                       <option value="full">Full 100%</option>
                       <option value="percentage">Percentage split</option>
                       <option value="fixed">Fixed amount cap</option>
@@ -271,13 +292,13 @@ export default function HMODeskPage() {
                 <div className="space-y-2">
                   {claim.items.map((item) => (
                     <label key={item.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-2 text-sm">
-                      <span><input type="checkbox" className="mr-2" disabled={pendingDecisions[claim.id] || item.status !== "submitted" || item.resolution !== "unresolved"} checked={(selectedItems[claim.id] ?? selectableClaimItemIds(claim)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
+                      <span><input type="checkbox" className="mr-2" disabled={(pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false) || item.status !== "submitted" || item.resolution !== "unresolved"} checked={(selectedItems[claim.id] ?? selectableClaimItemIds(claim)).includes(item.id)} onChange={(event) => setSelectedItems((current) => {
                         const currentIds = current[claim.id] ?? selectableClaimItemIds(claim);
                         return { ...current, [claim.id]: event.target.checked ? [...currentIds, item.id] : currentIds.filter((id) => id !== item.id) };
                       })} />{item.description}</span>
                       <span>₦{item.submittedAmount.toLocaleString()} · {item.status}{item.resolution !== "unresolved" ? ` · ${item.resolution.replaceAll("_", " ")}` : ""}</span>
                       {coverageModes[claim.id] === "itemized" && item.status === "submitted" && <span className="flex gap-2">
-                        <select className="rounded border bg-background p-1" disabled={pendingDecisions[claim.id]} value={itemCoverageModes[`${claim.id}:${item.id}`] ?? "full"} onChange={(event) => setItemCoverageModes((current) => ({ ...current, [`${claim.id}:${item.id}`]: event.target.value as "full" | "percentage" | "fixed" | "excluded" }))}>
+                        <select className="rounded border bg-background p-1" disabled={pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false} value={itemCoverageModes[`${claim.id}:${item.id}`] ?? "full"} onChange={(event) => setItemCoverageModes((current) => ({ ...current, [`${claim.id}:${item.id}`]: event.target.value as "full" | "percentage" | "fixed" | "excluded" }))}>
                           <option value="full">Approve 100%</option><option value="percentage">Partial %</option><option value="fixed">Partial ₦</option><option value="excluded">Reject / uncovered</option>
                         </select>
                         {["percentage", "fixed"].includes(itemCoverageModes[`${claim.id}:${item.id}`] ?? "") && <Input className="w-28" type="number" min="0" step="0.01" max={itemCoverageModes[`${claim.id}:${item.id}`] === "percentage" ? 100 : item.submittedAmount} value={itemCoverageValues[`${claim.id}:${item.id}`] ?? ""} onChange={(event) => setItemCoverageValues((current) => ({ ...current, [`${claim.id}:${item.id}`]: event.target.value }))} />}
@@ -286,10 +307,13 @@ export default function HMODeskPage() {
                   ))}
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <div className="space-y-2"><Label>Authorization code</Label><Input disabled={pendingDecisions[claim.id]} value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
-                  <div className="space-y-2"><Label>Decision note (required for partial/uncovered amounts)</Label><Textarea disabled={pendingDecisions[claim.id]} value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Authorization code</Label><Input disabled={pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false} value={approvalCodes[claim.id] ?? ""} onChange={(event) => setApprovalCodes((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
+                  <div className="space-y-2"><Label>Decision note (required for partial/uncovered amounts)</Label><Textarea disabled={pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false} value={reasons[claim.id] ?? ""} onChange={(event) => setReasons((current) => ({ ...current, [claim.id]: event.target.value }))} /></div>
                 </div>
-                <div className="flex gap-2"><Button variant="outline" disabled={pendingDecisions[claim.id] || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "reject")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Reject"}</Button><Button disabled={pendingDecisions[claim.id] || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "approve")}>{pendingDecisions[claim.id] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecisions[claim.id] ? "Saving..." : "Approve selected"}</Button></div>
+                <div className="flex gap-2">
+                  <Button variant="outline" disabled={(pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false) || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "reject")}>{pendingDecision === `claim:${claim.id}:reject` && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecision === `claim:${claim.id}:reject` ? "Rejecting..." : "Reject"}</Button>
+                  <Button disabled={(pendingDecision?.startsWith(`claim:${claim.id}:`) ?? false) || selectableClaimItemIds(claim).length === 0} onClick={() => void decide(claim, "approve")}>{pendingDecision === `claim:${claim.id}:approve` && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{pendingDecision === `claim:${claim.id}:approve` ? "Approving..." : "Approve selected"}</Button>
+                </div>
               </article>
             ))}
             <PaginationControls page={pendingPage} pageSize={pageSize} totalItems={pending.length} onPageChange={setPendingPage} />
@@ -299,7 +323,7 @@ export default function HMODeskPage() {
         <Card>
           <CardHeader><CardTitle>Claim history</CardTitle></CardHeader>
           <CardContent className="space-y-2">
-            {isLoaded && decided.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No decided claims.</p>}
+            {claimsLoaded && decided.length === 0 && !error && <p className="py-6 text-center text-muted-foreground">No decided claims.</p>}
             {visibleDecided.map((claim) => (
               <article key={claim.id} className="space-y-3 rounded border p-3">
                 <div className="flex flex-wrap justify-between gap-2">

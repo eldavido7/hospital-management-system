@@ -113,6 +113,26 @@ export type PatientAccountTransaction = {
   createdAt: string;
 };
 
+export type InpatientAdmissionPaymentRow = {
+  admissionNumber: string;
+  patientId: string;
+  patientName: string;
+  status: "admitted" | "discharge_initiated";
+  admittedAt: string;
+  bedNumber: string;
+  wardName: string;
+  billNumber?: string;
+  accruedSoFar: number;
+  billTotal: number;
+  deposits: number;
+  totalPayments: number;
+  billPayments?: number;
+  admissionDeposits?: number;
+  walletBalance?: number;
+  estimatedBalanceDue: number;
+  bedCharges: Array<{ bedNumber: string; wardName: string; days: number; dailyRate: number; amount: number }>;
+};
+
 export function patientAccountTransactionLabel(
   type: PatientAccountTransaction["type"],
 ) {
@@ -155,6 +175,10 @@ type BillingStore = {
   accountLoadingPatient: string | null;
   patientHistory: { patientNumber: string; patientName: string; patientType: "cash" | "hmo"; balance: number; bills: BillingBill[] } | null;
   consultationContext: ConsultationContext | null;
+  inpatientAdmissions: InpatientAdmissionPaymentRow[];
+  inpatientAdmissionsLoaded: boolean;
+  loadInpatientAdmissions: (refresh?: boolean) => Promise<InpatientAdmissionPaymentRow[]>;
+  recordInpatientPayment: (input: { admissionNumber: string; action: "deposit" | "interim"; amount: number; method: "cash" | "card" | "transfer"; reference?: string }) => Promise<void>;
   loadDashboard: (refresh?: boolean) => Promise<void>;
   loadBills: (bucket: BillBucket, filters?: PaymentHistoryFilters, refresh?: boolean) => Promise<{ bills: BillingBill[]; total: number }>;
   loadBill: (billNumber: string) => Promise<BillingBill>;
@@ -166,7 +190,7 @@ type BillingStore = {
   payBill: (billNumber: string, method: "cash" | "card" | "transfer" | "balance", reference?: string, doseAllocations?: Array<{ itemId: string; doses: number }>) => Promise<BillingBill>;
   cancelBill: (billNumber: string, reason: string) => Promise<BillingBill>;
   closeVisitForPatientExit: (visitNumber: string, reason: string) => Promise<PatientExitResult>;
-  createDeposit: (input: { patientNumber: string; amount: number; method: "cash" | "card" | "transfer"; reference?: string; idempotencyKey: string }) => Promise<BillingBill>;
+  createDeposit: (input: { patientNumber: string; admissionNumber?: string; amount: number; method: "cash" | "card" | "transfer"; reference?: string; idempotencyKey: string }) => Promise<BillingBill>;
   clearCache: () => void;
   getBillById: (billNumber: string) => BillingBill | undefined;
   getPendingBills: () => BillingBill[];
@@ -177,6 +201,7 @@ type BillingStore = {
 };
 
 let dashboardRequest: Promise<void> | null = null;
+let inpatientAdmissionsRequest: Promise<InpatientAdmissionPaymentRow[]> | null = null;
 let cacheGeneration = 0;
 const billRequests = new Map<string, Promise<{ bills: BillingBill[]; total: number }>>();
 const billCache = new Map<string, { bills: BillingBill[]; total: number }>();
@@ -286,6 +311,32 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
   accountLoadingPatient: null,
   patientHistory: null,
   consultationContext: null,
+  inpatientAdmissions: [],
+  inpatientAdmissionsLoaded: false,
+
+  loadInpatientAdmissions: async (refresh = false) => {
+    if (get().inpatientAdmissionsLoaded && !refresh) return get().inpatientAdmissions;
+    if (inpatientAdmissionsRequest) return inpatientAdmissionsRequest;
+    const request = apiRequest<{ admissions: InpatientAdmissionPaymentRow[] }>("/api/billing/inpatient-admissions")
+      .then((result) => {
+        set({ inpatientAdmissions: result.admissions, inpatientAdmissionsLoaded: true });
+        return result.admissions;
+      })
+      .finally(() => { inpatientAdmissionsRequest = null; });
+    inpatientAdmissionsRequest = request;
+    return request;
+  },
+
+  recordInpatientPayment: async (input) => {
+    await apiRequest("/api/billing/inpatient-admissions", {
+      method: "POST",
+      body: JSON.stringify({ ...input, idempotencyKey: crypto.randomUUID() }),
+    });
+    get().clearCache();
+    invalidateDownstreamCaches();
+    await get().loadDashboard(true).catch(() => undefined);
+    await get().loadInpatientAdmissions(true);
+  },
 
   loadDashboard: (refresh = false) => {
     if (get().hasLoaded && get().lastQueryKey === "dashboard" && !refresh) return Promise.resolve();
@@ -705,6 +756,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
   clearCache: () => {
     cacheGeneration += 1;
     dashboardRequest = null;
+    inpatientAdmissionsRequest = null;
     paymentHistoryRequests.clear();
     accountCache.clear();
     accountRequests.clear();
@@ -721,7 +773,7 @@ export const useBillingStore = create<BillingStore>((set, get) => ({
     billPaymentKeys.clear();
     billCancellationKeys.clear();
     visitExitKeys.clear();
-    set({ bills: [], pendingBills: [], paidTodayBills: [], cancelledBills: [], dashboardLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null, paymentHistory: [], paymentHistoryLoadedKey: null, paymentHistoryTotal: 0, account: null, accountLoadingPatient: null, patientHistory: null, consultationContext: null });
+    set({ bills: [], pendingBills: [], paidTodayBills: [], cancelledBills: [], dashboardLoaded: false, hasLoaded: false, lastQueryKey: null, isLoading: false, error: null, paymentHistory: [], paymentHistoryLoadedKey: null, paymentHistoryTotal: 0, account: null, accountLoadingPatient: null, patientHistory: null, consultationContext: null, inpatientAdmissions: [], inpatientAdmissionsLoaded: false });
   },
 
   getBillById: (billNumber) => get().bills.find((bill) => bill.id === billNumber)

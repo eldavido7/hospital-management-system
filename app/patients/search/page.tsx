@@ -32,7 +32,10 @@ import {
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { PatientCareStatusBadge } from "@/components/patient-care-status-badge";
-import { usePatientStore, type PatientSearchResult } from "@/lib/client/stores/patient-store";
+import {
+  usePatientStore,
+  type PatientSearchResult,
+} from "@/lib/client/stores/patient-store";
 import { hasFeatureRole } from "@/lib/client/permissions";
 import { useAuth } from "@/context/auth-context";
 import { useDebouncedSearch } from "@/lib/client/use-debounced-search";
@@ -48,21 +51,24 @@ export default function PatientSearchPage() {
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const debouncedSearchTerm = useDebouncedSearch(searchTerm);
-  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(null);
+  const [selectedPatientId, setSelectedPatientId] = useState<string | null>(
+    null,
+  );
 
   // Add state for search suggestions and pagination
-  const [searchSuggestions, setSearchSuggestions] = useState<PatientSearchResult[]>([]);
+  const [searchSuggestions, setSearchSuggestions] = useState<
+    PatientSearchResult[]
+  >([]);
   const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(10);
 
   // Get patients from the store
-  const searchPatientsPage = usePatientStore((state) => state.searchPatientsPage);
-  const patientError = usePatientStore((state) => state.error);
-  const canRegisterPatient = hasFeatureRole(
-    user?.role,
-    "patientRegistration",
+  const searchPatientsPage = usePatientStore(
+    (state) => state.searchPatientsPage,
   );
+  const patientError = usePatientStore((state) => state.error);
+  const canRegisterPatient = hasFeatureRole(user?.role, "patientRegistration");
 
   const totalPages = Math.ceil(totalResults / itemsPerPage);
 
@@ -95,7 +101,12 @@ export default function PatientSearchPage() {
     setIsSearching(true);
     setIsLoadingSuggestions(true);
     setHasSearched(true);
-    void searchPatientsPage(debouncedSearchTerm, searchBy, currentPage, itemsPerPage)
+    void searchPatientsPage(
+      debouncedSearchTerm,
+      searchBy,
+      currentPage,
+      itemsPerPage,
+    )
       .then((result) => {
         if (active) {
           setSearchResults(result.patients);
@@ -116,20 +127,28 @@ export default function PatientSearchPage() {
           setIsLoadingSuggestions(false);
         }
       });
-    return () => { active = false; };
-  }, [debouncedSearchTerm, searchTerm, searchBy, currentPage, itemsPerPage, searchPatientsPage, selectedPatientId]);
+    return () => {
+      active = false;
+    };
+  }, [
+    debouncedSearchTerm,
+    searchTerm,
+    searchBy,
+    currentPage,
+    itemsPerPage,
+    searchPatientsPage,
+    selectedPatientId,
+  ]);
 
   // Function to select a patient from suggestions
-  const handleSuggestionSelect = (
-    patient: PatientSearchResult
-  ) => {
+  const handleSuggestionSelect = (patient: PatientSearchResult) => {
     setSearchSuggestions([]);
     setSearchTerm(
       searchBy === "name"
         ? patient.name
         : searchBy === "id"
-        ? patient.id
-        : patient.phone
+          ? patient.id
+          : patient.phone,
     );
     setSelectedPatientId(patient.id);
     setSearchResults([patient]);
@@ -144,12 +163,22 @@ export default function PatientSearchPage() {
   };
 
   const handleSearch = async () => {
-    if (!debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim() || selectedPatientId) return;
+    if (
+      !debouncedSearchTerm ||
+      debouncedSearchTerm !== searchTerm.trim() ||
+      selectedPatientId
+    )
+      return;
 
     setIsSearching(true);
     setHasSearched(true);
     try {
-      const result = await searchPatientsPage(debouncedSearchTerm, searchBy, currentPage, itemsPerPage);
+      const result = await searchPatientsPage(
+        debouncedSearchTerm,
+        searchBy,
+        currentPage,
+        itemsPerPage,
+      );
       setSearchResults(result.patients);
       setTotalResults(result.total);
     } catch {
@@ -198,7 +227,8 @@ export default function PatientSearchPage() {
           <CardHeader>
             <CardTitle>Search Patients</CardTitle>
             <CardDescription>
-              Search by name, ID, or phone number. Results update after 3 characters and a short pause.
+              Search by name, ID, or phone number. Results update after 3
+              characters and a short pause.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -227,7 +257,7 @@ export default function PatientSearchPage() {
                 </Select>
               </div>
               <div className="flex w-full md:w-3/4 space-x-2">
-                <div className="relative flex-grow">
+                <div className="relative grow">
                   <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     type="search"
@@ -241,7 +271,10 @@ export default function PatientSearchPage() {
 
                   {/* Search suggestions dropdown */}
                   {isLoadingSuggestions && (
-                    <div className="absolute z-10 mt-1 w-full rounded-md border bg-background px-4 py-3 text-sm text-muted-foreground" role="status">
+                    <div
+                      className="absolute z-10 mt-1 w-full rounded-md border bg-background px-4 py-3 text-sm text-muted-foreground"
+                      role="status"
+                    >
                       Searching patients...
                     </div>
                   )}
@@ -263,9 +296,23 @@ export default function PatientSearchPage() {
                     </div>
                   )}
                 </div>
-                <Button onClick={handleSearch} disabled={isSearching || isLoadingSuggestions || !debouncedSearchTerm || debouncedSearchTerm !== searchTerm.trim()}>
-                  {isSearching || isLoadingSuggestions ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Search className="mr-2 h-4 w-4" />}
-                  {isSearching || isLoadingSuggestions ? "Searching..." : "Search"}
+                <Button
+                  onClick={handleSearch}
+                  disabled={
+                    isSearching ||
+                    isLoadingSuggestions ||
+                    !debouncedSearchTerm ||
+                    debouncedSearchTerm !== searchTerm.trim()
+                  }
+                >
+                  {isSearching || isLoadingSuggestions ? (
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Search className="mr-2 h-4 w-4" />
+                  )}
+                  {isSearching || isLoadingSuggestions
+                    ? "Searching..."
+                    : "Search"}
                 </Button>
               </div>
             </div>
@@ -280,8 +327,8 @@ export default function PatientSearchPage() {
                 {isSearching
                   ? "Searching patients..."
                   : totalResults === 0
-                  ? "No patients found matching your search criteria."
-                  : `Found ${totalResults} patient(s) matching your search.`}
+                    ? "No patients found matching your search criteria."
+                    : `Found ${totalResults} patient(s) matching your search.`}
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -305,7 +352,12 @@ export default function PatientSearchPage() {
                       <TableRow key={patient.id}>
                         <TableCell>{patient.id}</TableCell>
                         <TableCell className="font-medium">
-                          <div className="space-y-1"><div>{patient.name}</div><PatientCareStatusBadge status={patient.careStatus} /></div>
+                          <div className="space-y-1">
+                            <div>{patient.name}</div>
+                            <PatientCareStatusBadge
+                              status={patient.careStatus}
+                            />
+                          </div>
                         </TableCell>
                         <TableCell>
                           {patient.age} / {patient.gender}
@@ -365,7 +417,9 @@ export default function PatientSearchPage() {
           </Card>
         )}
         {patientError && hasSearched && searchResults.length === 0 && (
-          <p className="text-sm text-destructive" role="alert">{patientError}</p>
+          <p className="text-sm text-destructive" role="alert">
+            {patientError}
+          </p>
         )}
         {totalResults > itemsPerPage && (
           <div className="flex justify-center mt-6">
@@ -374,7 +428,9 @@ export default function PatientSearchPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => handlePageChange(currentPage - 1)}
-                disabled={isSearching || isLoadingSuggestions || currentPage === 1}
+                disabled={
+                  isSearching || isLoadingSuggestions || currentPage === 1
+                }
               >
                 Previous
               </Button>
@@ -387,7 +443,11 @@ export default function PatientSearchPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => handlePageChange(currentPage + 1)}
-                disabled={isSearching || isLoadingSuggestions || currentPage === totalPages}
+                disabled={
+                  isSearching ||
+                  isLoadingSuggestions ||
+                  currentPage === totalPages
+                }
               >
                 Next
               </Button>

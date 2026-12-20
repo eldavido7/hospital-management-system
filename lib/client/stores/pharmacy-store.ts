@@ -126,6 +126,9 @@ type PharmacyStore = {
   ordersLoaded: boolean;
   ordersHasLoaded: boolean;
   ordersLastQueryKey: string | null;
+  deniedOrders: MedicationOrder[];
+  deniedOrdersLoaded: boolean;
+  deniedOrdersLoading: boolean;
   pendingLoads: number;
   isLoading: boolean;
   error: string | null;
@@ -133,7 +136,7 @@ type PharmacyStore = {
   searchProducts: (query: string) => Promise<InventoryProduct[]>;
   loadPrescriptions: (refresh?: boolean) => Promise<PharmacyPrescription[]>;
   loadOrders: (status?: string, refresh?: boolean) => Promise<MedicationOrder[]>;
-  loadDeniedOrders: () => Promise<MedicationOrder[]>;
+  loadDeniedOrders: (refresh?: boolean) => Promise<MedicationOrder[]>;
   saveProduct: (input: ProductInput) => Promise<InventoryProduct>;
   deactivateProduct: (code: string) => Promise<void>;
   receiveStock: (input: { productCode: string; batchNumber: string; expiresAt?: string; quantity: number; reason: string }) => Promise<void>;
@@ -162,6 +165,7 @@ type PharmacyStore = {
 const requestKeys = new Map<string, IdempotencyInput>();
 const productLoadRequests = new Map<string, Promise<InventoryProduct[]>>();
 let prescriptionLoadRequest: Promise<PharmacyPrescription[]> | null = null;
+let deniedOrdersRequest: Promise<MedicationOrder[]> | null = null;
 const orderLoadRequests = new Map<string, Promise<MedicationOrder[]>>();
 let pharmacyCacheGeneration = 0;
 
@@ -213,6 +217,9 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
   ordersLoaded: false,
   ordersHasLoaded: false,
   ordersLastQueryKey: null,
+  deniedOrders: [],
+  deniedOrdersLoaded: false,
+  deniedOrdersLoading: false,
   pendingLoads: 0,
   isLoading: false,
   error: null,
@@ -301,9 +308,27 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     orderLoadRequests.set(queryKey, request);
     return request;
   },
-  loadDeniedOrders: async () => {
-    const { orders } = await apiRequest<{ orders: MedicationOrder[] }>("/api/pharmacy/orders?status=authorization_denied");
-    return orders;
+  loadDeniedOrders: async (refresh = false) => {
+    if (!refresh && get().deniedOrdersLoaded) return get().deniedOrders;
+    if (deniedOrdersRequest) return deniedOrdersRequest;
+    set({ deniedOrdersLoading: true, error: null });
+    const generation = pharmacyCacheGeneration;
+    let request!: Promise<MedicationOrder[]>;
+    request = (async () => {
+      try {
+        const { orders } = await apiRequest<{ orders: MedicationOrder[] }>("/api/pharmacy/orders?status=authorization_denied");
+        if (generation === pharmacyCacheGeneration) set({ deniedOrders: orders, deniedOrdersLoaded: true });
+        return orders;
+      } catch (error) {
+        if (generation === pharmacyCacheGeneration) set({ error: error instanceof Error ? error.message : "Unable to load denied pharmacy orders." });
+        throw error;
+      } finally {
+        if (generation === pharmacyCacheGeneration) set({ deniedOrdersLoading: false });
+        if (deniedOrdersRequest === request) deniedOrdersRequest = null;
+      }
+    })();
+    deniedOrdersRequest = request;
+    return request;
   },
 
   saveProduct: async (input) => {
@@ -426,6 +451,7 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     pharmacyCacheGeneration += 1;
     productLoadRequests.clear();
     prescriptionLoadRequest = null;
+    deniedOrdersRequest = null;
     orderLoadRequests.clear();
     set({
     products: [],
@@ -436,6 +462,9 @@ export const usePharmacyStore = create<PharmacyStore>((set, get) => ({
     ordersLoaded: false,
     ordersHasLoaded: false,
     ordersLastQueryKey: null,
+    deniedOrders: [],
+    deniedOrdersLoaded: false,
+    deniedOrdersLoading: false,
     pendingLoads: 0,
     isLoading: false,
     error: null,

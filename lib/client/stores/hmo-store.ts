@@ -10,13 +10,18 @@ type HmoStore = {
   visits: ClinicalVisit[];
   labRequests: LabRequestDto[];
   pendingBills: BillingBill[];
-  admissionRequests: Array<{ id: string; patientId: string; patientName: string; provisionalDiagnosis: string; recommendedWard: string; createdAt: string }>;
+  admissionRequests: Array<{ id: string; patientId: string; patientName: string; provisionalDiagnosis: string; recommendedWard: string; status?: string; hmoPreAuthCode?: string; hmoApprovedTier?: string; hmoApprovedDays?: number; createdAt: string }>;
+  activeAdmissions: Array<{ admissionNumber: string; patientId: string; patientName: string; paymentMode: "cash" | "hmo"; approvedDays: number; approvedTier?: string | null; preAuthCode?: string | null; billNumber?: string; billTotal: number; accruedDays: number; overstayDays: number; hmoCoveredAmount: number; patientShareAmount: number }>;
   isLoaded: boolean;
   hasLoaded: boolean;
   lastQueryKey: string | null;
   isLoading: boolean;
   error: string | null;
+  serviceAuthorizationsLoaded: boolean;
+  serviceAuthorizationsLoading: boolean;
+  serviceAuthorizationsError: string | null;
   loadAuthorizations: (refresh?: boolean) => Promise<void>;
+  loadServiceAuthorizations: (refresh?: boolean) => Promise<void>;
   decideVisit: (visitNumber: string, decision: "approve" | "deny", reason: string) => Promise<void>;
   decideLabItems: (input: {
     requestNumber: string;
@@ -29,6 +34,9 @@ type HmoStore = {
     authorizationCode?: string;
     itemCoverage?: Array<{ itemId: string; mode: "full" | "percentage" | "fixed" | "excluded"; percentage?: number; fixedAmount?: number; note?: string }>;
   }) => Promise<void>;
+  authorizeAdmissionRequest: (requestNumber: string, input: { preAuthCode: string; approvedTier: string; approvedDays: number; reason?: string }) => Promise<void>;
+  resolveAdmissionRequest: (requestNumber: string, input: { resolution: "patient_pay" | "cancel"; reason: string; patientConsent?: boolean }) => Promise<void>;
+  extendAdmissionAuthorization: (admissionNumber: string, input: { preAuthCode: string; approvedTier: string; approvedDays: number; reason: string }) => Promise<void>;
   clearCache: () => void;
   claims: HmoClaim[];
   claimsLoaded: boolean;
@@ -101,6 +109,7 @@ export type HmoClaim = {
 let cacheGeneration = 0;
 let queueRequest: Promise<void> | null = null;
 let claimsRequest: Promise<HmoClaim[]> | null = null;
+let serviceAuthorizationsRequest: Promise<void> | null = null;
 const decisionKeys = new Map<string, { signature: string; key: string }>();
 
 function requestKey(subject: string, signature: string) {
@@ -122,6 +131,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
   labRequests: [],
   pendingBills: [],
   admissionRequests: [],
+  activeAdmissions: [],
   claims: [],
   claimsLoaded: false,
   isLoaded: false,
@@ -129,6 +139,9 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
   lastQueryKey: null,
   isLoading: false,
   error: null,
+  serviceAuthorizationsLoaded: false,
+  serviceAuthorizationsLoading: false,
+  serviceAuthorizationsError: null,
 
   loadAuthorizations: (refresh = false) => {
     if (get().hasLoaded && get().lastQueryKey === "authorizations" && !refresh) return Promise.resolve();
@@ -140,6 +153,7 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
       visits: ClinicalVisit[];
       labRequests: LabRequestDto[];
       admissionRequests: HmoStore["admissionRequests"];
+      activeAdmissions: HmoStore["activeAdmissions"];
       pendingBills: BillingBill[];
     }>("/api/hmo/authorizations")
       .then((result) => {
@@ -154,6 +168,41 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
         if (queueRequest === request) queueRequest = null;
       });
     queueRequest = request;
+    return request;
+  },
+
+  loadServiceAuthorizations: async (refresh = false) => {
+    if (!refresh && get().serviceAuthorizationsLoaded) return;
+    if (serviceAuthorizationsRequest) return serviceAuthorizationsRequest;
+    set({ serviceAuthorizationsLoading: true, serviceAuthorizationsError: null });
+    let request!: Promise<void>;
+    request = (async () => {
+      try {
+        const [
+          { usePharmacyStore },
+          { useVaccinationStore },
+        ] = await Promise.all([
+          import("@/lib/client/stores/pharmacy-store"),
+          import("@/lib/client/stores/vaccination-store"),
+        ]);
+        await Promise.all([
+          usePharmacyStore.getState().loadOrders("awaiting_authorization", refresh),
+          usePharmacyStore.getState().loadDeniedOrders(refresh),
+          useVaccinationStore.getState().loadOrders("awaiting_authorization", refresh),
+        ]);
+        set({ serviceAuthorizationsLoaded: true, serviceAuthorizationsError: null });
+      } catch (error) {
+        set({
+          serviceAuthorizationsLoaded: false,
+          serviceAuthorizationsError: error instanceof Error ? error.message : "Unable to load HMO service authorizations.",
+        });
+        throw error;
+      } finally {
+        set({ serviceAuthorizationsLoading: false });
+        if (serviceAuthorizationsRequest === request) serviceAuthorizationsRequest = null;
+      }
+    })();
+    serviceAuthorizationsRequest = request;
     return request;
   },
 
@@ -208,15 +257,48 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
     invalidateHmoReceivers();
   },
 
+  authorizeAdmissionRequest: async (requestNumber, input) => {
+    await apiRequest(`/api/inpatient/admission-requests/${encodeURIComponent(requestNumber)}/authorization`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    invalidateHmoReceivers();
+    set((state) => ({
+      admissionRequests: state.admissionRequests.filter((request) => request.id !== requestNumber),
+    }));
+  },
+
+  resolveAdmissionRequest: async (requestNumber, input) => {
+    await apiRequest(`/api/inpatient/admission-requests/${encodeURIComponent(requestNumber)}/resolution`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    invalidateHmoReceivers();
+    set((state) => ({
+      admissionRequests: state.admissionRequests.filter((request) => request.id !== requestNumber),
+    }));
+  },
+
+  extendAdmissionAuthorization: async (admissionNumber, input) => {
+    await apiRequest(`/api/inpatient/admissions/${encodeURIComponent(admissionNumber)}/hmo-authorization`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    invalidateHmoReceivers();
+    await get().loadAuthorizations(true);
+  },
+
   clearCache: () => {
     cacheGeneration += 1;
     queueRequest = null;
     claimsRequest = null;
+    serviceAuthorizationsRequest = null;
     decisionKeys.clear();
     set({
       visits: [],
       labRequests: [],
       admissionRequests: [],
+      activeAdmissions: [],
       pendingBills: [],
       claims: [],
       claimsLoaded: false,
@@ -225,6 +307,9 @@ export const useHmoStore = create<HmoStore>((set, get) => ({
       lastQueryKey: null,
       isLoading: false,
       error: null,
+      serviceAuthorizationsLoaded: false,
+      serviceAuthorizationsLoading: false,
+      serviceAuthorizationsError: null,
     });
   },
   loadClaims: async (refresh = false) => {

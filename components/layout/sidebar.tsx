@@ -92,7 +92,7 @@ export function Sidebar({ open, setOpen, collapsed }: SidebarProps) {
       title: "Appointments",
       href: "/appointments",
       icon: <ClipboardList className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "registration", "hmo_desk"],
+      roles: ["super_admin", "manager", "registration"],
     },
     {
       title: "Billing",
@@ -140,7 +140,7 @@ export function Sidebar({ open, setOpen, collapsed }: SidebarProps) {
       title: "HMO Pre-service Authorizations",
       href: "/hmo",
       icon: <FileText className="h-5 w-5" />,
-      roles: ["super_admin", "manager", "hmo_desk"],
+      roles: ["super_admin", "manager", "hmo_desk", "hmo_admin"],
     },
     {
       title: "HMO Service Authorizations",

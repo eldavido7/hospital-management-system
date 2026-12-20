@@ -1,7 +1,7 @@
 "use client";
 
 import type React from "react";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
 import {
@@ -36,6 +36,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useBillingStore } from "@/lib/client/stores/billing-store";
 import { PageLoading } from "@/components/ui/page-loading";
 import { Toaster } from "@/components/ui/toaster";
@@ -93,6 +94,21 @@ export default function BillingPage() {
   const payBill = useBillingStore((state) => state.payBill);
   const cancelBill = useBillingStore((state) => state.cancelBill);
   const closeVisitForPatientExit = useBillingStore((state) => state.closeVisitForPatientExit);
+  const inpatientAdmissions = useBillingStore((state) => state.inpatientAdmissions);
+  const inpatientAdmissionsLoaded = useBillingStore((state) => state.inpatientAdmissionsLoaded);
+  const loadInpatientAdmissions = useBillingStore((state) => state.loadInpatientAdmissions);
+  const recordInpatientPayment = useBillingStore((state) => state.recordInpatientPayment);
+  const [admissionAmounts, setAdmissionAmounts] = useState<Record<string, string>>({});
+  const [admissionActions, setAdmissionActions] = useState<Record<string, "deposit" | "interim">>({});
+  const [admissionSearch, setAdmissionSearch] = useState("");
+  const filteredInpatientAdmissions = useMemo(() => {
+    const query = admissionSearch.trim().toLowerCase();
+    if (!query) return inpatientAdmissions;
+    return inpatientAdmissions.filter((admission) =>
+      [admission.patientName, admission.patientId, admission.admissionNumber, admission.status]
+        .some((value) => value.toLowerCase().includes(query)),
+    );
+  }, [admissionSearch, inpatientAdmissions]);
 
   useEffect(() => {
     if (!debouncedSearchTerm) {
@@ -116,6 +132,13 @@ export default function BillingPage() {
     void loadDashboard().catch((error) => { if (active) toast({ title: "Unable to load billing dashboard", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }); });
     return () => { active = false; };
   }, [dashboardLoaded, loadDashboard, toast]);
+
+  useEffect(() => {
+    if (inpatientAdmissionsLoaded) return;
+    void loadInpatientAdmissions().catch((error) =>
+      toast({ title: "Unable to load inpatient admissions", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }),
+    );
+  }, [inpatientAdmissionsLoaded, loadInpatientAdmissions, toast]);
 
   useEffect(() => {
     const billId = searchParams.get("billId");
@@ -498,19 +521,21 @@ export default function BillingPage() {
 
       {!dashboardLoaded ? (
         billingLoading ? <PageLoading label="Loading bills and payments..." /> : <div className="space-y-3 rounded-lg border p-6"><p role="alert" className="text-destructive">{billingError || "Billing data did not finish loading."}</p><Button variant="outline" onClick={() => void loadDashboard(true).catch((error) => toast({ title: "Unable to load billing dashboard", description: error instanceof Error ? error.message : "Refresh and retry.", variant: "destructive" }))} disabled={billingLoading}>{billingLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Retry</Button></div>
-      ) : <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-1">
-            <Tabs
+      ) : <Tabs
               onValueChange={handleTabChange}
               defaultValue="pending"
               className="w-full"
             >
-              <TabsList className="grid w-full grid-cols-3">
-                <TabsTrigger value="pending">Pending</TabsTrigger>
-                <TabsTrigger value="paid">Today's Paid</TabsTrigger>
-                <TabsTrigger value="cancelled">Cancelled</TabsTrigger>
+              <div className="mb-4 w-full">
+              <TabsList className="flex h-auto w-fit max-w-full flex-wrap items-center justify-start gap-1 rounded-md p-1">
+                <TabsTrigger value="pending" className="shrink-0 whitespace-nowrap px-3 py-1.5">Pending</TabsTrigger>
+                <TabsTrigger value="paid" className="shrink-0 whitespace-nowrap px-3 py-1.5">Today's Paid</TabsTrigger>
+                <TabsTrigger value="cancelled" className="shrink-0 whitespace-nowrap px-3 py-1.5">Cancelled</TabsTrigger>
+                <TabsTrigger value="admissions" className="shrink-0 whitespace-nowrap px-3 py-1.5">Pending Admission Deposits</TabsTrigger>
               </TabsList>
-
+              </div>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-1">
               <TabsContent value="pending" className="space-y-4 mt-4">
                 {filteredBills(pendingBillIds).length === 0 ? (
                   <Card>
@@ -676,7 +701,61 @@ export default function BillingPage() {
                   </>
                 )}
               </TabsContent>
-            </Tabs>
+              <TabsContent value="admissions" className="space-y-4 mt-4">
+                <div className="relative">
+                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                  <Input className="pl-8" value={admissionSearch} onChange={(event) => setAdmissionSearch(event.target.value)} placeholder="Search inpatient deposit by patient, ID, admission, or status" />
+                </div>
+                {filteredInpatientAdmissions.length === 0 ? (
+                  <Card><CardContent className="pt-6 text-center text-muted-foreground">No active cash admission deposits or interim payments are pending.</CardContent></Card>
+                ) : filteredInpatientAdmissions.map((admission) => (
+                  <Card key={admission.admissionNumber}>
+                    <CardContent className="space-y-3 pt-6">
+                      <div className="flex justify-between gap-2">
+                        <div>
+                          <h3 className="font-semibold">{admission.patientName}</h3>
+                          <p className="text-sm text-muted-foreground">{admission.patientId} · {admission.wardName} / Bed {admission.bedNumber}</p>
+                        </div>
+                        <Badge variant="outline">{admission.status === "discharge_initiated" ? "Discharge pending" : "Admitted"}</Badge>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-sm">
+                        <div><span className="text-muted-foreground">Accrued So Far</span><strong className="block">₦{admission.accruedSoFar.toLocaleString()}</strong></div>
+                        <div><span className="text-muted-foreground">Bill Payments</span><strong className="block">₦{(admission.billPayments ?? admission.totalPayments - admission.deposits).toLocaleString()}</strong></div>
+                        <div><span className="text-muted-foreground">Admission Deposit</span><strong className="block">₦{(admission.admissionDeposits ?? admission.deposits).toLocaleString()}</strong></div>
+                        <div><span className="text-muted-foreground">Patient Wallet Balance</span><strong className="block">₦{(admission.walletBalance ?? 0).toLocaleString()}</strong></div>
+                        <div><span className="text-muted-foreground">Total Deposits / Payments</span><strong className="block">₦{admission.totalPayments.toLocaleString()}</strong></div>
+                        <div className="col-span-2"><span className="text-muted-foreground">Estimated Balance Due</span><strong className="block">₦{admission.estimatedBalanceDue.toLocaleString()}</strong></div>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-[minmax(180px,1.4fr)_minmax(120px,.7fr)_auto] sm:items-center">
+                        <Select value={admissionActions[admission.admissionNumber] ?? "deposit"} onValueChange={(value) => setAdmissionActions((current) => ({ ...current, [admission.admissionNumber]: value as "deposit" | "interim" }))}>
+                          <SelectTrigger><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="deposit">Deposit</SelectItem>
+                            <SelectItem value="interim">Interim Pay</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <Input type="number" min="1" step="0.01" placeholder="Amount" value={admissionAmounts[admission.admissionNumber] ?? ""} onChange={(event) => setAdmissionAmounts((current) => ({ ...current, [admission.admissionNumber]: event.target.value }))} />
+                        <Button disabled={isSubmitting || !(Number(admissionAmounts[admission.admissionNumber] ?? 0) > 0)} onClick={async () => {
+                          setIsSubmitting(true);
+                          try {
+                            await recordInpatientPayment({
+                              admissionNumber: admission.admissionNumber,
+                              action: admissionActions[admission.admissionNumber] ?? "deposit",
+                              amount: Number(admissionAmounts[admission.admissionNumber]),
+                              method: "cash",
+                            });
+                            setAdmissionAmounts((current) => ({ ...current, [admission.admissionNumber]: "" }));
+                            toast({ title: "Admission payment recorded" });
+                          } catch (error) {
+                            toast({ title: "Unable to record admission payment", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+                          } finally { setIsSubmitting(false); }
+                        }}>Record</Button>
+                        <Button variant="outline" onClick={() => router.push(`/billing/deposit?patientNumber=${encodeURIComponent(admission.patientId)}&admissionNumber=${encodeURIComponent(admission.admissionNumber)}`)}>Open Deposit</Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </TabsContent>
           </div>
 
           <div className="lg:col-span-2">
@@ -1100,7 +1179,8 @@ export default function BillingPage() {
               </Card>
             )}
           </div>
-        </div>}
+          </div>
+        </Tabs>}
       </div>
       <Dialog open={cancelDialogOpen} onOpenChange={setCancelDialogOpen}>
         <DialogContent>

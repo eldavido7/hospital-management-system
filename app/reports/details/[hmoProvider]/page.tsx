@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { MainLayout } from "@/components/layout/main-layout";
+import { PageLoading } from "@/components/ui/page-loading";
 import { PaginationControls } from "@/components/pagination-controls";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
   const resolved = use(params);
   const searchParams = useSearchParams();
   const { toast } = useToast();
-  const { hmoReport, isLoading, error, loadHmoReport } = useReportStore();
+  const { hmoReport, hmoReportKey, hmoReportHasLoaded, isLoading, error, loadHmoReport } = useReportStore();
   const providerName = decodeURIComponent(resolved.hmoProvider);
   const from = searchParams.get("from") || undefined;
   const to = searchParams.get("to") || undefined;
@@ -27,12 +28,15 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
 
   useEffect(() => {
     setClaimPage(1);
-    void loadHmoReport(providerName, { from, to }).catch((loadError) => toast({
-      title: "Unable to load HMO report",
-      description: loadError instanceof Error ? loadError.message : "Please retry.",
-      variant: "destructive",
-    }));
-  }, [providerName, from, to, loadHmoReport, toast]);
+    const key = `${providerName}:${from ?? ""}:${to ?? ""}`;
+    if (!error && !(hmoReportHasLoaded && hmoReportKey === key)) {
+      void loadHmoReport(providerName, { from, to }).catch((loadError) => toast({
+        title: "Unable to load HMO report",
+        description: loadError instanceof Error ? loadError.message : "Please retry.",
+        variant: "destructive",
+      }));
+    }
+  }, [providerName, from, to, hmoReportKey, hmoReportHasLoaded, error, loadHmoReport, toast]);
 
   async function refresh() {
     try {
@@ -67,6 +71,22 @@ export default function HMODetailsPage({ params }: { params: Promise<{ hmoProvid
         ]),
       ),
     ]);
+  }
+
+  if (isLoading && !hmoReport && !hmoReportHasLoaded) {
+    return <MainLayout><PageLoading label="Loading HMO report..." /></MainLayout>;
+  }
+
+  if (!hmoReportHasLoaded && error) {
+    return (
+      <MainLayout>
+        <div className="mx-auto flex min-h-64 max-w-lg flex-col items-center justify-center gap-3 text-center">
+          <p className="font-medium">Unable to load HMO report</p>
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button variant="outline" onClick={() => void refresh()}><RefreshCw className="mr-2 h-4 w-4" />Retry</Button>
+        </div>
+      </MainLayout>
+    );
   }
 
   return (

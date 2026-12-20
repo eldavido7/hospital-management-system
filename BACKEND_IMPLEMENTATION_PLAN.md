@@ -469,3 +469,23 @@ The remaining routes already mount through the Zustand stores; mutation invalida
 - Pre-service laboratory, pharmacy/injection, and vaccination authorization flows persist splits and enforce patient-balance gates before execution. Claim review applies the same split to OPD and inpatient bills; inpatient checkout checks the patient share and HMO clearance.
 - Patient-exit expiry credits only patient-paid funds for unfulfilled split lines and recalculates the remaining bill; coverage adjustments and refunds are audited.
 - **Verification:** Percentage, fixed-cap, and mixed itemized calculations were programmatically checked for exact totals; Prisma schema validation, TypeScript checking, and `git diff --check` pass. Live authenticated workflow/browser acceptance and live payment/expiry scenarios remain pending.
+
+### Pending audit follow-up — inpatient admission requests and access gaps
+
+Read-only audit completed on 2026-12-20. No code or role configuration was changed. Preserve these findings as the handoff point for the next discussion:
+
+- **Create a formal admission order/request:** `doctor`, `manager`, and `super_admin` through Doctor's Queue (`POST /api/inpatient/admission-requests`, `inpatientDoctor`). The endpoint records an HMO request as `hmo_pending` and a cash request as `pending_admission`.
+- **View the inpatient summary and pending requests:** `super_admin`, `manager`, `registration`, `cash_point`, `doctor`, and `nurse` (`GET /api/inpatient/admissions` and `GET /api/inpatient/admission-requests`, `inpatientRead`). `records_officer`, `hmo_desk`, and `hmo_admin` are not included.
+- **Assign a bed and activate a request as `admitted`:** `registration`, `manager`, and `super_admin` (`POST /api/inpatient/admissions`, `inpatientAdministration`). This endpoint also supports direct admissions that do not originate from a formal request.
+- **Admission deposit:** The admission form can pass `depositAmount` to the admission API, which records it as a patient-account deposit; that call is allowed to `registration`, `manager`, and `super_admin` because it is part of `inpatientAdministration`. The separate Cash Point account-deposit endpoint (`POST /api/billing/deposits`) is limited to `super_admin`, `manager`, and `cash_point` (`billing`).
+- **HMO pre-authorization, patient-pay conversion, or cancellation of a pending request:** `super_admin`, `manager`, `hmo_desk`, and `hmo_admin` at the API (`hmoDesk`). There is no separate reject action; cancellation is the rejection-like option. Cancelling an already active admission is a separate API operation allowed to `registration`, `manager`, and `super_admin`.
+- **Role quick reference:** `registration` can view and activate requests, but cannot create the formal doctor-ordered request or use HMO resolution APIs. `records_officer` cannot access the inpatient page or summary. `cash_point` can access the page directly and view the summary but cannot admit or resolve requests. `hmo_desk` and `hmo_admin` can call the HMO request-resolution APIs but cannot open the inpatient page or summary. `nurse` can open Inpatient and view requests but cannot create/activate admissions or resolve requests. `doctor` can view/create formal requests but cannot assign the bed or activate one. `manager` and `super_admin` can perform all listed operations.
+
+**Mismatches and risks to decide on before implementation:**
+
+1. HMO request authorization/cancel/convert controls are rendered on `/inpatient` for HMO-authorized roles, but `MainLayout` guards that route with `inpatientRead`, which excludes `hmo_desk` and `hmo_admin`; neither role has an Inpatient sidebar link. Their HMO APIs permit the operations, but the current UI is inaccessible to them.
+2. `cash_point` is permitted by the direct `/inpatient` route guard and summary API but has no Inpatient sidebar link; it can view pending requests but cannot operate their controls.
+3. Registration can directly admit an HMO patient using the admission form's pre-authorization code, tier, and approved-days fields. The admission API verifies those values are present but does not verify that HMO Desk recorded/approved them. This is a potential bypass of the separate HMO request-authorization flow.
+4. The Doctor's Queue shows the Order Admission control only for an editable in-progress consultation; the request API additionally checks that a doctor submitting a visit-linked request is assigned to that visit. The form does not provide a separate standalone request path from `/inpatient`.
+
+No behavior change was authorized by the audit request. Await user direction on desired role boundaries and workflow before editing.

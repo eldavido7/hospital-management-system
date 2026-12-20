@@ -599,6 +599,7 @@ export async function payBillInTransaction(
     idempotencyKey: string;
     actorId: string;
     doseAllocations?: Array<{ itemId: string; doses: number }>;
+    amount?: number;
   },
 ) {
   const prior = await tx.billPayment.findUnique({ where: { idempotencyKey: input.idempotencyKey }, include: { bill: true, medicationDoseAllocations: true } });
@@ -711,9 +712,16 @@ export async function payBillInTransaction(
     paymentAmount = money(dosePaymentItems.reduce((sum, allocation) => sum.add(allocation.amount), new Prisma.Decimal(0)));
   } else {
     const remaining = money(patientPayable.sub(previousPaid));
-    paymentAmount = input.method === "balance" && availableBalance.lt(remaining)
-      ? money(availableBalance)
-      : remaining;
+    if (input.amount !== undefined) {
+      const requested = money(input.amount);
+      if (requested.lte(0)) throw new ApiError(400, "Payment amount must be greater than zero.", "INVALID_PAYMENT_AMOUNT");
+      if (requested.gt(remaining)) throw new ApiError(409, "The payment exceeds the patient balance due.", "PAYMENT_EXCEEDS_BALANCE");
+      paymentAmount = requested;
+    } else {
+      paymentAmount = input.method === "balance" && availableBalance.lt(remaining)
+        ? money(availableBalance)
+        : remaining;
+    }
   }
   if (paymentAmount.lte(0)) throw new ApiError(409, "There is no available patient balance to apply.", "INSUFFICIENT_ACCOUNT_BALANCE");
   const newPaidTotal = money(previousPaid.add(paymentAmount));
@@ -1126,6 +1134,7 @@ export async function createDepositInTransaction(
     amount: number;
     method: "cash" | "card" | "transfer";
     reference?: string;
+    admissionNumber?: string;
     idempotencyKey: string;
     actorId: string;
   },
@@ -1148,7 +1157,8 @@ export async function createDepositInTransaction(
       !prior.bill.subtotal.equals(requestedAmount) ||
       !priorPayment ||
       priorPayment.method !== input.method ||
-      priorPayment.externalReference !== (input.reference?.trim() || null)
+      priorPayment.externalReference !== (input.reference?.trim() || null) ||
+      (input.admissionNumber ? prior.reason !== `Deposit to patient account (${prior.bill?.billNumber}) for admission ${input.admissionNumber}` : !(prior.reason ?? "").startsWith("Deposit to patient account"))
     ) {
       throw new ApiError(409, "This request key was already used with different deposit details.", "IDEMPOTENCY_KEY_REUSED");
     }
@@ -1201,7 +1211,9 @@ export async function createDepositInTransaction(
       billId: bill.id,
       paymentId: payment.id,
       actorId: input.actorId,
-      reason: `Deposit to patient account (${billNumber})`,
+      reason: input.admissionNumber
+        ? `Deposit to patient account (${billNumber}) for admission ${input.admissionNumber}`
+        : `Deposit to patient account (${billNumber})`,
       idempotencyKey: input.idempotencyKey,
     },
   });
@@ -1210,7 +1222,7 @@ export async function createDepositInTransaction(
     action: "billing.account_deposit_recorded",
     entityType: "bill",
     entityId: bill.id,
-    metadata: { billNumber, patientNumber: patient.patientNumber, method: input.method, amount: amount.toString() },
+    metadata: { billNumber, patientNumber: patient.patientNumber, admissionNumber: input.admissionNumber ?? null, method: input.method, amount: amount.toString() },
   }, tx);
   return tx.bill.findUniqueOrThrow({ where: { id: bill.id }, include: billInclude });
 }

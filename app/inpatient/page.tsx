@@ -297,7 +297,8 @@ export default function InpatientDashboard() {
     user?.role,
     "inpatientAdministration",
   );
-  const canHmoRequestAction = hasFeatureRole(user?.role, "hmoDesk");
+  const canHmoRequestAction =
+    user?.role === "manager" || user?.role === "super_admin";
   const canChangeBedStatus = hasFeatureRole(
     user?.role,
     "inpatientBedOperations",

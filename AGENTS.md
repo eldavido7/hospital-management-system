@@ -22,6 +22,10 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 - Treat the legacy Zustand stores and current screens as the behavior reference. Correct implementation quirks and reliability problems without redesigning the product or silently changing business rules.
 - If a backend requirement appears to conflict with existing behavior, inspect the relevant store and screen, then document the discrepancy and resolve it in a way that preserves the established behavior.
 
+## Reporting and verification responses
+
+- Whenever the user asks for a report, audit, verification breakdown, diff summary, table, or checklist, always output the full detailed content directly in the final response. Never collapse a requested report into a one-line "Task completed" summary.
+
 ## Backend implementation behavior contract
 
 - Preserve the application's existing roles, permissions, workflow rules, and user-facing behavior when adding the backend.

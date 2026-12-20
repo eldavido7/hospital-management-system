@@ -78,6 +78,10 @@ export default function RoomPage({
   const { user } = useAuth();
   const canWriteDoctorNotes = hasFeatureRole(user?.role, "inpatientDoctor");
   const canWriteNursingNotes = hasFeatureRole(user?.role, "inpatientNursing");
+  const canDiscontinueTreatment =
+    user?.role === "doctor" || user?.role === "manager" || user?.role === "super_admin";
+  const canCancelAdmission =
+    user?.role === "manager" || user?.role === "super_admin";
   const {
     admissions,
     beds,
@@ -89,6 +93,7 @@ export default function RoomPage({
     observe,
     orderTreatment,
     administerTreatment,
+    discontinueTreatment,
     recordWardNote,
     initiateClinicalDischarge,
     acknowledgeDischarge,
@@ -100,6 +105,7 @@ export default function RoomPage({
     cancelAdmission,
     markBedReady,
     orderInpatientMedication,
+    convertPayerToHmo,
   } = useInpatientStore();
   const { products, loadProducts, searchProducts } = usePharmacyStore();
   const { tests, loadTests, createRequest } = useLaboratoryStore();
@@ -187,7 +193,12 @@ export default function RoomPage({
     }>
   >([]);
   const [checkoutOverrideReason, setCheckoutOverrideReason] = useState("");
+  const [checkoutDisposition, setCheckoutDisposition] = useState<"normal" | "referred" | "dama" | "deceased">("normal");
+  const [checkoutDispositionNotes, setCheckoutDispositionNotes] = useState("");
   const [cancelReason, setCancelReason] = useState("");
+  const [discontinueReasons, setDiscontinueReasons] = useState<Record<string, string>>({});
+  const [payerConversion, setPayerConversion] = useState({ code: "", tier: "", days: "", reason: "" });
+  const [printTarget, setPrintTarget] = useState<"discharge" | "statement" | null>(null);
   const [labTestIds, setLabTestIds] = useState<string[]>([]);
   const [labNotes, setLabNotes] = useState("");
   const [medicationQuery, setMedicationQuery] = useState("");
@@ -207,6 +218,8 @@ export default function RoomPage({
         route: string;
         site: string;
         notes: string;
+        outcome: "given" | "held" | "refused";
+        outcomeReason: string;
       }
     >
   >({});
@@ -415,6 +428,29 @@ export default function RoomPage({
     }
   }
 
+  function printInpatientView(target: "discharge" | "statement") {
+    setPrintTarget(target);
+    window.setTimeout(() => window.print(), 50);
+  }
+
+  async function submitDiscontinue(orderNumber: string) {
+    if (!admission) return;
+    const reason = discontinueReasons[orderNumber]?.trim();
+    if (!reason) {
+      toast({ title: "Discontinuation reason required", variant: "destructive" });
+      return;
+    }
+    setPendingActions((current) => ({ ...current, [`discontinue:${orderNumber}`]: true }));
+    try {
+      await discontinueTreatment(admission.id, orderNumber, reason);
+      toast({ title: "Ward medication discontinued" });
+    } catch (error) {
+      toast({ title: "Unable to discontinue medication", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+    } finally {
+      setPendingActions((current) => ({ ...current, [`discontinue:${orderNumber}`]: false }));
+    }
+  }
+
   async function submitAdministration(orderNumber: string) {
     if (!admission) return;
     const detail = administration[orderNumber] ?? {
@@ -423,6 +459,8 @@ export default function RoomPage({
       route: "",
       site: "",
       notes: "",
+      outcome: "given",
+      outcomeReason: "",
     };
     setPendingActions((current) => ({ ...current, [orderNumber]: true }));
     try {
@@ -432,6 +470,8 @@ export default function RoomPage({
         route: detail.route || undefined,
         site: detail.site || undefined,
         notes: detail.notes || undefined,
+        outcome: detail.outcome,
+        outcomeReason: detail.outcomeReason || undefined,
       });
       toast({ title: "Treatment administration recorded" });
     } catch (error) {
@@ -514,7 +554,7 @@ export default function RoomPage({
     if (!admission) return;
     setPendingActions((current) => ({ ...current, checkout: true }));
     try {
-      await checkout(admission.id, checkoutOverrideReason.trim() || undefined);
+      await checkout(admission.id, checkoutOverrideReason.trim() || undefined, checkoutDisposition, checkoutDispositionNotes.trim() || undefined);
       toast({
         title: "Checkout completed",
         description: "The bed is now in cleaning status.",
@@ -690,7 +730,7 @@ export default function RoomPage({
     isAdmitted && hasFeatureRole(user?.role, "inpatientDischargeInitiation");
   const canCancel =
     isAdmitted &&
-    hasFeatureRole(user?.role, "inpatientAdministration");
+    canCancelAdmission;
   const canCancelDischarge =
     isDischargePending && hasFeatureRole(user?.role, "inpatientDischargeCancel");
   const canAcknowledgeDischarge =
@@ -825,6 +865,13 @@ export default function RoomPage({
                   <p className="text-xs text-muted-foreground">
                     {admission.patientId} · {admission.age} / {admission.gender}
                   </p>
+                  {admission.allergies?.length ? (
+                    <p className="mt-1 rounded border border-destructive/40 px-2 py-1 text-xs font-semibold text-destructive">
+                      Allergies: {admission.allergies.join(", ")}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-xs text-muted-foreground">Allergies: none recorded</p>
+                  )}
                 </div>
                 <div>
                   <p className="text-xs uppercase text-muted-foreground">
@@ -855,6 +902,23 @@ export default function RoomPage({
                       Pre-auth {admission.hmoPreAuthCode}
                     </p>
                   )}
+                  {admission.status === "admitted" && admission.paymentMode === "cash" && (user?.role === "manager" || user?.role === "super_admin") && (
+                    <div className="mt-2 grid gap-2 rounded border p-2">
+                      <strong className="text-xs">Convert active admission to HMO</strong>
+                      <Input placeholder="HMO Desk auth code" value={payerConversion.code} onChange={(event) => setPayerConversion((current) => ({ ...current, code: event.target.value }))} />
+                      <Input placeholder="Approved tier" value={payerConversion.tier} onChange={(event) => setPayerConversion((current) => ({ ...current, tier: event.target.value }))} />
+                      <Input type="number" min="1" placeholder="Approved days" value={payerConversion.days} onChange={(event) => setPayerConversion((current) => ({ ...current, days: event.target.value }))} />
+                      <Input placeholder="Conversion reason" value={payerConversion.reason} onChange={(event) => setPayerConversion((current) => ({ ...current, reason: event.target.value }))} />
+                      <Button size="sm" disabled={!payerConversion.code.trim() || !payerConversion.tier.trim() || Number(payerConversion.days) < 1 || !payerConversion.reason.trim()} onClick={async () => {
+                        try {
+                          await convertPayerToHmo(admission.id, { preAuthCode: payerConversion.code, approvedTier: payerConversion.tier, approvedDays: Number(payerConversion.days), reason: payerConversion.reason });
+                          toast({ title: "Admission converted to HMO" });
+                        } catch (error) {
+                          toast({ title: "Unable to convert payer", description: error instanceof Error ? error.message : "Please retry.", variant: "destructive" });
+                        }
+                      }}>Convert to HMO</Button>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <p className="text-xs uppercase text-muted-foreground">
@@ -866,9 +930,30 @@ export default function RoomPage({
                     {formatAmount(admission.balancePaid)} · due ₦
                     {formatAmount(admission.netBalanceDue)}
                   </p>
+                  {admission.runningBreakdown && (
+                    <div className="mt-2 space-y-1 text-xs">
+                      <p>Bed Charges: ₦{formatAmount(admission.runningBreakdown.bedCharges)}</p>
+                      <p>Laboratory: ₦{formatAmount(admission.runningBreakdown.laboratory)} · Pharmacy / Ward Meds: ₦{formatAmount(admission.runningBreakdown.pharmacy + admission.runningBreakdown.wardMedications)}</p>
+                      <p>Injections / Consumables: ₦{formatAmount(admission.runningBreakdown.injections + admission.runningBreakdown.consumables)}</p>
+                      <p>Deposits / Payments: ₦{formatAmount(admission.runningBreakdown.deposits)} / ₦{formatAmount(admission.runningBreakdown.payments)}</p>
+                      {admission.paymentMode === "hmo" && (
+                        <p>
+                          HMO Covered: ₦{formatAmount(admission.runningBreakdown.hmoCoveredAmount)}
+                          {" "}· Patient Share / Overstay: ₦{formatAmount(admission.runningBreakdown.patientShareAmount)}
+                          {" "}· Bed HMO/Overstay: ₦{formatAmount(admission.runningBreakdown.bedHmoCoveredAmount)} / ₦{formatAmount(admission.runningBreakdown.bedOverstayAmount)}
+                          {" "}· Approved: {admission.hmoApprovedDays ?? 0} day(s)
+                          {" "}· Overstay: {admission.hmoOverrunFlag ? admission.hmoOverrunReason : "None"}
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               </CardContent>
             </Card>
+            <div className="flex justify-end gap-2" data-print-hidden="true">
+              <Button variant="outline" size="sm" onClick={() => printInpatientView("discharge")}>Print Discharge Summary</Button>
+              <Button variant="outline" size="sm" onClick={() => printInpatientView("statement")}>Print Interim Bill</Button>
+            </div>
 
             <Tabs defaultValue="clinical">
               <TabsList className="grid w-full grid-cols-2 lg:grid-cols-4">
@@ -1351,6 +1436,8 @@ export default function RoomPage({
                         route: order.route,
                         site: "",
                         notes: "",
+                        outcome: "given",
+                        outcomeReason: "",
                       };
                       return (
                         <div key={order.id} className="rounded border p-3">
@@ -1364,6 +1451,24 @@ export default function RoomPage({
                             </div>
                             <Badge variant="outline">{order.status}</Badge>
                           </div>
+                          {canDiscontinueTreatment && ["ordered", "administered"].includes(order.status) && (
+                            <div className="mt-3 grid gap-2 rounded border border-destructive/30 p-3 md:grid-cols-[1fr_auto]">
+                              <Input
+                                placeholder="Short discontinuation reason"
+                                value={discontinueReasons[order.id] ?? ""}
+                                disabled={pendingActions[`discontinue:${order.id}`]}
+                                onChange={(event) => setDiscontinueReasons((current) => ({ ...current, [order.id]: event.target.value }))}
+                              />
+                              <Button
+                                variant="destructive"
+                                disabled={pendingActions[`discontinue:${order.id}`] || !(discontinueReasons[order.id] ?? "").trim()}
+                                onClick={() => void submitDiscontinue(order.id)}
+                              >
+                                {pendingActions[`discontinue:${order.id}`] && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                                Discontinue medication
+                              </Button>
+                            </div>
+                          )}
                           {canAdministerTreatment &&
                             order.status === "ordered" && (
                               <div className="mt-3 grid gap-2 md:grid-cols-5">
@@ -1395,8 +1500,25 @@ export default function RoomPage({
                                     />
                                   </div>
                                 ))}
+                                <div className="space-y-1">
+                                  <Label>MAR outcome</Label>
+                                  <Select value={detail.outcome} onValueChange={(value) => setAdministration((current) => ({ ...current, [order.id]: { ...(current[order.id] ?? detail), outcome: value as "given" | "held" | "refused" } }))}>
+                                    <SelectTrigger><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="given">Given</SelectItem>
+                                      <SelectItem value="held">Held</SelectItem>
+                                      <SelectItem value="refused">Refused</SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                </div>
+                                {detail.outcome !== "given" && (
+                                  <div className="space-y-1 md:col-span-2">
+                                    <Label>Outcome reason *</Label>
+                                    <Input value={detail.outcomeReason} disabled={pendingActions[order.id]} onChange={(event) => setAdministration((current) => ({ ...current, [order.id]: { ...(current[order.id] ?? detail), outcomeReason: event.target.value } }))} />
+                                  </div>
+                                )}
                                 <Button
-                                  disabled={pendingActions[order.id]}
+                                  disabled={pendingActions[order.id] || (detail.outcome !== "given" && !detail.outcomeReason.trim())}
                                   onClick={() =>
                                     void submitAdministration(order.id)
                                   }
@@ -1413,7 +1535,7 @@ export default function RoomPage({
                               key={entry.id}
                               className="mt-2 text-sm text-muted-foreground"
                             >
-                              Administered {entry.quantity} by{" "}
+                              {entry.outcome === "given" ? "Administered" : entry.outcome === "held" ? "Held" : "Refused"} {entry.quantity} · {entry.outcomeReason || entry.outcome} by{" "}
                               {entry.administeredBy} ·{" "}
                               {new Date(entry.administeredAt).toLocaleString()}
                             </p>
@@ -2204,6 +2326,24 @@ export default function RoomPage({
                               {formatAmount(admission.balancePaid)} · net due: ₦
                               {formatAmount(admission.netBalanceDue)}
                             </p>
+                            <div className="grid gap-3 md:grid-cols-2">
+                              <div className="space-y-2">
+                                <Label>Discharge disposition</Label>
+                                <Select value={checkoutDisposition} onValueChange={(value) => setCheckoutDisposition(value as "normal" | "referred" | "dama" | "deceased")}>
+                                  <SelectTrigger><SelectValue /></SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="normal">Normal</SelectItem>
+                                    <SelectItem value="referred">Referred</SelectItem>
+                                    <SelectItem value="dama">Discharged Against Medical Advice (DAMA)</SelectItem>
+                                    <SelectItem value="deceased">Deceased</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <div className="space-y-2">
+                                <Label>Disposition / referral notes</Label>
+                                <Textarea value={checkoutDispositionNotes} onChange={(event) => setCheckoutDispositionNotes(event.target.value)} />
+                              </div>
+                            </div>
                             {admission.hmoOverrunFlag && (
                               <p className="text-destructive">
                                 {admission.hmoOverrunReason}
@@ -2370,6 +2510,39 @@ export default function RoomPage({
                 )}
               </TabsContent>
             </Tabs>
+            {printTarget === "discharge" && (
+              <Card className="printable-receipt inpatient-print-sheet">
+                <CardHeader>
+                  <CardTitle>Discharge Summary / Clearance Slip</CardTitle>
+                  <CardDescription>{admission.patientName} · {admission.patientId}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-sm">
+                  <p><strong>Admission:</strong> {admission.admittedAt} · <strong>Discharge:</strong> {admission.dischargedAt ?? admission.dischargeInitiatedAt ?? "Pending"}</p>
+                  <p><strong>Allergies:</strong> {admission.allergies?.join(", ") || "None recorded"}</p>
+                  <p><strong>Diagnosis:</strong> {admission.finalDiagnosis || admission.diagnosis}</p>
+                  <p><strong>Disposition:</strong> {admission.dischargeDisposition ?? "normal"} · {admission.dispositionNotes || "No disposition notes"}</p>
+                  <p><strong>Ward segments:</strong> {admission.bedChargePreview.map((line) => `${line.wardName} / Bed ${line.bedNumber}: ${line.days} day(s) @ ₦${formatAmount(line.dailyRate)}`).join("; ")}</p>
+                  <p><strong>Treatment summary:</strong> {admission.treatmentOrders.map((order) => `${order.description} (${order.status})`).join("; ") || "None"}</p>
+                  <p><strong>Financial clearance:</strong> ₦{formatAmount(admission.netBalanceDue)} estimated due · {admission.billStatus ?? "unpaid"}</p>
+                  {admission.dischargeAuthorizationNote && <p><strong>Verbal-order sign-off:</strong> {admission.dischargeAuthorizationNote}</p>}
+                </CardContent>
+              </Card>
+            )}
+            {printTarget === "statement" && (
+              <Card className="printable-receipt inpatient-print-sheet">
+                <CardHeader>
+                  <CardTitle>Interim Running Bill / Statement</CardTitle>
+                  <CardDescription>{admission.patientName} · {admission.patientId} · Admission {admission.id}</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-sm">
+                  <p><strong>Stay:</strong> {admission.admittedAt} to {admission.dischargedAt ?? admission.dischargeInitiatedAt ?? "Current"}</p>
+                  <div><strong>Bed segments</strong><ul className="list-disc pl-5">{admission.bedChargePreview.map((line) => <li key={`${line.bedNumber}-${line.start}`}>{line.wardName} / Bed {line.bedNumber}: {line.days} day(s) @ ₦{formatAmount(line.dailyRate)} = ₦{formatAmount(line.amount)}</li>)}</ul></div>
+                  <p><strong>Laboratory:</strong> ₦{formatAmount(admission.runningBreakdown.laboratory)} · <strong>Pharmacy / Ward Meds:</strong> ₦{formatAmount(admission.runningBreakdown.pharmacy + admission.runningBreakdown.wardMedications)} · <strong>Injections / Consumables:</strong> ₦{formatAmount(admission.runningBreakdown.injections + admission.runningBreakdown.consumables)}</p>
+                  <p><strong>Deposits:</strong> ₦{formatAmount(admission.runningBreakdown.deposits)} · <strong>Payments:</strong> ₦{formatAmount(admission.runningBreakdown.payments)} · <strong>Estimated Balance Due:</strong> ₦{formatAmount(admission.netBalanceDue)}</p>
+                  {admission.paymentMode === "hmo" && <p><strong>HMO:</strong> {admission.hmoApprovedDays ?? 0} approved days · Full Canonical HMO Covered ₦{formatAmount(admission.runningBreakdown.hmoCoveredAmount)} · Full Canonical Patient Share ₦{formatAmount(admission.runningBreakdown.patientShareAmount)} · Bed HMO/Overstay ₦{formatAmount(admission.runningBreakdown.bedHmoCoveredAmount)} / ₦{formatAmount(admission.runningBreakdown.bedOverstayAmount)} · {admission.hmoOverrunFlag ? admission.hmoOverrunReason : "No overstay"} · Pre-auth {admission.hmoPreAuthCode ?? "—"}</p>}
+                </CardContent>
+              </Card>
+            )}
           </>
         )}
       </div>

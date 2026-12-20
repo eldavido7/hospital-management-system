@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const user = await requireUser();
     const url = new URL(request.url);
     const patientId = url.searchParams.get("patientId");
-    assertFeatureRole(user, patientId ? "patientSearch" : "appointments");
+    assertFeatureRole(user, "appointments");
     scheduleStaleAppointmentAndVisitSweep();
     const timezone = await hospitalTimezone();
     const fromValue = url.searchParams.get("from");
